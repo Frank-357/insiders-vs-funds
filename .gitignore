@@ -1,0 +1,34 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+*.key
+service-account*.json
+*-credentials.json
+gcp-key*.json
+.streamlit/secrets.toml
+snowflake_config.toml
+connections.toml
+
+# Data (lives in GCS / Snowflake, not Git)
+data/
+*.zip
+*.tsv
+*.parquet
+*.csv.gz
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+
+# Editors / OS
+.DS_Store
+.vscode/
+.idea/
+node_modules/
