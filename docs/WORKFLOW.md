@@ -1,0 +1,107 @@
+# 工作流程
+
+这份文件说明 Linear 和 GitHub 怎么配合用。改这份文件要 Frank review。
+
+## 0. 团队
+
+| 人 | Linear（@ 用这个） | GitHub |
+|---|---|---|
+| Frank Guo（PM；GCP、Snowflake、repo 的管理员） | `frankzguo` | `Frank-357` |
+| Jonathan Weng | `zhenyuaw` | `zhenyuaw-mix` |
+| Xinran Liu | `xinran6` | `xinranliu1010-ship-it` |
+| Tianrun Liao | `liaotianrun` | `tianrunliao` |
+
+要开权限、建会花钱的资源，找 Frank。
+
+## 1. 一周的节奏
+
+- 一个 cycle 是一周（周一到周日）。没做完的 issue，cycle 结束时会自动挪进下一个 cycle。
+- 周日：同步会之前出一份进度总结（第 6 节）。会上回顾这周，把下周要做的拉进新 cycle。
+- 平时：异步沟通，写在 Linear 评论里。群里定下的事，当天贴回对应的 issue。
+
+## 2. 状态是什么意思
+
+| 状态 | 意思 |
+|---|---|
+| Backlog | 还没排进哪一周 |
+| Todo | 排进了本周的 cycle；没有 assignee 就表示还没人认领 |
+| In Progress | 有人在做 |
+| In Review | PR 开着，等人 review。这个状态 Frank 会在 Linear 里加；加之前，PR 开着就保持 In Progress |
+| Done | 下游可以用了。有代码的任务 = PR 已合并 + 完成评论写好；没代码的任务（决定、spike、文档）= 完成评论写好 |
+| Canceled | 不做了，评论里写清楚为什么 |
+
+## 3. 一个任务从开始到结束
+
+### 开工
+
+1. `git pull`，拿到最新的代码和规则。
+2. 读 issue：描述 + 全部评论 + parent（区域）+ blocked by / related 那几条的完成评论。`get_issue` 不带评论，要另外用 `list_comments` 读。
+3. 前置任务还没做完（blocked by 的那条不是 Done）：先告诉用户卡在哪、该找谁，不要猜着往下做。
+4. 状态改成 In Progress，assignee 设成自己。
+5. 开 branch：`clo-<编号>-<英文短描述>`。不用 Linear 自动生成的名字（带中文和全角括号，在终端里不好用）。只要名字里有 `clo-<编号>`，Linear 就能关联上。
+
+### 做的过程中
+
+- 要用别人的结果：在自己的 issue 上加 blocked by 那条 issue。
+- 卡住超过一天：加 blocked by，在评论里 @ 那条的 assignee，写清楚卡在哪。
+- 发现新任务：新建一条 issue（放在同一个区域下当 sub-issue），不要塞进当前这条。
+- 要改大家共用的东西（表结构、ID 格式、门槛）：先在 Linear 评论里 @ 受影响的人，再开 PR。
+
+### 收工
+
+1. 跑测试。给数字的话，写明行数、一行代表什么、和源数据对上没有。
+2. commit：message 开头写 `CLO-<编号>:`，用英文。
+3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。
+4. 在 issue 下写完成评论（第 4 节的模板）。
+5. 改状态：开了 PR 就改 In Review（还没有这个状态就保持 In Progress）；PR 合并以后改 Done。
+6. @ 会用到结果的人。
+
+## 4. 完成评论模板
+
+下游的人和他们的 Claude 读的就是这条。写清楚比写得长重要。
+
+```
+**结果**：一两句话。Spike 就回答 issue 里的问题；Build 就说做了什么、完成标准满足了没有。
+**怎么跑**：命令或脚本路径。
+**验证**：测试结果、行数、和源数据对账的数字（写明一行代表什么）。
+**给下游**：产出在哪（表名 / 文件路径 / GCS 路径）、格式、坑、怎么用。@ 会用到的人。
+**PR**：链接（没有代码就写"无"）。
+**遗留**：还没解决的问题，或者新开的 issue 编号。
+```
+
+CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知缺口"都写得很清楚；"P5-2 要沿用的 5 条映射规则"就是"给下游"。
+
+## 5. PR 和 review
+
+- 一个任务一个 PR，尽量小。不直接推 main。
+- 任何一个队友 review 通过就可以合并（squash）。改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的 PR，要 Frank review。
+- 合并以后删 branch。
+- review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
+
+## 6. 周日总结
+
+由 Frank 的 Claude 在周日同步会前生成，发成 Linear project 的 status update。大家的 Claude 开工时先读最新这一份，就知道全局。
+
+生成方法：
+
+1. 读当前 cycle 的全部 issue（状态、assignee、评论）、这周新增的评论，以及 project 的 milestones。
+2. 按下面的格式写：
+
+```
+**本周（Cycle N，MM/DD–MM/DD）**：完成 X / Y 个。
+**每个人**：做完了什么 / 在做什么 / 卡在哪（附 issue 编号）
+**卡住的**：哪条 issue、在等谁、建议怎么解
+**下周建议拉进 cycle 的**：issue 列表
+**离下一个 🚩 截止**：日期、还差什么
+**要定的事**：需要开会决定的问题
+```
+
+## 7. 什么放哪里
+
+| 东西 | 放哪 |
+|---|---|
+| 代码、SQL、配置、文档 | GitHub（这个 repo） |
+| 任务、进度、结论、决定、卡点 | Linear |
+| 数据 | GCS（不进 GitHub） |
+| 密码、key、连接串 | 只放在自己电脑的 `.env` 或系统钥匙串 |
+| 群里定的事 | 当天贴回对应的 Linear issue |

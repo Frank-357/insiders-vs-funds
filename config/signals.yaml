@@ -1,0 +1,27 @@
+# 信号门槛 v1
+# 规则和理由：Linear CLO-24（P0-5）。完整 spec（股票范围、收益窗口、benchmark、2×2 分组）：CLO-70（P9-1）。
+# 代码只从这里读门槛，不要写死。改这里要开 PR（Frank review），并在 CLO-24 下评论：
+# 改了什么、为什么、是看了样本数量之后改的，还是看了收益之后改的。
+# 看了收益再换主结果是不允许的，只能做稳健性检验（把几种门槛并排列出来）。
+
+version: 1
+
+insider_selling:
+  min_distinct_people: 3          # 同一季度至少 3 个不同的人
+  roles: [officer, director]      # 不算 10% owner
+  transaction_codes: [S]          # 公开市场卖出
+  exclude_10b5_1: true            # 2023-04 起看勾选框；更早的在脚注里搜 "10b5-1"
+  quarter_basis: transaction_date # 按交易日划季度，不按申报日
+
+fund_buying:
+  min_holders: 10                 # 只在至少 10 家基金持有的股票里排名
+  growth_percentile: 0.80         # 持有基金数的季度增长率超过 80 分位算"在买"
+  disclosure_lag_days: 45         # 13F 法定截止：季度末后第 45 天
+
+event_date:
+  rule: later_of_two_signals      # 高管：凑满第 3 个人那份 Form 4 的申报日；基金：季度末 + 45 天
+
+# 下面几项等 CLO-70 定稿后再填
+# universe: ...
+# return_windows_trading_days: [30, 90, 180]
+# benchmark: SPY
