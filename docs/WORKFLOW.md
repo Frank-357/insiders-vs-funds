@@ -35,7 +35,7 @@
 ### 开工
 
 1. `git pull`，拿到最新的代码和规则。
-2. 读 issue：描述 + 全部评论 + parent（区域）+ blocked by / related 那几条的完成评论。`get_issue` 不带评论，要另外用 `list_comments` 读。
+2. 读 issue：描述 + 全部评论 + parent（区域）+ blocked by / related 那几条的完成评论。`get_issue` 不带评论，要另外用 `list_comments` 读。issue 挂着 PR 的，也读 PR 的 review（`gh pr view <编号> --comments`）。
 3. 前置任务还没做完（blocked by 的那条不是 Done）：先告诉用户卡在哪、该找谁，不要猜着往下做。
 4. 状态改成 In Progress，assignee 设成自己。
 5. 开 branch：`clo-<编号>-<英文短描述>`。不用 Linear 自动生成的名字（带中文和全角括号，在终端里不好用）。只要名字里有 `clo-<编号>`，Linear 就能关联上。
@@ -76,6 +76,7 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 - 一个任务一个 PR，尽量小。不直接推 main。
 - 任何一个队友 review 通过就可以合并（squash）。改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的 PR，要 Frank review。
 - 合并以后删 branch。
+- **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
 
 ## 6. 周日总结

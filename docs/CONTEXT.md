@@ -15,8 +15,8 @@
 
 | 问法 | 怎么查 |
 |---|---|
-| 这个 cycle 我还有什么没做完？ | `list_cycles(teamId="CLO", type="current")` 拿到当前 cycle；再 `list_issues(team="CLO", assignee="me", cycle=<当前 cycle 编号>)`，去掉 Done 和 Canceled。按 priority 和 due date 排，标出过期的和被卡住的（被卡住要看 `get_issue` 的 relations）。 |
-| 接着做 CLO-xx | 按 `CLAUDE.md` 的规则读这条 issue：描述 + 全部评论 + parent + blocked by / related 的完成评论。再看 issue 里提到的代码和文档。 |
+| 这个 cycle 我还有什么没做完？ | 四处都要查，最后汇总成一张表：<br>① **Linear 任务**：`list_cycles(teamId="CLO", type="current")` 拿到当前 cycle，再 `list_issues(team="CLO", assignee="me", cycle=<当前 cycle 编号>)`，去掉 Done 和 Canceled；按 priority 和 due date 排，标出过期的和被卡住的（看 `get_issue` 的 relations）。<br>② **我开的 PR**：`gh pr list --author "@me" --state open --json number,title,reviewDecision,url`。`CHANGES_REQUESTED` 的要先改，用 `gh pr view <编号> --comments` 读意见。<br>③ **等我 review 的 PR**：`gh pr list --search "review-requested:@me" --state open`。<br>④ **新消息**：Linear 的 `get_notifications`，看有没有人 @ 我、我的 issue 下有没有新评论。 |
+| 接着做 CLO-xx | 按 `CLAUDE.md` 的规则读这条 issue：描述 + 全部评论 + parent + blocked by / related 的完成评论。挂着 PR 的，再用 `gh pr view <编号> --comments` 读 review 意见。然后看 issue 里提到的代码和文档。 |
 | 我在等谁？ | `get_issue(id, includeRelations=true)` 里的 blocked by，看那几条的状态和 assignee。 |
 | 谁在等我？ | 同上，看 blocks。 |
 | 整个项目到哪了？ | Linear project 最新一份 status update（每周日的总结，用 `get_status_updates` 读）；时间节点用 `get_project(includeMilestones=true)`。 |

@@ -24,7 +24,8 @@ SEC 批量文件 + 实时 Form 4 feed
   - Linear MCP 的 `get_issue` 不带评论，评论一定要另外用 `list_comments` 读。大家的报告、反馈、结论都在评论里。
   - 要看 issue 之间的关系，就在 `get_issue` 里打开 `includeRelations`。评论里的截图用 `extract_images` 看。
 - 动手前先读对应的 issue。用户只说"接着做"、没说是哪条时，先问清楚。
-- 常见问法怎么查（"这个 cycle 我还有什么没做完""我在等谁""整个项目到哪了"），见 `docs/CONTEXT.md` 第 1 节。
+- **issue 挂着 PR 的，也要读 PR**：状态、review 结论和意见（`gh pr view <编号> --comments`）。review 要求修改时，PR 上的意见就是下一步要做的事。
+- 常见问法怎么查，见 `docs/CONTEXT.md` 第 1 节。"这个 cycle 我还有什么没做完"要同时查 Linear 任务、我开的 PR、等我 review 的 PR、Linear 新消息四处。
 
 ## 开工和收工
 
