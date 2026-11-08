@@ -116,3 +116,25 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 | 数据 | GCS（不进 GitHub） |
 | 密码、key、连接串 | 只放在自己电脑的 `.env` 或系统钥匙串 |
 | 群里定的事 | 当天贴回对应的 Linear issue |
+
+## 8. 规则改了，大家怎么拿到
+
+**问题**：规则（`CLAUDE.md`、`docs/`、`config/`）由 Frank 改，推到 main。可是：
+
+- 大家大部分时间在自己的 branch 上，`git pull` 拉的是那个 branch，main 上的新规则过不来；
+- Claude 在对话一开始就读了 `CLAUDE.md`，中途就算拉到了新版本，这次对话也不会自动重读。
+
+结果是 Frank 改了规则，每个人的 Claude 还在按旧规则办事，只能靠群里一个个通知"去 pull 一下"。
+
+**做法**：repo 里的 `.claude/settings.json` 配了一个 SessionStart hook。每次打开 Claude，它会自动跑 `.claude/hooks/check-rules.sh`：
+
+1. `git fetch` 一下 main，只看，不改你的文件；
+2. 比较 main 上的规则文件和你本地的版本；
+3. 有变化，就把改了哪些文件、对应的 commit message 告诉 Claude，让它这次对话按新版本办事，再问你要不要 merge 或 pull。
+
+**你要做的**：
+
+- 第一次在 repo 里打开 Claude 时，它会问你要不要信任这个项目的设置（里面有这个 hook），选信任。
+- 看到 Claude 说"规则有更新"，按它的提示 merge main（在自己 branch 上）或 pull（在 main 上）。
+
+**改规则的人要做的**：commit message 写清楚改了什么、为什么。hook 会把它原样转给每个人的 Claude，这就是通知。

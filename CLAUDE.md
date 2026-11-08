@@ -4,6 +4,15 @@
 
 **找东西先查地图 [`docs/CONTEXT.md`](docs/CONTEXT.md)，只读需要的那一处，不要通读整个 repo。**
 
+## 每次对话先做：确认规则是最新的
+
+规则只以 GitHub 上 `origin/main` 的版本为准。你本地这份可能是旧的，比如还在自己的 branch 上，或者很久没 pull。
+
+- 每次打开 Claude，`.claude/hooks/check-rules.sh` 会自动运行，结果以 **"[规则检查]"** 开头出现在上下文里。按它说的做。
+- 上下文里没有"[规则检查]"（比如用户没确认信任项目设置，hook 没跑）：先自己跑一次 `bash .claude/hooks/check-rules.sh`，再回答用户的问题。
+- 规则有更新时：这次对话按 `git show origin/main:<文件>` 读到的新版本办事，告诉用户改了什么。pull 或 merge 之前先问用户。
+- 为什么要这样做，见 `docs/WORKFLOW.md` 第 8 节。
+
 ## 项目一句话
 
 高管在卖、基金在买的时候，谁对？用 SEC 的 Form 4（高管交易）、13F（基金持仓）、财报（FSN）和股价，回测 50+ 个季度。
