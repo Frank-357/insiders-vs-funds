@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""Download SEC bulk datasets to Google Cloud Storage (CLO-33).
+
+The script scrapes an SEC dataset page for its ``.zip`` links, downloads each
+file with rate limiting and retries, verifies it, and only then uploads it to
+``gs://<GCS_BUCKET>/raw/<source>/<period>/<filename>``.
+
+A manifest at ``gs://<GCS_BUCKET>/manifests/<source>.jsonl`` records every file
+that landed successfully, so a second run downloads nothing ("0 new files") and
+an interrupted run picks up where it stopped.
+
+Usage:
+    python ingestion/sec_download.py --source form345
+    python ingestion/sec_download.py --source 13f --dry-run
+
+SEC fair access: every request carries SEC_USER_AGENT (name + email) and the
+client stays under MAX_REQUESTS_PER_SECOND. SEC allows 10/s; we use 5/s.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+LOG = logging.getLogger("sec_download")
+
+# --- Tunables -------------------------------------------------------------
+
+MAX_REQUESTS_PER_SECOND = 5.0  # SEC allows 10/s; stay well under it.
+MAX_ATTEMPTS = 5               # 1 try + 4 retries
+BACKOFF_BASE_SECONDS = 1.0     # 1s, 2s, 4s, 8s
+REQUEST_TIMEOUT = (10, 120)    # (connect, read) seconds
+CHUNK_SIZE = 1024 * 1024       # 1 MiB
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+# --- Sources --------------------------------------------------------------
+
+DATASET_PAGES: Dict[str, str] = {
+    "form345": "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets",
+    "13f": "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets",
+    "fsn": "https://www.sec.gov/data-research/sec-markets-data/financial-statement-notes-data-sets",
+}
+
+# "daily" is a fixed list of snapshot URLs rather than a scraped page.
+DAILY_URLS: List[str] = [
+    "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip",
+    "https://www.sec.gov/files/company_tickers.json",
+    "https://www.sec.gov/files/company_tickers_exchange.json",
+]
+
+SOURCES = sorted(list(DATASET_PAGES) + ["daily"])
+
+QUARTER_RE = re.compile(r"(19|20)\d{2}[qQ][1-4]")
+
+
+# --- Data types -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RemoteFile:
+    """One file we intend to download."""
+
+    source: str
+    url: str
+    filename: str
+    period: str
+
+    @property
+    def gcs_path(self) -> str:
+        return "raw/{}/{}/{}".format(self.source, self.period, self.filename)
+
+
+@dataclass
+class ManifestEntry:
+    source: str
+    period: str
+    url: str
+    filename: str
+    bytes: int
+    sha256: str
+    downloaded_at_utc: str
+    gcs_uri: str
+
+
+# --- Rate limiting --------------------------------------------------------
+
+
+class RateLimiter:
+    """Allow at most ``rate`` requests per second, measured between starts."""
+
+    def __init__(self, rate: float) -> None:
+        if rate <= 0:
+            raise ValueError("rate must be positive")
+        self._min_interval = 1.0 / rate
+        self._last_start = 0.0
+
+    def wait(self) -> None:
+        elapsed = time.monotonic() - self._last_start
+        if elapsed < self._min_interval:
+            time.sleep(self._min_interval - elapsed)
+        self._last_start = time.monotonic()
+
+
+# --- HTTP -----------------------------------------------------------------
+
+
+def build_session(user_agent: str) -> requests.Session:
+    session = requests.Session()
+    session.headers.update(
+        {
+            "User-Agent": user_agent,
+            "Accept-Encoding": "gzip, deflate",
+        }
+    )
+    return session
+
+
+def request_with_retry(
+    session: requests.Session,
+    limiter: RateLimiter,
+    url: str,
+    stream: bool = False,
+) -> requests.Response:
+    """GET ``url``, retrying 429/5xx/timeouts with exponential backoff."""
+    last_error: Optional[str] = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        limiter.wait()
+        try:
+            response = session.get(url, timeout=REQUEST_TIMEOUT, stream=stream)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_error = "{}: {}".format(type(exc).__name__, exc)
+        else:
+            if response.status_code not in RETRY_STATUS:
+                response.raise_for_status()
+                return response
+            last_error = "HTTP {}".format(response.status_code)
+            response.close()
+
+        if attempt == MAX_ATTEMPTS:
+            break
+        delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+        LOG.warning(
+            "attempt %d/%d failed for %s (%s); retrying in %.0fs",
+            attempt,
+            MAX_ATTEMPTS,
+            url,
+            last_error,
+            delay,
+        )
+        time.sleep(delay)
+
+    raise RuntimeError(
+        "giving up on {} after {} attempts ({})".format(url, MAX_ATTEMPTS, last_error)
+    )
+
+
+# --- Parsing --------------------------------------------------------------
+
+
+def parse_zip_links(html: str, base_url: str) -> List[Tuple[str, str]]:
+    """Return ``(absolute_url, filename)`` for every ``.zip`` link in ``html``.
+
+    Scraping the page is more reliable than guessing URLs: SEC changes naming
+    between years. Duplicate links keep their first occurrence so the order on
+    the page is preserved.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    seen = set()
+    results: List[Tuple[str, str]] = []
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"].strip()
+        absolute = urljoin(base_url, href)
+        path = urlparse(absolute).path
+        if not path.lower().endswith(".zip"):
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        results.append((absolute, os.path.basename(path)))
+    return results
+
+
+def period_for(filename: str, url: str, today: Optional[str] = None) -> str:
+    """Derive the ``<period>`` path segment for a file.
+
+    Quarterly datasets carry the quarter in the file name (``2025q3_form345.zip``
+    -> ``2025q3``). Snapshots that have no period are filed under the UTC date
+    they were downloaded on, so re-running later lands a new snapshot instead of
+    overwriting the old one.
+    """
+    match = QUARTER_RE.search(filename) or QUARTER_RE.search(url)
+    if match:
+        return match.group(0).lower()
+    return today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def load_dotenv(path: Optional[Path] = None) -> None:
+    """Load ``KEY=value`` pairs from the repo's .env into ``os.environ``.
+
+    Values already present in the environment win, so CI and one-off overrides
+    keep working. The file itself is never printed or logged.
+    """
+    env_path = path or Path(__file__).resolve().parents[1] / ".env"
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def list_remote_files(
+    source: str, session: requests.Session, limiter: RateLimiter
+) -> List[RemoteFile]:
+    if source == "daily":
+        return [
+            RemoteFile(
+                source=source,
+                url=url,
+                filename=os.path.basename(urlparse(url).path),
+                period=period_for(os.path.basename(urlparse(url).path), url),
+            )
+            for url in DAILY_URLS
+        ]
+
+    page_url = DATASET_PAGES[source]
+    LOG.info("fetching dataset page %s", page_url)
+    response = request_with_retry(session, limiter, page_url)
+    links = parse_zip_links(response.text, page_url)
+    LOG.info("found %d .zip links on the page", len(links))
+    return [
+        RemoteFile(
+            source=source,
+            url=url,
+            filename=filename,
+            period=period_for(filename, url),
+        )
+        for url, filename in links
+    ]
+
+
+# --- Download -------------------------------------------------------------
+
+
+def expected_body_bytes(headers) -> Optional[int]:
+    """Content-Length, but only when it describes the bytes we actually write.
+
+    When the server compresses the response (SEC gzips .json, though not .zip),
+    Content-Length counts the compressed bytes while requests hands us the
+    decoded stream, so the two legitimately disagree. In that case there is
+    nothing to check against.
+    """
+    if (headers.get("Content-Encoding") or "").strip():
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def download_to_temp(
+    session: requests.Session, limiter: RateLimiter, remote: RemoteFile, workdir: Path
+) -> Tuple[Path, int, str]:
+    """Stream ``remote`` to a temp file, returning ``(path, bytes, sha256)``.
+
+    The file is written under ``workdir`` with a ``.part`` suffix and renamed
+    only once the body is fully read, so an interrupted run never leaves a file
+    that looks complete.
+    """
+    digest = hashlib.sha256()
+    total = 0
+    partial = workdir / (remote.filename + ".part")
+    response = request_with_retry(session, limiter, remote.url, stream=True)
+    try:
+        with open(partial, "wb") as handle:
+            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                digest.update(chunk)
+                total += len(chunk)
+    finally:
+        response.close()
+
+    expected = expected_body_bytes(response.headers)
+    if expected is not None and expected != total:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(
+            "{}: expected {} bytes, got {}".format(remote.filename, expected, total)
+        )
+
+    final = workdir / remote.filename
+    partial.rename(final)
+    return final, total, digest.hexdigest()
+
+
+# --- Manifest -------------------------------------------------------------
+
+
+class Manifest:
+    """``manifests/<source>.jsonl`` on GCS, one JSON object per line.
+
+    GCS objects cannot be appended to, so the whole file is re-uploaded after
+    every successful download. It stays small (one short line per file).
+    """
+
+    def __init__(self, bucket, source: str) -> None:
+        self._bucket = bucket
+        self._blob = bucket.blob("manifests/{}.jsonl".format(source))
+        self._entries: Dict[str, ManifestEntry] = {}
+
+    def load(self) -> None:
+        if not self._blob.exists():
+            LOG.info("no existing manifest at gs://%s/%s", self._bucket.name, self._blob.name)
+            return
+        text = self._blob.download_as_text()
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            record = json.loads(line)
+            self._entries[record["filename"]] = ManifestEntry(**record)
+        LOG.info("manifest lists %d file(s)", len(self._entries))
+
+    def get(self, filename: str) -> Optional[ManifestEntry]:
+        return self._entries.get(filename)
+
+    def add(self, entry: ManifestEntry) -> None:
+        self._entries[entry.filename] = entry
+
+    def save(self) -> None:
+        body = "\n".join(
+            json.dumps(asdict(entry), sort_keys=True) for entry in self._entries.values()
+        )
+        if body:
+            body += "\n"
+        self._blob.upload_from_string(body, content_type="application/x-ndjson")
+
+
+# --- Orchestration --------------------------------------------------------
+
+
+def already_present(bucket, manifest: Manifest, remote: RemoteFile) -> bool:
+    """True when the manifest has the file and GCS agrees on its size."""
+    entry = manifest.get(remote.filename)
+    if entry is None:
+        return False
+    blob = bucket.get_blob(remote.gcs_path)
+    if blob is None:
+        LOG.warning("%s is in the manifest but missing from GCS; re-downloading", remote.filename)
+        return False
+    if blob.size != entry.bytes:
+        LOG.warning(
+            "%s size mismatch (GCS %s, manifest %s); re-downloading",
+            remote.filename,
+            blob.size,
+            entry.bytes,
+        )
+        return False
+    return True
+
+
+def run(source: str, dry_run: bool, limit: Optional[int], only: Optional[str] = None) -> int:
+    load_dotenv()
+    user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
+    if not user_agent:
+        LOG.error("SEC_USER_AGENT is not set. Copy .env.example to .env and fill it in.")
+        return 2
+
+    limiter = RateLimiter(MAX_REQUESTS_PER_SECOND)
+    session = build_session(user_agent)
+    remotes = list_remote_files(source, session, limiter)
+    if only:
+        remotes = [r for r in remotes if only in r.filename]
+        LOG.info("--only %r matched %d file(s)", only, len(remotes))
+    if limit is not None:
+        remotes = remotes[:limit]
+
+    if dry_run:
+        for remote in remotes:
+            print("{}\t-> raw/{}/{}/{}".format(remote.url, remote.source, remote.period, remote.filename))
+        print("{} file(s) would be downloaded for source '{}'".format(len(remotes), source))
+        return 0
+
+    bucket_name = os.environ.get("GCS_BUCKET", "").strip()
+    if not bucket_name:
+        LOG.error("GCS_BUCKET is not set. Copy .env.example to .env and fill it in.")
+        return 2
+
+    from google.cloud import storage  # imported late so --dry-run needs no credentials
+
+    project = os.environ.get("GCP_PROJECT_ID") or None
+    if project:
+        # Keeps google.auth from warning that it cannot infer a project.
+        os.environ.setdefault("GOOGLE_CLOUD_PROJECT", project)
+    client = storage.Client(project=project)
+    bucket = client.bucket(bucket_name)
+
+    manifest = Manifest(bucket, source)
+    manifest.load()
+
+    downloaded = 0
+    skipped = 0
+    with tempfile.TemporaryDirectory(prefix="sec_download_") as tmp:
+        workdir = Path(tmp)
+        for index, remote in enumerate(remotes, start=1):
+            if already_present(bucket, manifest, remote):
+                skipped += 1
+                LOG.info("[%d/%d] skip %s (already in GCS)", index, len(remotes), remote.filename)
+                continue
+
+            LOG.info("[%d/%d] downloading %s", index, len(remotes), remote.filename)
+            local, size, sha256 = download_to_temp(session, limiter, remote, workdir)
+            try:
+                bucket.blob(remote.gcs_path).upload_from_filename(str(local))
+            finally:
+                local.unlink(missing_ok=True)
+
+            manifest.add(
+                ManifestEntry(
+                    source=remote.source,
+                    period=remote.period,
+                    url=remote.url,
+                    filename=remote.filename,
+                    bytes=size,
+                    sha256=sha256,
+                    downloaded_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    gcs_uri="gs://{}/{}".format(bucket_name, remote.gcs_path),
+                )
+            )
+            manifest.save()
+            downloaded += 1
+            LOG.info("    uploaded %s (%s bytes)", remote.gcs_path, format(size, ","))
+
+    print("{} new file(s), {} skipped, {} listed".format(downloaded, skipped, len(remotes)))
+    return 0
+
+
+def main(argv: Optional[Iterable[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Download SEC bulk datasets into GCS.")
+    parser.add_argument("--source", required=True, choices=SOURCES)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list the files that would be downloaded and exit (no credentials needed)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="only handle the first N files; useful for a smoke test",
+    )
+    parser.add_argument(
+        "--only",
+        default=None,
+        help="only handle files whose name contains this substring",
+    )
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+    )
+
+    try:
+        return run(args.source, args.dry_run, args.limit, args.only)
+    except KeyboardInterrupt:
+        LOG.warning("interrupted; nothing partial was uploaded. Re-run to continue.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
