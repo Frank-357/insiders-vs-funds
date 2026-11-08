@@ -32,7 +32,7 @@ SEC 批量文件 + 实时 Form 4 feed
 完整步骤和评论模板见 [`docs/WORKFLOW.md`](docs/WORKFLOW.md)。最少要做到：
 
 1. **开工**：`git pull` → 按上面的规则读 issue → 状态改 In Progress → 开 branch `clo-<编号>-<英文短描述>`（例：`clo-33-sec-downloader`）。
-2. **收工**：跑测试 → commit（开头写 `CLO-<编号>:`）→ push → 开 PR（按模板）→ 在 issue 下写完成评论（必须有"给下游"一节）→ 改状态 → @ 会用到结果的人。
+2. **收工**：跑测试 → commit（开头写 `CLO-<编号>:`）→ push → 开 PR（按模板，用 `--reviewer` 点名 reviewer）→ 在 issue 下写完成评论（必须有"给下游"一节）→ 改状态 → @ 会用到结果的人。
 3. 结论只写在 Linear 的完成评论里。PR 描述里放 issue 链接，不重复写结论。
 
 ## 可以直接做 / 要先问用户

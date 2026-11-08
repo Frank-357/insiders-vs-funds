@@ -51,7 +51,7 @@
 
 1. 跑测试。给数字的话，写明行数、一行代表什么、和源数据对上没有。
 2. commit：message 开头写 `CLO-<编号>:`，用英文。
-3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。
+3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。用 `gh pr create --reviewer <GitHub 用户名>` 点名 reviewer：一般点名任何一个队友；改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的点名 `Frank-357`。不点名的话，对方的 Claude 查"等我 review 的 PR"时看不到它。
 4. 在 issue 下写完成评论（第 4 节的模板）。
 5. 改状态：开了 PR 就改 In Review（还没有这个状态就保持 In Progress）；PR 合并以后改 Done。
 6. @ 会用到结果的人。
@@ -76,7 +76,7 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 - 一个任务一个 PR，尽量小。不直接推 main。
 - 任何一个队友 review 通过就可以合并（squash）。改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的 PR，要 Frank review。
 - 合并以后删 branch。
-- **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。
+- **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。作者改完以后，用 `gh pr edit <编号> --add-reviewer <reviewer>` 重新请 review（review 交过一次以后，请求就消失了，不重新请，对方查不到），并在 Linear issue 下说一声。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
 
 ## 6. 周日总结
