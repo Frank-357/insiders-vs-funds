@@ -26,7 +26,7 @@
 | Backlog | 还没排进哪一周 |
 | Todo | 排进了本周的 cycle；没有 assignee 就表示还没人认领 |
 | In Progress | 有人在做 |
-| In Review | PR 开着，等人 review。这个状态 Frank 会在 Linear 里加；加之前，PR 开着就保持 In Progress |
+| In Review | PR 开着，等人 review。review 要求修改时改回 In Progress |
 | Done | 下游可以用了。有代码的任务 = PR 已合并 + 完成评论写好；没代码的任务（决定、spike、文档）= 完成评论写好 |
 | Canceled | 不做了，评论里写清楚为什么 |
 
@@ -53,7 +53,7 @@
 2. commit：message 开头写 `CLO-<编号>:`，用英文。
 3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。用 `gh pr create --reviewer <GitHub 用户名>` 点名 reviewer：一般点名任何一个队友；改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的点名 `Frank-357`。不点名的话，对方的 Claude 查"等我 review 的 PR"时看不到它。
 4. 在 issue 下写完成评论（第 4 节的模板）。
-5. 改状态：开了 PR 就改 In Review（还没有这个状态就保持 In Progress）；PR 合并以后改 Done。
+5. 改状态：开了 PR 就改 In Review；PR 合并以后改 Done。
 6. @ 会用到结果的人。
 
 ## 4. 完成评论模板
