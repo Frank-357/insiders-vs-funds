@@ -100,7 +100,10 @@ class Form4:
 
     @property
     def mentions_10b5_1(self) -> bool:
-        """True if footnotes/remarks mention a 10b5-1 plan (useful before the checkbox existed)."""
+        """True if footnotes/remarks *mention* Rule 10b5-1 (useful before the checkbox existed).
+
+        Only "mentioned": it is also True for "... NOT pursuant to a Rule 10b5-1 plan". Treat it as
+        a hint for pre-2023 filings, not as the plan flag (CLO-70 decides how to use it)."""
         text = " ".join(self.footnotes.values()) + " " + (self.remarks or "")
         return bool(re.search(r"10b5\s*-\s*1", text, re.I))
 
@@ -231,8 +234,10 @@ def _row(el: ET.Element, table: str, is_holding: bool) -> Row:
 
 
 def parse_form4(xml: bytes | str, accession: str | None = None) -> Form4:
+    # str goes to ElementTree as-is (re-encoding to UTF-8 would garble a document that
+    # declares ISO-8859-1); leading whitespace before <?xml is not allowed, so strip it.
     try:
-        root = ET.fromstring(xml.encode("utf-8") if isinstance(xml, str) else xml)
+        root = ET.fromstring(xml.lstrip())
     except ET.ParseError as e:
         raise Form4ParseError(f"not well-formed XML: {e}") from e
     _strip_ns(root)

@@ -188,3 +188,19 @@ def test_rejects_other_documents():
         parse_form4("<edgarSubmission/>")
     with pytest.raises(Form4ParseError):
         parse_form4(b"<ownershipDocument><broken>")
+
+
+# ------------------------------------------------------------ review fixes (PR #3)
+
+def test_str_input_keeps_declared_encoding():
+    xml = MINI.format(doc_type="4").replace('<?xml version="1.0"?>',
+                                           "<?xml version='1.0' encoding='ISO-8859-1'?>")
+    xml = xml.replace("<issuerName>Apple</issuerName>", "<issuerName>MÜLLER AG</issuerName>")
+    assert parse_form4(xml).issuer_name == "MÜLLER AG"                      # str
+    assert parse_form4(xml.encode("latin-1")).issuer_name == "MÜLLER AG"    # bytes
+
+
+def test_leading_whitespace_before_declaration():
+    xml = "\n  " + MINI.format(doc_type="4")
+    assert parse_form4(xml).document_type == "4"
+    assert parse_form4(xml.encode("utf-8")).document_type == "4"
