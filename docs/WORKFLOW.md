@@ -109,6 +109,7 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
   - **云端的结果**：要连 GCP、Snowflake、Cloud SQL 才能验证的，作者在 PR 描述的"怎么验证"里写清楚自己怎么验的；reviewer 有权限的话可以自己再查一次。
   - **额度**：用的是 reviewer 自己的 Claude 额度。
 - **GitHub 上的 Claude 自动 review（暂停）**：`.github/workflows/claude-review.yml` 还在，11/9 改成了"PR 加上 `claude-review` label 才跑"，但这个 workflow 现在是关着的，加 label 也不会跑。它用的是 Frank 的额度（repo secret `CLAUDE_CODE_OAUTH_TOKEN`），要不要重新打开由 Frank 定：先建 `claude-review` label，再 `gh workflow enable claude-review.yml`。
+  - **同步到 Linear**（重新打开以后才会跑）：bot 的 review 发出后，单独的 `sync-linear` job 会把整段 review 贴到 PR 对应的 Linear issue（从 PR 标题或 branch 名里找 `CLO-<编号>`，所以这两处至少要有一处带编号）；request changes 时把 issue 改回 In Progress。评论开头写明"由 GitHub Actions 自动同步"。要先建 repo secret `LINEAR_API_KEY`（Frank 的 Linear 个人 API key，所以评论显示成 Frank 发的）；没有这个 secret，这一步自动跳过。
 - 合并以后删 branch。
 - **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。作者改完以后，用 `gh pr edit <编号> --add-reviewer <reviewer>` 重新请 review（review 交过一次以后，请求就消失了，不重新请，对方查不到），并在 Linear issue 下说一声。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。

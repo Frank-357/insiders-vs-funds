@@ -3,6 +3,8 @@
 # The last step takes the label off again, so adding it again starts a new review.
 # Needs: the Claude GitHub App installed on this repo, and the repo secret
 # CLAUDE_CODE_OAUTH_TOKEN (created with `claude setup-token`, never committed).
+# Optional: the repo secret LINEAR_API_KEY. With it, the sync-linear job copies the
+# review into the PR's Linear issue; without it, that job does nothing.
 name: Claude review
 
 on:
@@ -116,3 +118,41 @@ jobs:
         run: |
           gh api -X DELETE "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/claude-review" \
             || echo "Label was already removed."
+
+  # Copy the review into the PR's Linear issue (CLO-<n> in the PR title or branch name),
+  # and move the issue back to In Progress when changes are requested.
+  # This is a separate job on a fresh runner on purpose. The review job installs the PR's
+  # requirements.txt and runs the PR's tests; code that comes in that way could read
+  # LINEAR_API_KEY if the key were in the same job. This job checks out main only, installs
+  # nothing, and runs one standard-library script.
+  sync-linear:
+    needs: review
+    if: ${{ !cancelled() && github.event.label.name == 'claude-review' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Sync the review to Linear
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ -f .github/scripts/linear_sync_review.py ]; then
+            python3 .github/scripts/linear_sync_review.py
+          else
+            echo "linear_sync_review.py is not on main yet; skipping."
+          fi
