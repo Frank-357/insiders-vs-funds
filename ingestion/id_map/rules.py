@@ -1,0 +1,234 @@
+"""Pure mapping rules for CUSIP -> ticker -> CIK (no I/O; unit-tested).
+
+Rules come from the CLO-48 spike (see ingestion/spikes/clo48_id_map/README.md):
+  1. Collect candidate tickers from *all* OpenFIGI listings (free tier truncates them).
+  2. Tickers from US listings (Bloomberg exchCode starting with 'U') are trusted; tickers
+     from foreign listings only if the issuer names agree (sim >= FOREIGN_MIN_SIM), since
+     they collide with unrelated US tickers (AVBC Vienna = AvalonBay, AVBC NYSE = Avidia).
+  3. The primary US-composite ticker (exchCode 'US') wins when it resolves; otherwise the
+     candidate with the best name match. (Name-ranking alone picks GE Vernova for
+     'GE AEROSPACE'.)
+  4. Ticker -> CIK point-in-time: use the issuer CIK whose Form 4 filings used that ticker
+     nearest the quarter date (tickers get reused: BNY; companies re-domicile: XOM).
+  5. Name matching is exact-after-normalization only (0.94 similarity gave EXCO -> ESCO).
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass
+
+import pandas as pd
+
+FOREIGN_MIN_SIM = 0.6
+REVIEW_BELOW_SIM = 0.5
+
+_SUFFIX = re.compile(
+    r"\b(INC|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|PLC|LLC|LP|L P|HLDGS?|HOLDINGS?|GROUP|GRP|"
+    r"SA|NV|AG|SE|THE|NEW|DEL|CL [A-Z]|CLASS [A-Z]|COM)\b")
+
+
+def norm_ticker(t) -> str | None:
+    if t is None or (isinstance(t, float) and pd.isna(t)):
+        return None
+    t = str(t).upper().strip()
+    t = re.sub(r"^(NYSE|NASDAQ|NYSEAMERICAN|AMEX|OTC|OTCQX|OTCQB|CBOE)\s*:\s*", "", t)  # 'NYSE:FLG'
+    t = re.sub(r"[./ ]", "-", t).rstrip("*")
+    return t or None
+
+
+# Abbreviations used in 13F NAMEOFISSUER (and old SEC conformed names). Expanding them on
+# both sides lets 'DOW CHEM CO' == 'DOW CHEMICAL CO' and 'VARIAN MED SYS INC' ==
+# 'VARIAN MEDICAL SYSTEMS INC', which matters most for delisted companies that OpenFIGI
+# no longer resolves (survivorship bias in the backtest otherwise).
+_ABBREV = {
+    "CHEM": "CHEMICAL", "MED": "MEDICAL", "SYS": "SYSTEMS", "SYSTEM": "SYSTEMS", "RES": "RESOURCES",
+    "FINL": "FINANCIAL", "FINCL": "FINANCIAL", "PPTYS": "PROPERTIES", "PPTY": "PROPERTY",
+    "CMNTYS": "COMMUNITIES", "CMNTY": "COMMUNITY", "INVT": "INVESTMENT", "INVTS": "INVESTMENTS",
+    "MGMT": "MANAGEMENT", "MGT": "MANAGEMENT", "PUB": "PUBLIC", "TR": "TRUST", "INTL": "INTERNATIONAL",
+    "INTERNATL": "INTERNATIONAL", "TECH": "TECHNOLOGIES", "TECHNOLOGY": "TECHNOLOGIES",
+    "TECHNOLOGIE": "TECHNOLOGIES", "COMMUNICATNS": "COMMUNICATIONS", "COMMUNICATION": "COMMUNICATIONS",
+    "SVCS": "SERVICES", "SVC": "SERVICES", "SERVICE": "SERVICES", "PHARMACEUTICAL": "PHARMACEUTICALS",
+    "PHARMA": "PHARMACEUTICALS", "PHARMACEUTICA": "PHARMACEUTICALS", "THERAPEUTIC": "THERAPEUTICS",
+    "ENTMT": "ENTERTAINMENT", "ENTERPRISE": "ENTERPRISES", "INDS": "INDUSTRIES", "INDUSTRY": "INDUSTRIES",
+    "BANCORPORATION": "BANCORP", "BK": "BANK", "NATL": "NATIONAL", "AMER": "AMERICA", "AMERN": "AMERICAN",
+    "ENGR": "ENGINEERING", "EQUIP": "EQUIPMENT", "ELEC": "ELECTRIC", "ENERGY": "ENERGY",
+    "LABS": "LABORATORIES", "LAB": "LABORATORIES", "PRODS": "PRODUCTS", "PRODUCT": "PRODUCTS",
+    "MFG": "MANUFACTURING", "MTRS": "MOTORS", "HLTH": "HEALTH", "HEALTHCARE": "HEALTH CARE",
+    "SOLUTION": "SOLUTIONS", "STORES": "STORES", "STR": "STREET", "MTN": "MOUNTAIN", "CTR": "CENTER",
+    "CTRS": "CENTERS", "DEV": "DEVELOPMENT", "DIST": "DISTRIBUTION", "GEN": "GENERAL",
+    "ACQUISITIO": "ACQUISITION", "ACQ": "ACQUISITION",
+}
+_ABBREV_RE = re.compile(r"\b(" + "|".join(sorted(map(re.escape, _ABBREV), key=len, reverse=True)) + r")\b")
+
+
+def norm_name(n) -> str:
+    if n is None or (isinstance(n, float) and pd.isna(n)):
+        return ""
+    n = re.sub(r"[^A-Z0-9 ]", " ", str(n).upper())
+    n = _ABBREV_RE.sub(lambda m: _ABBREV[m.group(1)], n)
+    n = _SUFFIX.sub(" ", n)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def name_sim(a, b) -> float:
+    a, b = norm_name(a), norm_name(b)
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+# ------------------------------------------------------------------ OpenFIGI
+
+
+@dataclass
+class Figi:
+    found: bool
+    primary: str | None            # ticker on the US composite listing, if any
+    cands: dict                    # ticker -> True if seen on a US listing
+    name: str | None = None
+    security_type: str | None = None
+    security_type2: str | None = None
+    market_sector: str | None = None
+    composite_figi: str | None = None
+
+
+def figi_info(plain: dict | None, us: dict | None) -> Figi:
+    data = list((plain or {}).get("data") or []) + list((us or {}).get("data") or [])
+    if not data:
+        return Figi(False, None, {})
+    cands, primary = {}, None
+    for d in data:
+        t = norm_ticker(d.get("ticker"))
+        if not t:
+            continue
+        exch = str(d.get("exchCode") or "")
+        is_us = exch.startswith("U")
+        cands[t] = cands.get(t, False) or is_us
+        if exch == "US" and primary is None:
+            primary = t
+    best = next((d for d in data if d.get("exchCode") == "US"), None) or \
+        next((d for d in data if str(d.get("exchCode") or "").startswith("U")), None) or data[0]
+    return Figi(True, primary, cands, best.get("name"), best.get("securityType"),
+                best.get("securityType2"), best.get("marketSector"), best.get("compositeFIGI"))
+
+
+def category(f: Figi, prn_share: float = 0.0, title_13f: str | None = None) -> str:
+    """Coarse security class. 'equity' classes are in scope for linking to Form 4 issuers."""
+    title = (title_13f or "").upper()
+    if not f.found:
+        if prn_share > 0.5 or re.search(r"\b(NOTE|BOND|DEBT|DUE \d)", title):
+            return "debt"
+        if re.search(r"\bETF\b|\bFUND\b|\bTRUST UNIT", title):
+            return "etf_fund"
+        return "unknown"
+    st, st2, ms = f.security_type or "", f.security_type2 or "", f.market_sector or ""
+    if ms in ("Corp", "Govt", "Muni", "Mtge", "M-Mkt") or prn_share > 0.5:
+        return "debt"
+    if st in ("ETP", "ETF", "Open-End Fund", "Closed-End Fund", "Unit") or "ETF" in st or st2 == "Mutual Fund":
+        return "etf_fund"
+    if "ADR" in st or "Depositary" in st2:
+        return "adr"
+    if "Pfd" in st2 or "Preferred" in st:
+        return "preferred"
+    if "Warrant" in st or "Right" in st:
+        return "warrant_right"
+    return "common"
+
+
+EQUITY = {"common", "adr"}
+
+
+# ------------------------------------------------------------------ ticker -> CIK
+
+
+def pit_ticker_table(f345: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
+    """ticker -> (cik, issuer_name) from Form 3/4/5 filings, point-in-time.
+
+    For each ticker, keep the issuer whose filings with that ticker are closest to `asof`
+    (0 days if asof lies within its first..last filing dates), ties -> more filings.
+    """
+    df = f345.dropna(subset=["ISSUERTRADINGSYMBOL", "FILING_DATE"]).copy()
+    df["ticker"] = df.ISSUERTRADINGSYMBOL.map(norm_ticker)
+    df = df[df.ticker.notna() & ~df.ticker.isin({"NONE", "N-A", "NA", "-"})]
+    g = (df.groupby(["ticker", "ISSUERCIK"])
+         .agg(issuer_name=("ISSUERNAME", "last"), first=("FILING_DATE", "min"),
+              last=("FILING_DATE", "max"), n=("ACCESSION_NUMBER", "count"))
+         .reset_index())
+    dist = (g["first"] - asof).dt.days.clip(lower=0) + (asof - g["last"]).dt.days.clip(lower=0)
+    g["dist_days"] = dist
+    g = g.sort_values(["ticker", "dist_days", "n"], ascending=[True, True, False])
+    out = g.drop_duplicates("ticker").set_index("ticker")
+    out = out.rename(columns={"ISSUERCIK": "cik"})
+    return out[["cik", "issuer_name", "dist_days", "n"]]
+
+
+PIT_ACTIVE_MIN_FILINGS = 3
+NAME_OK_SIM = 0.5
+
+
+def choose_ticker(f: Figi, name_13f: str, table: pd.DataFrame, name_col: str,
+                  allow_low_sim: bool = False) -> str | None:
+    """Pick the candidate ticker that resolves in `table` (index = ticker).
+
+    OpenFIGI tickers are *current*; `table` may be point-in-time (has `dist_days`, `n`).
+    A ticker that changed hands after the quarter points at the wrong issuer
+    (Helix -> HOS = Hornbeck in 2026Q2; MGP -> CASK = Heritage Distilling), so a hit is
+    accepted only if the names agree (sim >= NAME_OK_SIM), or the table says the ticker
+    was actively used by that issuer at the quarter (dist_days == 0 and >= 3 filings),
+    or `allow_low_sim` (ADRs: names are translated, e.g. ERICSSON LM TELEPHONE CO).
+    Foreign-listing tickers always need sim >= FOREIGN_MIN_SIM. Among accepted
+    candidates the primary US-composite ticker wins (GE AEROSPACE -> GE, not GE Vernova),
+    then the best name match.
+    """
+    pit = "dist_days" in table.columns
+    cands = f.cands
+    if not pit and f.primary in table.index:
+        # No point-in-time signal in the current SEC list: if the primary ticker is there,
+        # it is the only candidate (otherwise a sibling like GEV could win on name).
+        cands = {f.primary: True}
+    ok = []
+    for t, is_us in cands.items():
+        if t not in table.index:
+            continue
+        s = name_sim(name_13f, table.at[t, name_col])
+        if not is_us and s < FOREIGN_MIN_SIM:
+            continue
+        active = bool(pit and table.at[t, "dist_days"] == 0 and table.at[t, "n"] >= PIT_ACTIVE_MIN_FILINGS)
+        # "active" vouches for the primary ticker (renames like WABTEC); a secondary
+        # listing ticker also needs some name link (CNQ's CUSIP lists CRC = California Res.)
+        active = active and (t == f.primary or shares_lead_word(name_13f, table.at[t, name_col]))
+        # name evidence needs the same first word too: 'CANADIAN NAT RES' vs
+        # 'California Resources' clears 0.5 similarity but is another company
+        name_ok = s >= NAME_OK_SIM and shares_lead_word(name_13f, table.at[t, name_col])
+        if name_ok or active or allow_low_sim:
+            ok.append((t == f.primary, s, t))
+    return max(ok)[2] if ok else None
+
+
+def shares_lead_word(a, b) -> bool:
+    """Leading word of either name occurs in the other (spaces removed), so word order
+    and spacing may differ: WILEY JOHN & SONS ~ John Wiley & Sons, SIRIUSXM ~ Sirius XM,
+    STATE STR SPDR ~ SPDR ..., but CANADIAN NAT RES !~ California Resources."""
+    ka, kb = norm_name(a), norm_name(b)
+    if not ka or not kb:
+        return False
+    fa, fb = ka.split(" ", 1)[0], kb.split(" ", 1)[0]
+    return fa in kb.replace(" ", "") or fb in ka.replace(" ", "")
+
+
+def prefix_name_key(name_13f) -> str | None:
+    """13F issuer names are cut at ~28 characters ('HELIX ENERGY SOLUTIONS GRP I');
+    the normalized text works as a prefix key when it is long enough to be specific."""
+    raw = "" if name_13f is None or (isinstance(name_13f, float) and pd.isna(name_13f)) else str(name_13f).strip()
+    # Many filers' software cuts NAMEOFISSUER at 28 characters (2026Q2: 1,718 names of
+    # length 28 vs ~600 at 27 or 29). Only those are treated as truncated; others must
+    # match exactly ('SECURITY NATIONAL CORPORATION' != SECURITY NATIONAL FINANCIAL).
+    if len(raw) != TRUNCATED_LEN:
+        return None
+    raw = raw.rsplit(" ", 1)[0]  # the last word is probably cut ('GRP I')
+    k = norm_name(raw)
+    return k if len(k) >= 12 else None
+
+
+TRUNCATED_LEN = 28
