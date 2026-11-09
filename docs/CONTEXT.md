@@ -40,7 +40,7 @@
 |---|---|
 | 做完了，帮我收尾 | `docs/WORKFLOW.md` 第 3 节：测试 → commit → PR → 完成评论 → 改状态 → @ 下游 |
 | 我改了表结构或接口，要通知谁？ | `docs/data_model.md` 里这张表的"谁在用"，在 Linear 评论里 @ 他们 |
-| 帮我 review 队友的 PR | PR 本身 + 对应 issue 的完成标准 + `CLAUDE.md` 的约定 + PR 模板里的检查项 |
+| 帮我 review 队友的 PR | 用 `/review-pr <编号>`（`.claude/commands/review-pr.md`）。它会读 PR 本身、对应 issue 的完成标准、`CLAUDE.md` 的约定、PR 模板里的检查项 |
 
 ### 周末和展示
 
@@ -74,8 +74,8 @@
 | `mcp/` | 给 Claude 用的 MCP server |
 | `config/` | 共用配置，比如 `signals.yaml` |
 | `docs/` | 这份地图、工作流程、数据模型、数据源、环境设置；`docs/reference/` 放课程原文等参考资料 |
-| `.github/` | PR 模板；`workflows/claude-review.yml` 是 PR 的 Claude review（加 `claude-review` label 才跑，见 `docs/WORKFLOW.md` 第 5 节） |
-| `.claude/` | 大家共用的 Claude 设置：`settings.json`（允许改 Linear 状态、发评论，规矩见 `CLAUDE.md`；还挂着规则检查的 hook）和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
+| `.github/` | PR 模板；`workflows/claude-review.yml` 是 GitHub 上的 Claude 自动 review（现在暂停，见 `docs/WORKFLOW.md` 第 5 节） |
+| `.claude/` | 大家共用的 Claude 设置：`settings.json`（允许改 Linear 状态、发评论，规矩见 `CLAUDE.md`；还挂着规则检查的 hook）、`commands/review-pr.md`（本地 review 用的 `/review-pr`）和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
 | 各模块下的 `tests/` | 测试（例：`ingestion/tests/`） |
 
 ## 4. GCS 地图（bucket 名见 CLO-27）
