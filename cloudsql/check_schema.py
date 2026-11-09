@@ -52,13 +52,18 @@ def rejects(cur, sql, args=None):
     return False, None
 
 
-def load_filing(cur, path):
-    """Minimal loader for the check (the real one is P3-3): parser output -> tables."""
+def load_filing(cur, path, strict=True):
+    """Minimal loader for the check (the real one is P3-3): parser output -> tables.
+
+    strict=True uses plain INSERT for everything except the shared registries, so a value
+    that does not fit its column raises instead of being truncated with a warning (which
+    INSERT IGNORE would hide). The second pass uses INSERT IGNORE to test re-loading."""
+    ins = "INSERT INTO" if strict else "INSERT IGNORE INTO"
     d = parse_form4(path.read_bytes(), accession=path.stem)
     cur.execute("INSERT IGNORE INTO company (cik, name, ticker) VALUES (%s,%s,%s)",
                 (d.issuer_cik, d.issuer_name or "?", d.issuer_ticker))
     cur.execute(
-        "INSERT IGNORE INTO filing (accession, document_type, issuer_cik, issuer_name_as_filed,"
+        ins + " filing (accession, document_type, issuer_cik, issuer_name_as_filed,"
         " issuer_ticker_as_filed, period_of_report, date_of_original_submission, aff10b5_one,"
         " not_subject_to_section16, schema_version, remarks, signature_name, signature_date, source)"
         " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'live')",
@@ -68,12 +73,12 @@ def load_filing(cur, path):
     for o in d.owners:
         cur.execute("INSERT IGNORE INTO reporting_owner (owner_cik, name) VALUES (%s,%s)", (o.cik, o.name or "?"))
         cur.execute(
-            "INSERT IGNORE INTO filing_owner (accession, owner_cik, owner_name_as_filed, is_director, is_officer,"
+            ins + " filing_owner (accession, owner_cik, owner_name_as_filed, is_director, is_officer,"
             " is_ten_percent_owner, is_other, officer_title, other_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (d.accession, o.cik, o.name, o.is_director, o.is_officer, o.is_ten_percent_owner, o.is_other,
              o.officer_title, o.other_text))
     for fid, text in d.footnotes.items():
-        cur.execute("INSERT IGNORE INTO footnote (accession, footnote_id, footnote_text) VALUES (%s,%s,%s)",
+        cur.execute(ins + " footnote (accession, footnote_id, footnote_text) VALUES (%s,%s,%s)",
                     (d.accession, fid, text))
     counters = {}
     for r in d.transactions + d.holdings:
@@ -82,7 +87,7 @@ def load_filing(cur, path):
         line_no = counters.get(key, 0)
         counters[key] = line_no + 1
         cur.execute(
-            "INSERT IGNORE INTO transaction_line (accession, table_kind, is_holding, line_no, security_title,"
+            ins + " transaction_line (accession, table_kind, is_holding, line_no, security_title,"
             " transaction_date, deemed_execution_date, transaction_code, transaction_form_type,"
             " equity_swap_involved, transaction_timeliness, shares, price_per_share_usd, acquired_disposed,"
             " shares_owned_after, value_owned_after_usd, direct_indirect, nature_of_ownership,"
@@ -95,9 +100,36 @@ def load_filing(cur, path):
              r.underlying_shares))
         for fid in r.footnote_ids:
             field = "price_per_share_usd" if fid in r.price_footnote_ids else "line"
-            cur.execute("INSERT IGNORE INTO transaction_line_footnote VALUES (%s,%s,%s,%s,%s,%s)",
+            cur.execute(ins + " transaction_line_footnote VALUES (%s,%s,%s,%s,%s,%s)",
                         (d.accession, kind, r.is_holding, line_no, fid, field))
     return len(d.transactions), len(d.holdings)
+
+
+def load_id_map(cur, conn, csv_path, strict=True):
+    """id_map CSV -> company (issuers not seen in Form 4s, e.g. ADRs), security, id_map."""
+    import csv
+    with open(csv_path, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    ins = "INSERT INTO" if strict else "INSERT IGNORE INTO"
+    cur.execute("SELECT COUNT(*) FROM company")
+    before = cur.fetchone()[0]
+    conn.begin()
+    for r in rows:
+        cik = r["cik"] or None
+        if cik:
+            cur.execute("INSERT IGNORE INTO company (cik, name, ticker) VALUES (%s,%s,%s)",
+                        (cik, r["cik_name"] or "?", r["ticker"] or None))
+        cur.execute(ins + " security (cusip, cusip6, category, name_13f, title_of_class, composite_figi)"
+                    " VALUES (%s,%s,%s,%s,%s,%s)",
+                    (r["cusip"], r["cusip6"], r["category"], r["name_13f"] or None, r["title_13f"] or None,
+                     r["composite_figi"] or None))
+        cur.execute(ins + " id_map (cusip, quarter, cik, ticker, method, name_sim, needs_review,"
+                    " holders_13f) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (r["cusip"], r["quarter"], cik, r["ticker"] or None, r["method"] or None,
+                     r["name_sim"] or None, r["needs_review"] == "True", int(float(r["holders"]))))
+    conn.commit()
+    cur.execute("SELECT COUNT(*) FROM company")
+    return len(rows), sum(1 for r in rows if r["cik"]), cur.fetchone()[0] - before
 
 
 def counts(cur):
@@ -189,7 +221,7 @@ def main():
           first["transaction_line"] == tx + hold, f"{first['transaction_line']} rows vs parser {tx}+{hold}")
     conn.begin()
     for p in files:
-        load_filing(cur, p)
+        load_filing(cur, p, strict=False)
     conn.commit()
     second = counts(cur)
     check("second load adds 0 rows (natural keys)", second == first,
@@ -206,6 +238,19 @@ def main():
     rows = [(c, str(s), str(p)) for c, s, p in cur.fetchall()]
     check("PKBK lines exact (M 660 @ 0, F 213 @ 32.51)",
           rows == [("M", "660.000000", "0.000000"), ("F", "213.000000", "32.510000")], str(rows))
+
+    # 4. optional: a real id_map CSV from ingestion/id_map (CLO-49), twice
+    csv_path = os.environ.get("ID_MAP_CSV")
+    if csv_path:
+        n_rows, n_mapped, n_new_company = load_id_map(cur, conn, csv_path)
+        cur.execute("SELECT COUNT(*), COUNT(cik) FROM id_map")
+        got, got_mapped = cur.fetchone()
+        check("id_map CSV loads every row", got == n_rows, f"{got} of {n_rows}")
+        check("mapped rows keep their CIK (FK to company holds)", got_mapped == n_mapped,
+              f"{got_mapped} of {n_mapped}; {n_new_company} issuers added to company from id_map")
+        load_id_map(cur, conn, csv_path, strict=False)
+        cur.execute("SELECT COUNT(*) FROM id_map")
+        check("id_map second load adds 0 rows", cur.fetchone()[0] == n_rows)
     conn.close()
     print(f"\n{'ALL PASS' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)
