@@ -40,3 +40,17 @@ python -m ingestion.form4.check_vs_dataset path/to/2026q3_form345.zip --n 100
   - price given only in a footnote
 - `check_vs_dataset` compares the parser with SEC's own Form 3/4/5 data set: row count, codes and share totals per filing, for Table I and Table II. On 100 random 2026Q3 Form 4s: **99/99 match**; 1 filing was skipped after an SEC 503.
   - Note: SEC's data set rounds shares to 2 decimals, so the check rounds the same way. The parser itself keeps the exact value.
+
+## Writing to Cloud SQL (`load.py`, CLO-42)
+
+```python
+from ingestion.form4.load import load_filing
+res = load_filing(conn, parse_form4(xml, accession=acc), source="live", accepted_at_utc=accepted)
+# res.status is "inserted" or "skipped" (accession already in `filing`: nothing is written)
+```
+
+One filing is one transaction. Re-running the same feed adds 0 rows. A 4/A stores `amends_accession`
+(found by issuer + period + owner + original submission date); if the original is not loaded yet it stays
+NULL and is linked when the original arrives. The original row is never modified. `filing_date` or
+`accepted_at_utc` is required. Tests: `ingestion/tests/test_load_filing.py` (needs a scratch MySQL, see its
+docstring).

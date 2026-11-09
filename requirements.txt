@@ -6,3 +6,6 @@ requests>=2.31
 
 # Tests
 pytest>=8.0
+
+# Cloud SQL loader and its tests (CLO-42)
+pymysql>=1.1
