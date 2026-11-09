@@ -11,9 +11,9 @@
 
 ## 给 review 的人
 
-- reviewer：（开 PR 时用 `--reviewer` 点名；改完再用 `gh pr edit --add-reviewer` 重新请）
+- reviewer：（按 `docs/WORKFLOW.md` 第 5 节选，一般是用这份产出的人。开 PR 时用 `--reviewer` 点名；改完再用 `gh pr edit --add-reviewer` 重新请）
 - 要重点看的地方：
-- 改了 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/` 或表结构吗？（改了就要 Frank review）
+- 改了 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/` 或表结构吗？（改了就点名 Frank）
 
 ## 检查
 
