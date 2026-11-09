@@ -61,7 +61,7 @@ CLO-27 踩过的坑：它的完成标准里有"四个人都能登录"，于是�
 
 1. 跑测试。给数字的话，写明行数、一行代表什么、和源数据对上没有。
 2. commit：message 开头写 `CLO-<编号>:`，用英文。
-3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。用 `gh pr create --reviewer <GitHub 用户名>` 点名 reviewer：一般点名任何一个队友；改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的点名 `Frank-357`。不点名的话，对方的 Claude 查"等我 review 的 PR"时看不到它。
+3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。用 `gh pr create --reviewer <GitHub 用户名>` 点名 reviewer，按第 5 节的规则选人。不点名的话，对方的 Claude 查"等我 review 的 PR"时看不到它。
 4. 在 issue 下写完成评论（第 4 节的模板）。
 5. 改状态：开了 PR 就改 In Review；PR 合并以后改 Done。
 6. @ 会用到结果的人。
@@ -84,7 +84,21 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 ## 5. PR 和 review
 
 - 一个任务一个 PR，尽量小。不直接推 main。
-- 任何一个队友 review 通过就可以合并（squash）。改 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/`、表结构的 PR，要 Frank review。
+- 点名的 reviewer 通过了就可以合并（squash）。
+- **reviewer 怎么选**：按顺序看，用第一条符合的。
+  1. 改了 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/` 或表结构（DDL、`docs/data_model.md`）：点名 `Frank-357`。这些是大家共用的接口。
+  2. 产出有别人要用（issue 有 blocks 关系，或者在下表的交接线上）：点名用它的人。他最清楚自己要什么，review 的时候顺便就把交接验证了。
+  3. 其他（spike、自己那条链内部的改动、CI）：点名下表里的默认 reviewer。
+
+  | 作者 | 默认 reviewer | 为什么 |
+  |---|---|---|
+  | Jonathan（`zhenyuaw-mix`） | Tianrun（`tianrunliao`）；`id_map` 相关的找 Xinran（`xinranliu1010-ship-it`） | Form 4 进 Tianrun 的 Snowflake；Xinran 的 Gold join 要用 `id_map` |
+  | Xinran（`xinranliu1010-ship-it`） | Tianrun（`tianrunliao`） | 13F、Gold 表、FSN 都进 Tianrun 的 Snowflake |
+  | Tianrun（`tianrunliao`） | 数据来自哪条链就找谁：Form 4 找 Jonathan（`zhenyuaw-mix`），13F、FSN 找 Xinran（`xinranliu1010-ship-it`） | 上游确认自己的数据在仓库里没建错 |
+  | Frank（`Frank-357`） | Tianrun（`tianrunliao`） | 分析和页面读的是 Tianrun 的 MART 表 |
+
+  【区域】的描述里写着"owner review 这一段的 PR"，那是分工之前写的，以这里为准。
+- **为什么这样分**（11/8 定）：大家用 AI 干活，代码写得快，卡在 review 上。之前大部分 PR 都点名 Frank，PR #3、#5、#6、#7 等了 1–3 天才合并，下游也跟着等。现在 Frank 只看共用接口的改动，其他的由用这份产出的人看。
 - 合并以后删 branch。
 - **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。作者改完以后，用 `gh pr edit <编号> --add-reviewer <reviewer>` 重新请 review（review 交过一次以后，请求就消失了，不重新请，对方查不到），并在 Linear issue 下说一声。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
