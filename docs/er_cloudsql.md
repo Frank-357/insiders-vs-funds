@@ -94,7 +94,7 @@ erDiagram
 - **`transaction_line` 用自然主键**：`(accession, table_kind, is_holding, line_no)`。同一份申报重复加载，主键也完全相同，所以重跑不会多出行，正好满足 P3-3 的完成标准（重跑新增 0 行）。
 - **脚注拆成两张表**：`footnote` 存脚注原文，`transaction_line_footnote` 记"哪一行的哪个字段引用了哪条脚注"。这样不用把 `F1,F2` 这种逗号列表存进一列，表结构保持在 1NF。
 - **`security` 和 `id_map` 分开**：CUSIP 的固定属性（发行人代码、类别、FIGI）放在 `security`，"某个季度这个 CUSIP 对应哪家公司、哪个 ticker"放在 `id_map`，按季度一行。这样 ticker 换手或公司换 CIK（XOM、BNY）时不会改坏历史；P5-3 再加有效期。
-- **更正版（4/A）**：自己占一行 `filing`，在**更正版**这一行存 `amends_accession`（指向它替换的原始申报），加载 4/A 时一次写好，以后不再改。原始那行保留、不改，所以 `filing` 基本只增不改：
+- **更正版（4/A）**：自己占一行 `filing`，在**更正版**这一行存 `amends_accession`（指向它替换的上一个版本：第一份 4/A 指向原始，第二份 4/A 指向第一份）。loader 加载时写好；版本晚到时（比如原始比 4/A 晚入库）会回头改 4/A 这一行。原始那行保留、不改，所以 `filing` 基本只增不改：
   - 重跑不会出错：先删原始申报才会撞外键，所以重跑一律用 upsert / `INSERT IGNORE`，不要先删后写；parser 的输出里没有这个字段，也不会把链接写回 NULL。
   - 同步不会漏：原始那行不会因为 4/A 到了而变化，CLO-47 不需要靠"原始那行被改了"才能发现它已经失效。
   - "当前有效的版本"用查询推出来，已经建成视图 `filing_current`（没有被任何 4/A 指向的申报）。信号和计数用它，不要直接用 `filing`。

@@ -44,13 +44,25 @@ python -m ingestion.form4.check_vs_dataset path/to/2026q3_form345.zip --n 100
 ## Writing to Cloud SQL (`load.py`, CLO-42)
 
 ```python
-from ingestion.form4.load import load_filing
+from ingestion.form4.load import load_filing, relink_all
 res = load_filing(conn, parse_form4(xml, accession=acc), source="live", accepted_at_utc=accepted)
 # res.status is "inserted" or "skipped" (accession already in `filing`: nothing is written)
+relink_all(conn)   # after a back-fill: re-link 4/As whose original arrived later
 ```
 
-One filing is one transaction. Re-running the same feed adds 0 rows. A 4/A stores `amends_accession`
-(found by issuer + period + owner + original submission date); if the original is not loaded yet it stays
-NULL and is linked when the original arrives. The original row is never modified. `filing_date` or
-`accepted_at_utc` is required. Tests: `ingestion/tests/test_load_filing.py` (needs a scratch MySQL, see its
-docstring).
+One filing is one transaction (deadlocks are retried). Re-running the same feed adds 0 rows; the only thing a
+re-run may do is fill a `filing_date` / `accepted_at_utc` that was still NULL. 4/As form a chain through
+`amends_accession` (original <- first 4/A <- second 4/A), matched on issuer + period + owner + the original
+submission date, in any arrival order; `filing_current` keeps only the newest version. `filing_date` or
+`accepted_at_utc` is required; a timezone-aware `accepted_at_utc` is converted to UTC.
+
+### Running the tests (`ingestion/tests/test_load_filing.py`)
+
+They need a throw-away MySQL 8 and are **skipped** otherwise, including in the automatic review. The database
+name must end in `_ci` or `_test` (the tables are dropped and recreated):
+
+```
+mysqld --initialize-insecure --datadir=<new dir> && mysqld --datadir=<new dir> --port=3307 --bind-address=127.0.0.1
+mysql --host=127.0.0.1 --port=3307 --user=root -e "CREATE DATABASE ops_schema_ci"
+CLOUDSQL_TEST_DB=ops_schema_ci CLOUDSQL_USER=root CLOUDSQL_PASSWORD= CLOUDSQL_PORT=3307     pytest ingestion/tests/test_load_filing.py -q
+```
