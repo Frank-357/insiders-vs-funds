@@ -186,8 +186,7 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
     fig, ax = plt.subplots(figsize=(9, 4.8))
     colors = [BLUE if k in ("S", "P") else MUTED for k in top.index]
     ax.barh(top.index, top.values, color=colors, height=0.65)
-    _style(ax, "What Form 4 lines are", "Share of all Table I lines, 2006-2026. Blue = open-market sell (S) / buy (P), "
-           "the lines our signal uses")
+    _style(ax, "What Form 4 lines are", "Share of all Table I lines, 2006-2026. Blue = open-market sell (S) and buy (P)")
     ax.grid(axis="y", visible=False)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
     ax.xaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
