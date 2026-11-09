@@ -48,7 +48,7 @@ def parse(xml_text):
             "accession": m.group(1),
             "form": tm.group("form") if tm else None,
             "name": tm.group("name") if tm else title,
-            "cik": tm.group("cik") if tm else None,
+            "cik": tm.group("cik").zfill(10) if tm else None,
             "role": tm.group("role") if tm else None,
             "accepted": e.findtext("a:updated", default=None, namespaces=NS),
             "index_url": link.get("href") if link is not None else None,
@@ -76,7 +76,9 @@ def poll_once(sec, name, url, seen):
         return
     by_acc = dedupe(rows)
     new = [a for a in by_acc if a not in seen]
-    overflow = bool(seen) and len(new) == len(by_acc)  # nothing overlaps previous poll
+    # overflow = the feed returned a full page with nothing from the previous poll, so filings may be
+    # missing in between. An empty feed is not an overflow.
+    overflow = bool(seen) and bool(by_acc) and len(new) == len(by_acc)
     with (OUT_DIR / f"filings_{name}.jsonl").open("a", encoding="utf-8") as f:
         for a in new:
             f.write(json.dumps({**by_acc[a], "seen_at": now}) + "\n")

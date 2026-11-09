@@ -43,7 +43,7 @@ def daily_index(sec, day):
         m = re.match(r"^(\S+(?: \S+)*)\s{2,}(.+?)\s{2,}(\d+)\s+(\d{8})\s+(\S+)$", line)
         if m and m.group(1) in FORMS:
             acc = m.group(5).rsplit("/", 1)[-1].replace(".txt", "")
-            rows.append({"form": m.group(1), "name": m.group(2), "cik": m.group(3), "accession": acc,
+            rows.append({"form": m.group(1), "name": m.group(2), "cik": m.group(3).zfill(10), "accession": acc,
                          "path": m.group(5)})
     return url, pd.DataFrame(rows).drop_duplicates("accession")
 
@@ -91,12 +91,17 @@ def report(sec, day):
               f"max new per poll {int(pf.new.max())}")
 
 
+USAGE = "usage: python analyze.py xml | python analyze.py report YYYYMMDD"
+
+
 def main():
-    sec = SecSession()
-    if sys.argv[1] == "xml":
-        xml_pattern(sec)
+    args = sys.argv[1:]
+    if args == ["xml"]:
+        xml_pattern(SecSession())
+    elif len(args) == 2 and args[0] == "report" and re.fullmatch(r"\d{8}", args[1]):
+        report(SecSession(), args[1])
     else:
-        report(sec, sys.argv[2])
+        sys.exit(USAGE)
 
 
 if __name__ == "__main__":
