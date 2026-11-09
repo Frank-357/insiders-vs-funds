@@ -67,8 +67,40 @@ SOURCES = sorted(list(DATASET_PAGES) + ["daily"])
 
 QUARTER_RE = re.compile(r"(19|20)\d{2}[qQ][1-4]")
 
+# 13F has been published as a date range since 2024:
+#   01dec2024-28feb2025_form13f.zip
+_MONTH_WORD = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
+RANGE_RE = re.compile(
+    r"\d{{2}}(?:{m})(?:19|20)\d{{2}}-\d{{2}}(?:{m})(?:19|20)\d{{2}}".format(m=_MONTH_WORD),
+    re.IGNORECASE,
+)
+
+# Financial Statement Notes switched from quarterly to monthly files in 2021:
+#   2025_10_notes.zip
+MONTH_RE = re.compile(r"((?:19|20)\d{2})[_-](0[1-9]|1[0-2])(?!\d)")
+
+# Tried in order, against the file name first and then the URL.
+PERIOD_PATTERNS = (
+    (QUARTER_RE, lambda m: m.group(0).lower()),
+    (RANGE_RE, lambda m: m.group(0).lower()),
+    (MONTH_RE, lambda m: "{}m{}".format(m.group(1), m.group(2))),
+)
+
 
 # --- Data types -----------------------------------------------------------
+
+
+def manifest_key(period: str, filename: str) -> str:
+    """Identify one file inside a source's manifest.
+
+    The file name alone is not unique: ``daily`` re-downloads the same three
+    names (``companyfacts.zip`` and friends) under a new date every run, so
+    keying on the name let each snapshot overwrite the record of the one
+    before it and the manifest only ever described the latest (CLO-33 review).
+    Period plus name is unique, because the period is what separates the
+    snapshots on GCS too.
+    """
+    return "{}/{}".format(period, filename)
 
 
 @dataclass(frozen=True)
@@ -84,6 +116,10 @@ class RemoteFile:
     def gcs_path(self) -> str:
         return "raw/{}/{}/{}".format(self.source, self.period, self.filename)
 
+    @property
+    def key(self) -> str:
+        return manifest_key(self.period, self.filename)
+
 
 @dataclass
 class ManifestEntry:
@@ -95,6 +131,10 @@ class ManifestEntry:
     sha256: str
     downloaded_at_utc: str
     gcs_uri: str
+
+    @property
+    def key(self) -> str:
+        return manifest_key(self.period, self.filename)
 
 
 # --- Rate limiting --------------------------------------------------------
@@ -198,14 +238,27 @@ def parse_zip_links(html: str, base_url: str) -> List[Tuple[str, str]]:
 def period_for(filename: str, url: str, today: Optional[str] = None) -> str:
     """Derive the ``<period>`` path segment for a file.
 
-    Quarterly datasets carry the quarter in the file name (``2025q3_form345.zip``
-    -> ``2025q3``). Snapshots that have no period are filed under the UTC date
-    they were downloaded on, so re-running later lands a new snapshot instead of
-    overwriting the old one.
+    SEC names every dataset file after the period it covers, but not in one
+    format:
+
+    * quarterly (Form 3/4/5, 13F and FSN up to 2020): ``2025q3_form345.zip``
+      -> ``2025q3``
+    * date range (13F since 2024): ``01dec2024-28feb2025_form13f.zip``
+      -> ``01dec2024-28feb2025``
+    * monthly (FSN since 2021): ``2025_10_notes.zip`` -> ``2025m10``
+
+    Only a genuine snapshot with no period in its name (``companyfacts.zip``,
+    ``company_tickers.json``) falls back to the UTC date it was downloaded on,
+    so re-running later lands a new snapshot instead of overwriting the old
+    one. Anything that does carry a period has to resolve to the same string on
+    every run; when it does not, the file lands in a new directory each day and
+    a second run downloads it again (CLO-33 review).
     """
-    match = QUARTER_RE.search(filename) or QUARTER_RE.search(url)
-    if match:
-        return match.group(0).lower()
+    for candidate in (filename, url):
+        for pattern, as_period in PERIOD_PATTERNS:
+            match = pattern.search(candidate)
+            if match:
+                return as_period(match)
     return today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -342,14 +395,17 @@ class Manifest:
             if not line:
                 continue
             record = json.loads(line)
-            self._entries[record["filename"]] = ManifestEntry(**record)
+            entry = ManifestEntry(**record)
+            # Keyed on period + name, so re-reading a manifest written before
+            # the CLO-33 review fix keeps every snapshot it recorded.
+            self._entries[entry.key] = entry
         LOG.info("manifest lists %d file(s)", len(self._entries))
 
-    def get(self, filename: str) -> Optional[ManifestEntry]:
-        return self._entries.get(filename)
+    def get(self, remote: RemoteFile) -> Optional[ManifestEntry]:
+        return self._entries.get(remote.key)
 
     def add(self, entry: ManifestEntry) -> None:
-        self._entries[entry.filename] = entry
+        self._entries[entry.key] = entry
 
     def save(self) -> None:
         body = "\n".join(
@@ -365,7 +421,7 @@ class Manifest:
 
 def already_present(bucket, manifest: Manifest, remote: RemoteFile) -> bool:
     """True when the manifest has the file and GCS agrees on its size."""
-    entry = manifest.get(remote.filename)
+    entry = manifest.get(remote)
     if entry is None:
         return False
     blob = bucket.get_blob(remote.gcs_path)

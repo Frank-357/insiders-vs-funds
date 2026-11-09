@@ -127,3 +127,141 @@ def test_expected_body_bytes_without_header():
 
 def test_expected_body_bytes_ignores_garbage():
     assert expected_body_bytes({"Content-Length": "not-a-number"}) is None
+
+
+# --- period_for across the three SEC naming schemes -----------------------
+# Regression (CLO-33 review): only quarterly names were recognised, so the 13F
+# date-range files and the monthly FSN files landed under the download date and
+# came back as "new" on every later run.
+
+from sec_download import Manifest, ManifestEntry, manifest_key  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "filename,expected",
+    [
+        # 13F, published as a date range since 2024 (11 files on the page).
+        ("01dec2024-28feb2025_form13f.zip", "01dec2024-28feb2025"),
+        ("01jan2024-31mar2024_form13f.zip", "01jan2024-31mar2024"),
+        ("01SEP2025-30NOV2025_form13f.zip", "01sep2025-30nov2025"),
+        # FSN, monthly since 2021 (13 files on the page).
+        ("2025_10_notes.zip", "2025m10"),
+        ("2021_01_notes.zip", "2021m01"),
+        ("2024_12_notes.zip", "2024m12"),
+    ],
+)
+def test_period_for_non_quarterly_files(filename, expected):
+    url = "https://www.sec.gov/files/structureddata/data/" + filename
+    assert period_for(filename, url, today="2026-11-08") == expected
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "2025q3_form345.zip",
+        "01dec2024-28feb2025_form13f.zip",
+        "2025_10_notes.zip",
+    ],
+)
+def test_period_for_is_stable_across_days(filename):
+    """A file that names its period must not move when the date changes."""
+    url = "https://www.sec.gov/files/structureddata/data/" + filename
+    assert period_for(filename, url, today="2026-11-08") == period_for(
+        filename, url, today="2027-03-01"
+    )
+
+
+@pytest.mark.parametrize(
+    "filename,url",
+    [
+        ("companyfacts.zip", "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"),
+        ("company_tickers.json", "https://www.sec.gov/files/company_tickers.json"),
+        ("company_tickers_exchange.json", "https://www.sec.gov/files/company_tickers_exchange.json"),
+    ],
+)
+def test_period_for_real_snapshots_still_use_the_date(filename, url):
+    """The three `daily` files carry no period, so the date is correct for them."""
+    assert period_for(filename, url, today="2026-11-08") == "2026-11-08"
+
+
+# --- manifest keys --------------------------------------------------------
+# Regression (CLO-33 review): entries were keyed on the file name alone, so a
+# new `daily` snapshot overwrote the record of the previous one.
+
+
+def _entry(period, filename="companyfacts.zip", size=1):
+    return ManifestEntry(
+        source="daily",
+        period=period,
+        url="https://www.sec.gov/Archives/edgar/daily-index/xbrl/" + filename,
+        filename=filename,
+        bytes=size,
+        sha256="0" * 64,
+        downloaded_at_utc=period + "T00:00:00+00:00",
+        gcs_uri="gs://bucket/raw/daily/{}/{}".format(period, filename),
+    )
+
+
+class _FakeBlob:
+    def __init__(self, name, text=None):
+        self.name = name
+        self.text = text
+
+    def exists(self):
+        return self.text is not None
+
+    def download_as_text(self):
+        return self.text
+
+    def upload_from_string(self, body, content_type=None):
+        self.text = body
+
+
+class _FakeBucket:
+    def __init__(self, text=None):
+        self.name = "fake-bucket"
+        self.stored = _FakeBlob("manifests/daily.jsonl", text)
+
+    def blob(self, name):
+        return self.stored
+
+
+def test_manifest_key_separates_snapshots_of_the_same_file():
+    assert manifest_key("2026-11-08", "companyfacts.zip") != manifest_key(
+        "2026-11-09", "companyfacts.zip"
+    )
+
+
+def test_manifest_keeps_every_daily_snapshot():
+    bucket = _FakeBucket()
+    manifest = Manifest(bucket, "daily")
+    manifest.add(_entry("2026-11-08", size=100))
+    manifest.add(_entry("2026-11-09", size=200))
+    manifest.save()
+
+    assert len(bucket.stored.text.strip().splitlines()) == 2
+
+    reloaded = Manifest(_FakeBucket(bucket.stored.text), "daily")
+    reloaded.load()
+    for period, size in (("2026-11-08", 100), ("2026-11-09", 200)):
+        remote = RemoteFile(
+            source="daily",
+            url="https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip",
+            filename="companyfacts.zip",
+            period=period,
+        )
+        found = reloaded.get(remote)
+        assert found is not None and found.bytes == size
+
+
+def test_manifest_miss_when_the_period_is_new():
+    """Today's snapshot is not 'already present' just because last week's is."""
+    manifest = Manifest(_FakeBucket(), "daily")
+    manifest.add(_entry("2026-11-08"))
+    today = RemoteFile(
+        source="daily",
+        url="https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip",
+        filename="companyfacts.zip",
+        period="2026-11-09",
+    )
+    assert manifest.get(today) is None
