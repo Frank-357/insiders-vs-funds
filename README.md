@@ -65,6 +65,8 @@ uv tool install pre-commit   # or: pip install pre-commit
 pre-commit install
 ```
 
+On a branch created before `.pre-commit-config.yaml` reached `main`, `git commit` stops with `No .pre-commit-config.yaml file was found`. Merge `main` into that branch first (`git fetch origin && git merge origin/main`), then commit again.
+
 The hook only protects machines where it is installed. A CI scan comes later (P13-2); we want both.
 
 If a secret does get committed, editing the file and committing again is not enough: the secret is still in git history. Treat anything that was pushed as leaked and rotate it right away.
