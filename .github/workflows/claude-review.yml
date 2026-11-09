@@ -1,22 +1,25 @@
-# Automatic PR review by Claude (see docs/WORKFLOW.md section 5).
-# Runs when a PR is opened, gets new commits, is reopened, or leaves draft.
+# PR review by Claude, started by hand (see docs/WORKFLOW.md section 5).
+# Runs only when the label `claude-review` is added to a PR, not on every push.
+# The last step takes the label off again, so adding it again starts a new review.
 # Needs: the Claude GitHub App installed on this repo, and the repo secret
 # CLAUDE_CODE_OAUTH_TOKEN (created with `claude setup-token`, never committed).
-# Optional: LINEAR_API_KEY, so the result is also copied to the Linear issue.
-name: Claude auto review
+# Optional: the repo secret LINEAR_API_KEY. With it, the sync-linear job copies the
+# review into the PR's Linear issue; without it, that job does nothing.
+name: Claude review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled]
 
 concurrency:
-  # A newer push to the same PR cancels the review that is still running.
-  group: claude-review-${{ github.event.pull_request.number }}
+  # Adding the label again while a review is running cancels the old review.
+  # The label name is in the group, so adding some other label cancels nothing.
+  group: claude-review-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:
   review:
-    if: github.event.pull_request.draft == false
+    if: github.event.label.name == 'claude-review'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -39,8 +42,7 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      - id: claude
-        uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
@@ -108,12 +110,37 @@ jobs:
 
             Never push, commit, edit files, merge, close the PR, or print secrets.
 
-      # Copy the review into the PR's Linear issue (CLO-<n> in title or branch) and
-      # move the issue back to In Progress when changes are requested.
-      # The script is taken from main, not from the PR, so a PR cannot change the
-      # code that gets the Linear key.
+      # Take the label off, so that adding it again starts a new review.
+      - name: Remove the claude-review label
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X DELETE "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/claude-review" \
+            || echo "Label was already removed."
+
+  # Copy the review into the PR's Linear issue (CLO-<n> in the PR title or branch name),
+  # and move the issue back to In Progress when changes are requested.
+  # This is a separate job on a fresh runner on purpose. The review job installs the PR's
+  # requirements.txt and runs the PR's tests; code that comes in that way could read
+  # LINEAR_API_KEY if the key were in the same job. This job checks out main only, installs
+  # nothing, and runs one standard-library script.
+  sync-linear:
+    needs: review
+    if: ${{ !cancelled() && github.event.label.name == 'claude-review' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Sync the review to Linear
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -124,8 +151,8 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          if git show origin/main:.github/scripts/linear_sync_review.py > "$RUNNER_TEMP/linear_sync_review.py" 2>/dev/null; then
-            python "$RUNNER_TEMP/linear_sync_review.py"
+          if [ -f .github/scripts/linear_sync_review.py ]; then
+            python3 .github/scripts/linear_sync_review.py
           else
             echo "linear_sync_review.py is not on main yet; skipping."
           fi

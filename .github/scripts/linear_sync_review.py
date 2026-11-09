@@ -1,6 +1,8 @@
 """Copy the Claude auto review of a PR into the PR's Linear issue.
 
-Runs in .github/workflows/claude-review.yml right after the review step:
+Runs in the sync-linear job of .github/workflows/claude-review.yml, after the review job.
+That job checks out main only and installs nothing, so the PR's code never runs next to
+LINEAR_API_KEY. What the script does:
 
 * finds the latest review by claude[bot] on the PR's current head commit;
 * finds the Linear issue from the PR title or branch name (CLO-<n>);
@@ -44,9 +46,15 @@ def http_json(url, headers, payload=None):
 
 
 def latest_bot_review(repo, pr, head_sha, gh_token):
-    url = f"https://api.github.com/repos/{repo}/pulls/{pr}/reviews?per_page=100"
-    reviews = http_json(url, {"Authorization": f"Bearer {gh_token}",
-                              "Accept": "application/vnd.github+json"})
+    headers = {"Authorization": f"Bearer {gh_token}", "Accept": "application/vnd.github+json"}
+    reviews, page = [], 1
+    while True:  # reviews come oldest first, 100 per page
+        url = f"https://api.github.com/repos/{repo}/pulls/{pr}/reviews?per_page=100&page={page}"
+        batch = http_json(url, headers)
+        reviews += batch
+        if len(batch) < 100:
+            break
+        page += 1
     mine = [r for r in reviews
             if r["user"]["login"] in BOT_LOGINS and r.get("commit_id") == head_sha]
     return mine[-1] if mine else None

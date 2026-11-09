@@ -1,27 +1,72 @@
-# 信号门槛 v1
-# 规则和理由：Linear CLO-24（P0-5）。完整 spec（股票范围、收益窗口、benchmark、2×2 分组）：CLO-70（P9-1）。
+# 信号门槛 v2
+# 规则和理由：Linear CLO-24（P0-5）。完整 spec：docs/signal_spec.md，逐条决定在 CLO-70（P9-1）。
 # 代码只从这里读门槛，不要写死。改这里要开 PR（Frank review），并在 CLO-24 下评论：
 # 改了什么、为什么、是看了样本数量之后改的，还是看了收益之后改的。
 # 看了收益再换主结果是不允许的，只能做稳健性检验（把几种门槛并排列出来）。
+# v1 → v2（11/9，CLO-70）：v1 的门槛数值一个没动，但有几条规则的含义变了，都是看收益之前定的，记在 CLO-24：
+#   D4 高管事件日统一成季度末 + 45 天，迟交的 Form 4 不算；D2 "至少 10 家"按上季度算；D8 2023 年前的 10b5-1 判断更窄。
+#   另外加了股票范围、收益窗口、benchmark。
 
-version: 1
+version: 2
 
 insider_selling:
-  min_distinct_people: 3          # 同一季度至少 3 个不同的人
-  roles: [officer, director]      # 不算 10% owner
-  transaction_codes: [S]          # 公开市场卖出
-  exclude_10b5_1: true            # 2023-04 起看勾选框；更早的在脚注里搜 "10b5-1"
+  min_distinct_people: 3          # 同一季度至少 3 个不同的人（按申报人 CIK 去重）
+  roles: [officer, director]      # 同时是 10% 股东的照样算；只是 10% 股东的不算
+  transaction_codes: [S]          # 公开市场卖出，只看 Table I（非衍生品）
+  exclude_10b5_1: true            # 2023-04 起看勾选框；更早的看脚注，否定说法不算【D8】
   quarter_basis: transaction_date # 按交易日划季度，不按申报日
+  form_types: ['4', '4/A']        # 新增：只算 Form 4，不算 Form 5
+  filing_cutoff: event_date       # 新增：只数申报日 ≤ 事件日（季度末 + 45 天，顺延后）的 Form 4【D4】
+  amendments_as_of: event_date    # 新增：用事件日当时最新的那一版，事件日以后的 4/A 不算
 
 fund_buying:
-  min_holders: 10                 # 只在至少 10 家基金持有的股票里排名
-  growth_percentile: 0.80         # 持有基金数的季度增长率超过 80 分位算"在买"
+  min_holders: 10                 # 至少 10 家 13F 机构持有
+  min_holders_basis: prior_quarter  # 新增：按上季度算（增长率的分母）【D2】
+  growth_percentile: 0.80         # 持有机构数的季度增长率超过 80 分位算"在买"，在 universe 里排名
   disclosure_lag_days: 45         # 13F 法定截止：季度末后第 45 天
+  filing_cutoff: event_date       # 新增：只算申报日 ≤ 事件日（顺延后）的 13F，迟交的和之后的更正版不算
+  link_quarters_by: cik           # 新增：本季和上季按公司配对，各用自己季度的主 CUSIP
+  percentile_method: percentile_cont_strictly_above  # 新增：每季度在 universe 里算 PERCENTILE_CONT(0.80)，严格大于才算
+  share_type: SH                  # 新增：只算股票持仓，不算 PRN
+  exclude_put_call: true          # 新增：不算期权持仓
 
 event_date:
-  rule: later_of_two_signals      # 高管：凑满第 3 个人那份 Form 4 的申报日；基金：季度末 + 45 天
+  rule: later_of_two_signals      # 两个信号里较晚公开的那天。高管也截止在事件日以后（filing_cutoff），
+                                  # 事件日对所有股票都等于季度末 + 45 天（顺延后）
+  non_trading_day: next_trading_day  # 新增：落在周末或假日就顺延
 
-# 下面几项等 CLO-70 定稿后再填
-# universe: ...
-# return_windows_trading_days: [30, 90, 180]
-# benchmark: SPY
+universe:                         # 新增
+  security_categories: [common]   # 不含 ADR【D1】
+  include_unknown_if_mapped: true # 新增：OpenFIGI 查不到（unknown）但对上了 CIK、类别名不像优先股 / 债券 / 权证 / 基金的也算，防幸存者偏差
+  require_form345_lookback_quarters: 4  # 事件日前 4 个季度内至少有 1 份 Form 3 / 4 / 5
+  require_cusip_check_digit: true # 排除校验位不对的 CUSIP【D9】
+  multi_class: most_held_cusip    # 同一 CIK 多个股票类别时，取上季度持有机构数最多的那只【D10】
+  require_entry_price: true       # 只要求入场日有价，不要求整个窗口有价（防幸存者偏差）
+
+backtest:                         # 新增
+  first_quarter: 2018Q1           # 股价从 2018-05-01 开始（CLO-63）；2018Q1 的事件日是 2018-05-15【D11】
+  last_quarter: 2025Q3            # 最后一个 180 个交易日能算满的季度
+  checkin_quarter: 2025Q3
+
+returns:                          # 新增
+  price_variable: post-market_close_adjusted  # 名字有误导，其实是常规时段收盘价（CLO-63）
+  trading_calendar: SPY           # 按 SPY 有价的日期数交易日
+  entry: next_trading_day_close   # 事件日后第一个交易日收盘入场，防偷看未来【D3】
+  exit_rule: entry_seq_plus_n     # 入场日算第 0 天，trading_day_seq + N 那天出场
+  windows_trading_days: [30, 90, 180]
+  return_type: simple_buy_and_hold
+  exit_price_lookback_days: 5     # 出场日没价，往前最多找 5 个交易日
+  delisting: truncate             # 主结果截断【D5】
+  delisting_return_sensitivity: [-0.30, -1.00]  # 敏感性检验用的退市收益
+
+benchmark:                        # 新增
+  ticker: SPY
+  excess_return: difference       # 股票收益 − SPY 收益，同一入场日和出场日
+  robustness: universe_equal_weight  # 同一季度 universe 等权平均
+
+reporting:                        # 新增
+  min_cell_n: 30                  # 少于 30 只列 n，不报 t 值【D7】
+  min_group_a_stock_quarters: 200 # A 组全部历史至少 200 个
+  min_group_a_quarters: 20        # 并且分布在 20 个季度以上
+
+# 账面健康筛选（D6）的定义在 docs/signal_spec.md 第 7 节，P9-3 开始前再加 healthy_screen: 一节。

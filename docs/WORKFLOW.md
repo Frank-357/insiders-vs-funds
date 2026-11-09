@@ -84,10 +84,10 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 ## 5. PR 和 review
 
 - 一个任务一个 PR，尽量小。不直接推 main。
-- review 分两轮：先由 Claude 自动 review（见下面"自动 review"），再按下面的规则由人确认。什么时候可以合并（squash）：
+- review 由点名的 reviewer 在自己电脑上做（见下面"本地 review"）。什么时候可以合并（squash）：
   - 第 1 类（共用接口）：Frank approve。
-  - 第 2 类（有下游在用）：自动 review approve，**并且**点名的下游在 PR 或 Linear 里确认一句"可以，这就是我要的"。
-  - 第 3 类（spike、自己那条链内部、CI）：自动 review approve 就可以合并，点名的 reviewer 有空再看。
+  - 第 2 类（有下游在用）：点名的下游 review 后 approve。他就是用这份产出的人，approve 就等于确认"可以，这就是我要的"。
+  - 第 3 类（spike、自己那条链内部、CI）：点名的 reviewer review 后 approve。
 - **reviewer 怎么选**：按顺序看，用第一条符合的。
   1. 改了 `CLAUDE.md`、`docs/WORKFLOW.md`、`config/` 或表结构（DDL、`docs/data_model.md`）：点名 `Frank-357`。这些是大家共用的接口。
   2. 产出有别人要用（issue 有 blocks 关系，或者在下表的交接线上）：点名用它的人。他最清楚自己要什么，review 的时候顺便就把交接验证了。
@@ -102,13 +102,14 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 
   【区域】的描述里写着"owner review 这一段的 PR"，那是分工之前写的，以这里为准。
 - **为什么这样分**（11/8 定）：大家用 AI 干活，代码写得快，卡在 review 上。之前大部分 PR 都点名 Frank，PR #3、#5、#6、#7 等了 1–3 天才合并，下游也跟着等。现在 Frank 只看共用接口的改动，其他的由用这份产出的人看。
-- **自动 review**（11/8 加）：PR 一开、推了新 commit、从 draft 改成 ready，GitHub Actions 就让 Claude 自动 review 一遍（`.github/workflows/claude-review.yml`），几分钟后结果出现在 PR 上，署名是 Claude 的 bot 账号，不是哪个队友。
-  - **它做什么**：先逐条核对上一轮 review 要改的地方；跑 `python -m pytest`；按本节最后一条的检查项看；分出"必须改"和"建议"，写到 `文件:行号`。没有必须改的就 approve，有就 request changes。第 1 类 PR 它只写意见、不 approve，留给 Frank。
-  - **同步到 Linear**：review 发出后，下一步会把整段 review 贴到 PR 对应的 Linear issue（从 PR 标题或 branch 名里找 `CLO-<编号>`，所以这两处至少要有一处带编号）。request changes 时，会把 issue 改回 In Progress。评论开头写明"由 GitHub Actions 自动同步"，用的是 Frank 的 Linear key，所以显示成 Frank 发的。
-  - **人那一轮做什么**：不用从头重看。读 bot 的 review，再确认交接：表名、列名、格式、行数是不是你要的。可以让自己的 Claude 读 PR 和 bot 的 review 帮你判断。
-  - **它做不到的**：连不了 GCP、Snowflake、Cloud SQL，只看代码、跑单元测试。要连云端才能验证的结果，作者在 PR 描述的"怎么验证"里写清楚自己怎么验的。
-  - **重新触发**：推一个新 commit，或者把 PR 关掉再打开。draft PR 不会触发。
-  - **额度**：用的是 Frank 的 Claude 额度（repo secret `CLAUDE_CODE_OAUTH_TOKEN`）。改完攒成一次推，不要每改一行推一次。
+- **本地 review**（11/9 定）：reviewer 用自己的 Claude，在自己电脑上 review。
+  - **怎么做**：在 repo 里打开 Claude，输入 `/review-pr <编号>`（`.claude/commands/review-pr.md`）。它先逐条核对上一轮 review 要改的地方，在临时目录里跑 `python -m pytest`，按本节最后一条的检查项看，分出"必须改"和"建议"，写到 `文件:行号`。结果先给你看，你同意了，它才用你的 GitHub 账号发到 PR 上。
+  - **你自己要确认的**：交接对不对，也就是表名、列名、格式、行数是不是你要的。这一条只有用这份产出的人说得准。
+  - **结论怎么发**：没有"必须改"就 approve；有就 request changes，再按下面"review 要求修改时"做。第 1 类 PR 只有 Frank 能 approve，别人看了只发 comment。作者不能 approve 自己的 PR，只能发 comment；所以 Frank 自己开的第 1 类 PR，他本地 review 完发一条 comment 记结论，再合并。
+  - **云端的结果**：要连 GCP、Snowflake、Cloud SQL 才能验证的，作者在 PR 描述的"怎么验证"里写清楚自己怎么验的；reviewer 有权限的话可以自己再查一次。
+  - **额度**：用的是 reviewer 自己的 Claude 额度。
+- **GitHub 上的 Claude 自动 review（暂停）**：`.github/workflows/claude-review.yml` 还在，11/9 改成了"PR 加上 `claude-review` label 才跑"，但这个 workflow 现在是关着的，加 label 也不会跑。它用的是 Frank 的额度（repo secret `CLAUDE_CODE_OAUTH_TOKEN`），要不要重新打开由 Frank 定：先建 `claude-review` label，再 `gh workflow enable claude-review.yml`。
+  - **同步到 Linear**（重新打开以后才会跑）：bot 的 review 发出后，单独的 `sync-linear` job 会把整段 review 贴到 PR 对应的 Linear issue（从 PR 标题或 branch 名里找 `CLO-<编号>`，所以这两处至少要有一处带编号）；request changes 时把 issue 改回 In Progress。评论开头写明"由 GitHub Actions 自动同步"。要先建 repo secret `LINEAR_API_KEY`（Frank 的 Linear 个人 API key，所以评论显示成 Frank 发的）；没有这个 secret，这一步自动跳过。
 - 合并以后删 branch。
 - **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。作者改完以后，用 `gh pr edit <编号> --add-reviewer <reviewer>` 重新请 review（review 交过一次以后，请求就消失了，不重新请，对方查不到），并在 Linear issue 下说一声。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
