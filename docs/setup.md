@@ -13,8 +13,11 @@
 ```bash
 gcloud auth login                         # 用 uchicago 邮箱登录
 gcloud auth application-default login     # 给 Python 程序用
-gcloud storage ls gs://<GCS_BUCKET>       # 不报错就说明权限对了
+gcloud auth application-default set-quota-project <GCP_PROJECT_ID>   # 必跑，原因见下
+gcloud storage ls gs://<GCS_BUCKET> --project=<GCP_PROJECT_ID>        # 不报错就说明权限对了
 ```
+
+- **第三条一定要跑**（Xinran 在 CLO-27 踩到的）。`application-default login` 会把 Python 程序用的 quota project 设成你 gcloud 的默认项目，一般是你自己的作业项目。那个项目如果没开 Cloud Storage API，Python 程序一调用 GCS 就报 403；`gcloud storage ls` 却照样能过，很难看出问题在哪。跑完第三条，quota 就记到团队的 project 上了。
 
 - `.env` 里填 `GCP_PROJECT_ID`、`GCS_BUCKET`、`GCP_REGION`，值见 CLO-27。
 - 用 gcloud 时加 `--project=<GCP_PROJECT_ID>`；或者 `gcloud config set project`，但这会改掉你作业用的默认项目。

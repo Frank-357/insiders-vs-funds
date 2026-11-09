@@ -36,7 +36,9 @@
 
 1. `git pull`，拿到最新的代码和规则。
 2. 读 issue：描述 + 全部评论 + parent（区域）+ blocked by / related 那几条的完成评论。`get_issue` 不带评论，要另外用 `list_comments` 读。issue 挂着 PR 的，也读 PR 的 review（`gh pr view <编号> --comments`）。
-3. 前置任务还没做完（blocked by 的那条不是 Done）：先告诉用户卡在哪、该找谁，不要猜着往下做。
+3. 前置任务还没做完（blocked by 的那条不是 Done）：先读那条的最新评论。
+   - 评论里已经写明你要的东西能用了（比如"可以开工了"并 @ 了你）：告诉用户，用户确认后开工；再在那条 issue 下提醒上游关掉它，或者去掉这层关系。
+   - 没有这样的评论：告诉用户卡在哪、该找谁，不要猜着往下做。
 4. 状态改成 In Progress，assignee 设成自己。
 5. 开 branch：`clo-<编号>-<英文短描述>`。不用 Linear 自动生成的名字（带中文和全角括号，在终端里不好用）。只要名字里有 `clo-<编号>`，Linear 就能关联上。
 
@@ -46,6 +48,14 @@
 - 卡住超过一天：加 blocked by，在评论里 @ 那条的 assignee，写清楚卡在哪。
 - 发现新任务：新建一条 issue（放在同一个区域下当 sub-issue），不要塞进当前这条。
 - 要改大家共用的东西（表结构、ID 格式、门槛）：先在 Linear 评论里 @ 受影响的人，再开 PR。
+
+### 依赖和完成标准
+
+CLO-27 踩过的坑：它的完成标准里有"四个人都能登录"，于是挂在三个上手任务后面关不掉；而 Cloud SQL（CLO-45）又被它挡着。结果 Jonathan 要等自己的上手任务做完，才能开始建 Cloud SQL，可他要的 project 和权限早就有了。
+
+1. **完成标准只写自己能交付的东西。** "大家都能登录""下游跑通了"这类要等别人确认的事，放进各自的上手任务或下游任务。下游能用了，上游就关；剩下的小尾巴另开一条 issue。
+2. **blocked by 只连你真正要用的那个产出。** 上游不要反过来被下游的验证任务挡住，不然会出现循环。
+3. **交付了就通知。** 上游一交付，就改 Done，并 @ 被它挡着的人。暂时关不掉的，先在评论里写明哪部分已经能用了，并 @ 下游。
 
 ### 收工
 
@@ -106,3 +116,25 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 | 数据 | GCS（不进 GitHub） |
 | 密码、key、连接串 | 只放在自己电脑的 `.env` 或系统钥匙串 |
 | 群里定的事 | 当天贴回对应的 Linear issue |
+
+## 8. 规则改了，大家怎么拿到
+
+**问题**：规则（`CLAUDE.md`、`docs/`、`config/`）由 Frank 改，推到 main。可是：
+
+- 大家大部分时间在自己的 branch 上，`git pull` 拉的是那个 branch，main 上的新规则过不来；
+- Claude 在对话一开始就读了 `CLAUDE.md`，中途就算拉到了新版本，这次对话也不会自动重读。
+
+结果是 Frank 改了规则，每个人的 Claude 还在按旧规则办事，只能靠群里一个个通知"去 pull 一下"。
+
+**做法**：repo 里的 `.claude/settings.json` 配了一个 SessionStart hook。每次打开 Claude，它会自动跑 `.claude/hooks/check-rules.sh`：
+
+1. `git fetch` 一下 main，只看，不改你的文件；
+2. 比较 main 上的规则文件和你本地的版本；
+3. 有变化，就把改了哪些文件、对应的 commit message 告诉 Claude，让它这次对话按新版本办事，再问你要不要 merge 或 pull。
+
+**你要做的**：
+
+- 第一次在 repo 里打开 Claude 时，它会问你要不要信任这个项目的设置（里面有这个 hook），选信任。
+- 看到 Claude 说"规则有更新"，按它的提示 merge main（在自己 branch 上）或 pull（在 main 上）。
+
+**改规则的人要做的**：commit message 写清楚改了什么、为什么。hook 会把它原样转给每个人的 Claude，这就是通知。

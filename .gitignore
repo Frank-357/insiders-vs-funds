@@ -32,3 +32,6 @@ __pycache__/
 .vscode/
 .idea/
 node_modules/
+
+# Claude Code: personal settings stay local; .claude/settings.json is shared
+.claude/settings.local.json
