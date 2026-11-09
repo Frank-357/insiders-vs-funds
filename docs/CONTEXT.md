@@ -27,7 +27,7 @@
 |---|---|
 | 某人的结果做完了吗？我怎么用？ | 那条 issue 完成评论里的"给下游"一节；表结构看 `docs/data_model.md`。不知道是哪条 issue 时，用 `list_issues(team="CLO", query="关键词")` 搜。 |
 | 这张表的 grain、主键、列是什么？谁在用？ | `docs/data_model.md` |
-| 某个规则、门槛为什么这么定？ | 决定都写在 label 为 `Decision` 的 issue 的评论里：`list_issues(team="CLO", label="Decision")`，再读评论。门槛的值在 `config/signals.yaml`。 |
+| 某个规则、门槛为什么这么定？ | 决定都写在 label 为 `Decision` 的 issue 的评论里：`list_issues(team="CLO", label="Decision")`，再读评论。门槛的值在 `config/signals.yaml`，信号和回测的完整 spec 在 `docs/signal_spec.md`。 |
 | 某个 spike 查出了什么？ | label 为 `Spike` 的 issue 的完成评论。 |
 | 文件放哪？表和列怎么命名？ | `CLAUDE.md` 的"约定"；目录见下面第 3 节。 |
 | 怎么连 GCP、Cloud SQL、Snowflake？ | `docs/setup.md`；环境值在 Linear CLO-27 的评论里，各自填进 `.env`。 |
