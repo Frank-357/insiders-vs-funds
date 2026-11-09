@@ -20,7 +20,79 @@
 
 ## Cloud SQL（业务库，OLTP）
 
-待 P4-2 填。
+实例 `team6-ops`，数据库 `ops`（见 `docs/setup.md` 第 3 节）。DDL 在 `cloudsql/sql/001_schema.sql`，ER 图和拆表理由在 `docs/er_cloudsql.md`。
+来源有两路：历史数据来自 SEC 的 Form 3/4/5 数据集（2006 年起，`source='dataset'`），实时数据来自 poller 抓到的申报，经 `ingestion/form4/parser.py` 解析后写入（`source='live'`）。
+
+### `ops.company`
+
+- **在哪**：Cloud SQL
+- **grain**：一行一家发行公司（issuer）
+- **主键**：`cik`（CHAR(10)，补零到 10 位）
+- **主要列**：`name` · `ticker`（最近一次申报上的 ticker） · `first_filing_date` / `last_filing_date`
+- **谁产出**：P3-3（CLO-42，实时）、历史数据加载（P3-3 或 P2 的 loader）
+- **谁在用**：P4-3（CLO-47）同步到 Snowflake，P7-5（CLO-62）在那边做成 SCD2 的 `dim_company`
+- **怎么加载**：upsert，名字和 ticker 原地更新，历史变化在 Snowflake 里保留；可以重跑
+- **怎么对账**：去重后的 issuer CIK 个数，和数据集 SUBMISSION 表的 `ISSUERCIK` 比
+
+### `ops.reporting_owner`
+
+- **在哪**：Cloud SQL
+- **grain**：一行一个申报人（内部人或 10% 股东），按它自己的 CIK
+- **主键**：`owner_cik`
+- **主要列**：`name`
+- **谁产出 / 谁在用 / 怎么加载**：同 `company`（Snowflake 那边做成 `dim_insider`）
+
+### `ops.filing`
+
+- **在哪**：Cloud SQL
+- **grain**：一行一份申报（一个 accession number）。更正版（4/A）也单独占一行
+- **主键**：`accession`
+- **主要列**：`document_type` · `issuer_cik` → company · `period_of_report` · `filing_date` · `accepted_at_utc`（只有实时数据有） · `date_of_original_submission`（只有更正版有） · `superseded_by_accession`（被哪份更正版替换，由 P3-3 填） · `aff10b5_one`（2023 年 4 月以前是 NULL） · `source` · `source_file`
+- **谁产出**：P3-3（CLO-42）
+- **谁在用**：P4-3 / P7（`fact_insider_txn`）、P8-3 对账（CLO-68）
+- **怎么加载**：按 `accession` 增量写入，已存在就跳过或更新，可以重跑。增量的 watermark 用 `loaded_at_utc`
+- **怎么对账**：每个季度的申报份数，和数据集 SUBMISSION 表的行数比
+
+### `ops.filing_owner`
+
+- **在哪**：Cloud SQL
+- **grain**：一行一个（申报，申报人）组合。联合申报会有多行
+- **主键**：`(accession, owner_cik)`
+- **主要列**：`is_director` · `is_officer` · `is_ten_percent_owner` · `is_other` · `officer_title`
+- **谁产出 / 谁在用**：同 `filing`。信号里"高管或董事卖出"这一条就看这里
+- **注意**：算"有几个不同的人在卖"时，按 `owner_cik` 去重；联合申报的同一笔交易不能按人重复计数（CLO-41）
+
+### `ops.transaction_line`
+
+- **在哪**：Cloud SQL
+- **grain**：一行是一份申报里 Table I 或 Table II 的一行，交易行和持仓行都在这张表
+- **主键**：`(accession, table_kind, is_holding, line_no)`。`line_no` 从 0 开始数，是这一行在同一个 `table_kind` 和 `is_holding` 下的序号，所以重跑得到的主键完全一样
+- **主要列**：`transaction_code` · `transaction_date` · `shares` · `price_per_share_usd`（价格只写在脚注里时为 NULL） · `acquired_disposed` · `shares_owned_after` · `direct_indirect`。Table II 另有行权价、到期日、标的证券
+- **谁产出**：P3-3
+- **谁在用**：P7 的 `fact_insider_txn`、P9 的信号
+- **怎么加载**：整份申报的所有行一起写，在一个事务里；同一个 accession 重跑时先删后写，或者 upsert
+- **怎么对账**：每个季度、每个 `transaction_code` 的行数和股数合计，和数据集的 NONDERIV_TRANS / DERIV_TRANS 比。数据集把股数四舍五入到 2 位小数（CLO-41）
+
+### `ops.footnote` 和 `ops.transaction_line_footnote`
+
+- **grain**：`footnote` 一行是一份申报的一条脚注（`accession, footnote_id`）；`transaction_line_footnote` 一行记录"某一行的某个字段引用了某条脚注"
+- **用途**：价格只写在脚注里时去这里查；2023 年以前的申报没有勾选框，要在脚注里找 10b5-1 计划的线索（只能当线索用）
+
+### `ops.security`
+
+- **grain**：一行一只证券（一个 CUSIP），只放固定不变的属性
+- **主键**：`cusip`
+- **主要列**：`cusip6`（发行人代码） · `category` · `name_13f` · `title_of_class` · `composite_figi`
+- **谁产出**：`ingestion/id_map`（CLO-49 / CLO-50）
+
+### `ops.id_map`
+
+- **grain**：一行是一只证券在一个季度里的对应关系（`cusip, quarter`）
+- **主键**：`(cusip, quarter)`
+- **主要列**：`cik` → company（对不上时为 NULL，这些行也保留，用来算覆盖率） · `ticker`（查股价的 key） · `method` · `needs_review`
+- **谁产出**：CLO-49（v1，2026Q2）、CLO-50（v2，全部历史，带有效期）
+- **谁在用**：Databricks 里 13F 和 CIK、ticker 的三方 join（P6-4），Snowflake 的 `dim_security`
+- **怎么对账**：覆盖率见 `coverage_<季度>.md`；每个季度的行数等于这个季度被至少 2 家机构持有的 CUSIP 个数
 
 ## Snowflake（star schema，OLAP）
 
