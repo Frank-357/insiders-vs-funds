@@ -1,8 +1,8 @@
 -- snowflake/00_setup.sql
 -- CLO-28 · P1-3 Snowflake account setup (schemas, warehouse, roles, storage integration)
 --
--- Covers steps 1, 2, 4 and 6 of CLO-28. Step 3 (CREATE USER) contains temporary
--- passwords and is run separately; it is not in this file.
+-- Covers steps 1, 2, 4 and 6 of CLO-28. Step 3 (CREATE USER) needs temporary
+-- passwords, so it is only a commented-out template here and is run by hand.
 -- Every statement is idempotent (IF NOT EXISTS; repeated GRANTs are no-ops), so the
 -- whole file can be re-run, e.g. when migrating to a new trial account (P7-8).
 --
@@ -10,8 +10,17 @@
 --   set -a; source .env; set +a
 --   snow sql -c <connection_name> -f snowflake/00_setup.sql -D "GCS_BUCKET=$GCS_BUCKET"
 -- Without -D the CLI stops with "SQL rendering error" before running anything.
--- Sections 4 and 6 need the CLO-27 bucket; section 6 also needs step 5 (GCP side) done.
 -- Do not put the account identifier, user names or passwords in this file.
+--
+-- Run order on a new account (e.g. the P7-8 migration): run the file twice.
+--   1. First run: sections 1-4 succeed. Section 6 fails, because the new storage
+--      integration comes with a new service account that cannot read the bucket yet.
+--      Note STORAGE_GCP_SERVICE_ACCOUNT from the DESC output in section 4.
+--   2. Step 5 (GCP side): the GCP project Owner grants that service account read
+--      access on the bucket (gcloud commands in CLO-28).
+--   3. Create users by hand from the step 3 template, make sure _test/test.csv is
+--      in the bucket (see section 6), then run the whole file again. Sections 1-4
+--      are no-ops the second time.
 
 
 -- =====================================================================
@@ -55,8 +64,15 @@ GRANT SELECT ON FUTURE TABLES IN SCHEMA INSIDERS.MART TO ROLE AGENT;
 GRANT SELECT ON FUTURE VIEWS IN SCHEMA INSIDERS.MART TO ROLE AGENT;
 
 
--- (Step 3: one user per person. Contains temporary passwords, so it is not in
---  this file; see CLO-28.)
+-- =====================================================================
+-- 3. One user per person (ACCOUNTADMIN). Template only, not run by this file.
+--    Copy it, fill in <NAME> and a temporary password, and run it by hand.
+--    Never commit a filled-in copy. Hand the temporary password over in
+--    person; the user must change it at first login.
+-- =====================================================================
+-- CREATE USER IF NOT EXISTS <NAME> PASSWORD = '<temporary password>' MUST_CHANGE_PASSWORD = TRUE
+--   DEFAULT_ROLE = TRANSFORMER DEFAULT_WAREHOUSE = TEAM6_WH;
+-- GRANT ROLE TRANSFORMER TO USER <NAME>;
 
 
 -- =====================================================================
@@ -80,6 +96,9 @@ GRANT USAGE ON INTEGRATION GCS_RAW_INT TO ROLE LOADER;
 -- 6. External stage and test load (LOADER)
 --    Requires step 5 done and gs://<GCS_BUCKET>/_test/test.csv uploaded
 --    (two columns a,b and two data rows). COPY cannot read .zip files.
+--      printf "a,b\n1,x\n2,y\n" > test.csv
+--      gcloud storage cp test.csv gs://<GCS_BUCKET>/_test/test.csv
+--    COPY skips files it has already loaded, so COPY_TEST stays at 2 rows on re-runs.
 -- =====================================================================
 USE ROLE LOADER;
 USE WAREHOUSE TEAM6_WH;   -- COPY and SELECT need a running warehouse
