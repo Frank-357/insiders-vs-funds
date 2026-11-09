@@ -110,9 +110,30 @@ def read_13f_holdings(zip_path: Path, q: str) -> pd.DataFrame:
     info = _read(z, "INFOTABLE.TSV", ["ACCESSION_NUMBER", "NAMEOFISSUER", "TITLEOFCLASS", "CUSIP",
                                       "VALUE", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"])
     info = info[info.ACCESSION_NUMBER.isin(acc) & info.PUTCALL.isna()].copy()
-    info["CUSIP"] = info.CUSIP.str.strip().str.upper()
+    info["CUSIP"] = info.CUSIP.str.strip().str.upper().map(fix_stripped_zero)
     info["VALUE"] = pd.to_numeric(info.VALUE, errors="coerce")
     return info.drop(columns="PUTCALL")
+
+
+def cusip_check_digit_ok(c) -> bool:
+    """CUSIP / CINS check digit (the 9th character), so typos and truncated codes are not sent to OpenFIGI."""
+    if not isinstance(c, str) or not re.fullmatch(r"[0-9A-Z*@#]{9}", c):
+        return False
+    total = 0
+    for i, ch in enumerate(c[:8]):
+        v = int(ch) if ch.isdigit() else ord(ch) - 55 if ch.isalpha() else {"*": 36, "@": 37, "#": 38}[ch]
+        if i % 2:
+            v *= 2
+        total += v // 10 + v % 10
+    return int(c[8]) == (10 - total % 10) % 10 if c[8].isdigit() else False
+
+
+def fix_stripped_zero(c):
+    """Excel strips the leading zero of an all-digit CUSIP (037833100 -> 37833100). Put it back, but only
+    when that makes the check digit come out right."""
+    if isinstance(c, str) and re.fullmatch(r"\d{8}", c) and cusip_check_digit_ok("0" + c):
+        return "0" + c
+    return c
 
 
 def cusip_universe(holdings: pd.DataFrame) -> pd.DataFrame:
@@ -125,6 +146,7 @@ def cusip_universe(holdings: pd.DataFrame) -> pd.DataFrame:
               prn_share=("SSHPRNAMTTYPE", lambda s: (s == "PRN").mean()))
          .reset_index().rename(columns={"CUSIP": "cusip"}))
     g["valid_cusip"] = g.cusip.str.fullmatch(r"[0-9A-Z]{9}")
+    g["check_digit_ok"] = g.cusip.map(cusip_check_digit_ok)
     return g
 
 

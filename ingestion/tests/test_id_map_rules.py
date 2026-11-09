@@ -198,7 +198,7 @@ def test_coverage_report_counts_unknown_and_ambiguous():
         "cusip": ["A", "B", "C", "D"], "category": ["common", "common", "unknown", "unknown"],
         "cik": ["0000000001", "0000000002", None, "0000000003"], "method": ["pit_form4"] * 2 + [None, "exact_name"],
         "holders": [50, 12, 30, 11], "rows": [100, 40, 60, 10], "value": [1000.0, 400.0, 600.0, 100.0],
-        "needs_review": [False] * 4})
+        "needs_review": [False] * 4, "check_digit_ok": [True, True, False, True]})
     sel.attrs["ambiguous"] = {"cusip6_groups": 2, "cusip6_blocked": 3, "name_keys": 4, "name_blocked": 5}
     uni = pd.DataFrame({"cusip": list("ABCDE"), "rows": [100, 40, 60, 10, 5], "value": [1000.0, 400, 600, 100, 50]})
     f345 = pd.DataFrame({"DOCUMENT_TYPE": ["4"], "FILING_DATE": pd.to_datetime(["2026-05-01"]),
@@ -208,4 +208,18 @@ def test_coverage_report_counts_unknown_and_ambiguous():
     assert "| equity + `unknown` held by >= 10 filers" in md and "| 4 | 75.0% | 71.4% |" in md
     assert "Not in the signal universe: 2 CUSIPs with category `unknown` held by >= 10 filers (70 holding rows" in md
     assert "2 issuer codes (cusip6) map to more than one CIK (3 CUSIPs" in md
+    assert "whose check digit is wrong: 1 (60 holding rows" in md
     assert "4 normalized names belong to more than one CIK (5 CUSIPs" in md
+
+
+def test_cusip_check_digit_and_stripped_zero():
+    from ingestion.id_map.openfigi import valid_response
+    from ingestion.id_map.sources import cusip_check_digit_ok, fix_stripped_zero
+    assert cusip_check_digit_ok("037833100") and cusip_check_digit_ok("594918104")   # Apple, Microsoft
+    assert cusip_check_digit_ok("G0450A105")                                          # CINS (letter first)
+    assert not cusip_check_digit_ok("594918904") and not cusip_check_digit_ok("03783310")
+    assert fix_stripped_zero("37833100") == "037833100"       # Excel dropped the leading zero
+    assert fix_stripped_zero("12345678") == "12345678"        # adding a zero would not give a valid CUSIP
+    assert fix_stripped_zero("037833100") == "037833100"
+    assert valid_response({"data": []}) and valid_response({"warning": "No identifier found."})
+    assert not valid_response({"error": "Too many"}) and not valid_response(None) and not valid_response("x")
