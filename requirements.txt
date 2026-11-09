@@ -8,3 +8,6 @@ tabulate>=0.9   # DataFrame.to_markdown() in the coverage report
 
 # Tests
 pytest>=8.0
+
+# EDA charts (CLO-75)
+matplotlib>=3.8
