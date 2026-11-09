@@ -5,8 +5,10 @@
    CLOUDSQL_INSTANCE is the connection name  <project>:<region>:team6-ops  (see docs/setup.md).
 2. python cloudsql/check_connection.py
 
-User comes from CLOUDSQL_USER (default `app`). Password from CLOUDSQL_PASSWORD, or, if
-unset, from Secret Manager secret `cloudsql-app-pw` via your gcloud login. Never printed.
+User comes from CLOUDSQL_USER (default `app`). Leave CLOUDSQL_PASSWORD empty: the password
+is read from Secret Manager (`cloudsql-app-pw`, newest *enabled* version) with your gcloud
+login, inside this process, and never printed. Needs the Secret Accessor role (CLO-45).
+Don't read the secret by hand with `gcloud secrets versions access`: that prints it.
 """
 import os
 import shutil
@@ -39,7 +41,15 @@ def password() -> str:
     project = os.environ.get("GCP_PROJECT_ID")
     if not gcloud or not project:
         sys.exit("Set CLOUDSQL_PASSWORD, or GCP_PROJECT_ID + gcloud login to read Secret Manager")
-    out = subprocess.run([gcloud, "secrets", "versions", "access", "latest", "--secret=cloudsql-app-pw",
+    # Newest ENABLED version, not the `latest` alias: setup_instance.sh disables a version
+    # whose password never reached the database, and that must not be picked up.
+    ver = subprocess.run([gcloud, "secrets", "versions", "list", "cloudsql-app-pw", f"--project={project}",
+                          "--filter=state=ENABLED", "--sort-by=~createTime", "--limit=1",
+                          "--format=value(name)"], capture_output=True, text=True)
+    version = ver.stdout.strip().rsplit("/", 1)[-1]
+    if ver.returncode != 0 or not version:
+        sys.exit("no enabled version of secret cloudsql-app-pw: " + ver.stderr.strip()[-300:])
+    out = subprocess.run([gcloud, "secrets", "versions", "access", version, "--secret=cloudsql-app-pw",
                           f"--project={project}"], capture_output=True, text=True)
     if out.returncode != 0:
         sys.exit("could not read secret cloudsql-app-pw: " + out.stderr.strip()[-300:])

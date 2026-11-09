@@ -52,11 +52,12 @@ gcloud storage ls gs://<GCS_BUCKET> --project=<GCP_PROJECT_ID>        # 不报�
    python cloudsql/check_connection.py
    ```
 
-   它会从 Secret Manager 读 `app` 的密码，前提是 `.env` 里有 `GCP_PROJECT_ID`。也可以在 `.env` 里填 `CLOUDSQL_PASSWORD`。看到 `SELECT 1 -> 1` 就说明连通了。
+   它会在程序内部从 Secret Manager 读 `app` 的密码，不会显示出来，前提是 `.env` 里有 `GCP_PROJECT_ID`。**`.env` 里的 `CLOUDSQL_PASSWORD` 留空**。看到 `SELECT 1 -> 1` 就说明连通了。
+   - **不要手动读密码**：`gcloud secrets versions access` 会把密码显示在终端里；如果是 Claude 跑的，密码还会进对话记录。写进 `.env` 也不行。需要密码的程序都应该像 `check_connection.py` 这样自己去 Secret Manager 读。
    - **读密码要有 Secret Accessor 角色**：Editor 没有 `secretmanager.versions.access` 权限，会报 `IAM_PERMISSION_DENIED`。要由 Owner 给每个人加上，命令如下：
      `gcloud secrets add-iam-policy-binding cloudsql-app-pw --member=user:<邮箱> --role=roles/secretmanager.secretAccessor --project=<GCP_PROJECT_ID>`
    - 这个 project 的组织策略只允许建在指定区域的资源，所以 secret 要用 `--replication-policy=user-managed --locations=<GCP_REGION>` 建。默认的 automatic 会被当成 global，直接被拒。`setup_instance.sh` 已经这样处理了。
-4. 用 MySQL 客户端也可以：`mysql -h 127.0.0.1 -u app -p ops`。
+4. 尽量不要用 MySQL 命令行客户端（`mysql -p`）连。它会让你手动输入密码，你就得先把密码取出来。想直接跑 SQL 的话，用 Python 连，密码也从 Secret Manager 读，可以照着 `check_connection.py` 写。
 
 **开关**（实例平时一直开着；要改先在 CLO-45 或 CLO-23 下面说一声，poller 依赖它）：
 
