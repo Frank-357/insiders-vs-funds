@@ -1,4 +1,12 @@
 {
+  "permissions": {
+    "allow": [
+      "mcp__2dd2c600-b7ef-44a2-9b12-edcfb6648ac0__save_issue",
+      "mcp__2dd2c600-b7ef-44a2-9b12-edcfb6648ac0__save_comment",
+      "mcp__linear__save_issue",
+      "mcp__linear__save_comment"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {

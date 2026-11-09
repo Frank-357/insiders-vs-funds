@@ -55,6 +55,12 @@ SEC 批量文件 + 实时 Form 4 feed
 | | 直接推 main；删文件、删 branch |
 | | 新建或升级会花钱的云资源（实例、规格、长期运行的服务） |
 
+**改 Linear 状态和发评论**：repo 的 `.claude/settings.json` 已经允许 Linear 的 `save_issue` 和 `save_comment`，不会再被权限检查拦下。权限放开了，所以要按下面的规矩用：
+
+- **只改自己的 issue，而且要有依据**：开了 PR 才改 In Review；PR 合并了才改 Done；没有代码的任务，完成评论写好了才改 Done。先写完成评论，再改状态。状态的含义见 `docs/WORKFLOW.md` 第 2 节。
+- **改别人的 issue**（状态、assignee、描述）照旧要先问用户。例外：review 要求修改时，按 WORKFLOW 第 5 节把那条改回 In Progress。
+- **被权限检查拦下时，不要去改任何 settings 给自己加权限**。告诉用户两条路：在 Linear 里自己点一下；或者先 `git pull`（在自己的 branch 上就 merge main）拿到最新的 `.claude/settings.json`，再开一个新对话。
+
 ## 约定
 
 - **ID**：CIK 一律补零成 10 位字符串（`0000320193`）；CUSIP 9 位大写；ticker 大写。
