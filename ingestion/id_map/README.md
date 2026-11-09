@@ -18,6 +18,26 @@ pytest ingestion/tests/test_id_map_rules.py -q
 
 Historical spot check: `--quarter 2016Q4 --min-holders 10 --sample 1500` on both commands.
 
+## Share the result (manual step, no code yet)
+
+`build` only writes to the local `DATA_DIR/id_map/`. The copy teammates read is uploaded by hand:
+
+```
+gcloud storage cp "$DATA_DIR/id_map/id_map_v1_2026Q2.csv" "$DATA_DIR/id_map/coverage_2026Q2.md"   "$DATA_DIR/id_map/review_2026Q2.csv" gs://$GCS_BUCKET/staged/id_map/2026Q2/
+```
+
+Re-run it after every `build` (the files are overwritten). A `--upload` switch can replace this once the
+loader (P3-3 / CLO-50) needs it.
+
+## Known limits
+
+- **Form 4 data after the quarter is used.** The Form 3/4/5 data sets read for the point-in-time ticker
+  table run from 4 quarters before to 1 quarter after the target quarter (`fetch.py`, `build.py`). This only
+  affects *which company a ticker belongs to*, never returns, so look-ahead risk is low; it is stated here so
+  nobody reuses the table as a strictly as-of-date source.
+- **Ambiguous matches are left unmapped, not guessed.** A normalized name or an issuer code (`cusip6`) that
+  points at more than one CIK is skipped, and `coverage_<Q>.md` says how many CUSIPs that affected.
+
 ## Output: `DATA_DIR/id_map/id_map_v1_<Q>.csv`
 
 One row per CUSIP held by at least `--min-holders` 13F filers (default 2; 99.7% of 2026Q2 holding rows).
@@ -33,7 +53,7 @@ One row per CUSIP held by at least `--min-holders` 13F filers (default 2; 99.7% 
 | `holders`, `rows`, `value` | 13F filers, holding rows, reported value for the quarter |
 
 `coverage_<Q>.md` has the two check-in numbers:
-1. the share of 13F holdings with a CIK;
+1. the share of 13F holdings with a CIK (including a row for `unknown` CUSIPs that OpenFIGI could not resolve, so the survivorship-bias number comes from the program, not by hand);
 2. the Form 4 issuers that are joinable to 13F holdings and have a ticker. Price coverage itself needs the Marketplace table (CLO-63).
 
 Loading into Cloud SQL waits for the schema (CLO-46).

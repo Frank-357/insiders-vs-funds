@@ -232,3 +232,13 @@ def prefix_name_key(name_13f) -> str | None:
 
 
 TRUNCATED_LEN = 28
+
+
+def unique_map(df, key: str, value: str):
+    """key -> value for keys that have exactly one distinct value, plus the keys that have several.
+
+    Used for the "propagate" steps (same cusip6 / same normalized name -> same CIK): when a key
+    points at more than one CIK we must not pick one at random, so those keys are returned
+    separately and left unmapped."""
+    g = df.dropna(subset=[key, value]).groupby(key)[value].agg(n="nunique", first="first")
+    return g.loc[g.n == 1, "first"], sorted(g.index[g.n > 1])

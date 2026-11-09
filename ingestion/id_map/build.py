@@ -80,20 +80,29 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
             sel.loc[i, ["cik", "ticker", "cik_name", "method"]] = [sect.at[t, "cik"], t, sect.at[t, "name"], "sec_current"]
 
     sel["cusip6"] = sel.cusip.str[:6]
-    known = sel[sel.cik.notna() & sel.category.isin(rules.EQUITY)].drop_duplicates("cusip6").set_index("cusip6")
-    m = sel.cik.isna() & sel.cusip6.isin(known.index)
-    sel.loc[m, "cik"] = sel.loc[m, "cusip6"].map(known.cik)
+    # Same issuer code -> same CIK, but only when every already-mapped CUSIP with that code agrees.
+    known_rows = sel[sel.cik.notna() & sel.category.isin(rules.EQUITY)]
+    cik6, conflict6 = rules.unique_map(known_rows, "cusip6", "cik")
+    known = known_rows.drop_duplicates("cusip6").set_index("cusip6")
+    blocked6 = int((sel.cik.isna() & sel.cusip6.isin(conflict6)).sum())
+    m = sel.cik.isna() & sel.cusip6.isin(cik6.index)
+    sel.loc[m, "cik"] = sel.loc[m, "cusip6"].map(cik6)
     sel.loc[m, "cik_name"] = sel.loc[m, "cusip6"].map(known.cik_name)
     sel.loc[m, "method"] = "cusip6"
 
     names = pd.concat([sect.reset_index()[["cik", "name"]],
                        pit.reset_index()[["cik", "issuer_name"]].rename(columns={"issuer_name": "name"})])
     names["key"] = names.name.map(rules.norm_name)
-    names = names[names.key != ""].drop_duplicates("key").set_index("key")
+    names = names[names.key != ""]
+    # A normalized name that belongs to several CIKs (NEWS CORP NEW -> NEWS, FOX CORP -> FOX ...) is
+    # ambiguous: do not use it, count it.
+    cik_by_key, conflict_keys = rules.unique_map(names, "key", "cik")
+    names = names.drop_duplicates("key").set_index("key")
     m = sel.cik.isna() & (sel.category != "debt")
     keys = sel.loc[m, "name_13f"].map(rules.norm_name)
-    hit = keys[keys.isin(names.index)]
-    sel.loc[hit.index, "cik"] = hit.map(names.cik)
+    blocked_name = int(keys.isin(conflict_keys).sum())
+    hit = keys[keys.isin(cik_by_key.index)]
+    sel.loc[hit.index, "cik"] = hit.map(cik_by_key)
     sel.loc[hit.index, "cik_name"] = hit.map(names["name"])
     sel.loc[hit.index, "method"] = "exact_name"
 
@@ -116,6 +125,8 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
                        for a, b in zip(sel.name_13f, sel.cik_name)]
     sel["needs_review"] = sel.cik.notna() & (sel.name_sim < rules.REVIEW_BELOW_SIM)
     sel.insert(0, "quarter", q)
+    sel.attrs["ambiguous"] = {"cusip6_groups": len(conflict6), "cusip6_blocked": blocked6,
+                              "name_keys": len(conflict_keys), "name_blocked": blocked_name}
 
     OUT.mkdir(parents=True, exist_ok=True)
     tag = q + (f"_sample{sample}" if sample else "")
@@ -144,8 +155,11 @@ def coverage(q, uni, sel, f345, min_holders, sample) -> str:
     L.append("| slice | CUSIPs | CUSIPs with CIK | holding rows with CIK | value with CIK |")
     L.append("|---|---|---|---|---|")
     eq = sel.category.isin(rules.EQUITY)
+    unk = sel.category == "unknown"   # OpenFIGI had no answer (often securities that no longer trade)
     slices = [("all mapped CUSIPs", sel.index == sel.index), ("equity (common + ADR)", eq),
-              ("equity held by >= 10 filers (signal universe)", eq & (sel.holders >= 10))]
+              ("equity held by >= 10 filers (signal universe)", eq & (sel.holders >= 10)),
+              ("equity + `unknown` held by >= 10 filers (what the signal universe would be if OpenFIGI knew them all)",
+               (eq | unk) & (sel.holders >= 10))]
     for label, msk in slices:
         s = sel[msk]
         ok = s.cik.notna()
@@ -156,6 +170,12 @@ def coverage(q, uni, sel, f345, min_holders, sample) -> str:
         L.append(f"| all 13F holding rows (unmapped CUSIPs count as missing) | {len(uni):,} | "
                  f"{_pct(sel.cik.notna().sum(), len(uni))} | {_pct(sel.rows[sel.cik.notna()].sum(), tot_rows)} | "
                  f"{_pct(sel.value[sel.cik.notna()].sum(), uni.value.sum())} |")
+    L.append("")
+    u10 = sel[unk & (sel.holders >= 10)]
+    e10 = sel[(eq | unk) & (sel.holders >= 10)]
+    L.append(f"Not in the signal universe: {len(u10):,} CUSIPs with category `unknown` held by >= 10 filers "
+             f"({int(u10.rows.sum()):,} holding rows, {_pct(u10.rows.sum(), e10.rows.sum())} of the rows in the last "
+             f"slice above). OpenFIGI has no answer for them; count them when talking about survivorship bias.")
     L.append("")
     L.append("By category (CUSIPs mapped / total):")
     L.append("")
@@ -169,6 +189,12 @@ def coverage(q, uni, sel, f345, min_holders, sample) -> str:
     L.append(f"Needs review (name similarity < {rules.REVIEW_BELOW_SIM}): {int(sel.needs_review.sum())} CUSIPs "
              f"-> review_{q}.csv")
     L.append("")
+    amb = sel.attrs.get("ambiguous")
+    if amb:
+        L.append(f"Ambiguous matches left unmapped: {amb['cusip6_groups']} issuer codes (cusip6) map to more than one "
+                 f"CIK ({amb['cusip6_blocked']} CUSIPs not filled from them); {amb['name_keys']} normalized names "
+                 f"belong to more than one CIK ({amb['name_blocked']} CUSIPs not matched by name).")
+        L.append("")
 
     # ---- Form 4 side
     y, n = sources.parse_quarter(q)

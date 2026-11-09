@@ -181,3 +181,31 @@ def test_quarter_helpers():
     assert (str(w[0]), str(w[1])) == ("2026-06-01", "2026-08-31")
     w = window_of("/x/2016q4_form13f.zip")
     assert (str(w[0]), str(w[1])) == ("2016-10-01", "2016-12-31")
+
+
+def test_unique_map_skips_keys_with_several_values():
+    df = pd.DataFrame({"key": ["NEWS", "NEWS", "FOX", "FOX", "AAPL", "AAPL", "NONE"],
+                       "cik": ["0001564708", "0001308161", "0001754301", "0001754301", "0000320193",
+                               "0000320193", None]})
+    ok, conflicts = rules.unique_map(df, "key", "cik")
+    assert conflicts == ["NEWS"]                       # two CIKs: not used, reported
+    assert ok.to_dict() == {"FOX": "0001754301", "AAPL": "0000320193"}   # same CIK twice is fine
+
+
+def test_coverage_report_counts_unknown_and_ambiguous():
+    from ingestion.id_map import build
+    sel = pd.DataFrame({
+        "cusip": ["A", "B", "C", "D"], "category": ["common", "common", "unknown", "unknown"],
+        "cik": ["0000000001", "0000000002", None, "0000000003"], "method": ["pit_form4"] * 2 + [None, "exact_name"],
+        "holders": [50, 12, 30, 11], "rows": [100, 40, 60, 10], "value": [1000.0, 400.0, 600.0, 100.0],
+        "needs_review": [False] * 4})
+    sel.attrs["ambiguous"] = {"cusip6_groups": 2, "cusip6_blocked": 3, "name_keys": 4, "name_blocked": 5}
+    uni = pd.DataFrame({"cusip": list("ABCDE"), "rows": [100, 40, 60, 10, 5], "value": [1000.0, 400, 600, 100, 50]})
+    f345 = pd.DataFrame({"DOCUMENT_TYPE": ["4"], "FILING_DATE": pd.to_datetime(["2026-05-01"]),
+                         "ISSUERCIK": ["0000000001"], "ACCESSION_NUMBER": ["x"], "ISSUERTRADINGSYMBOL": ["AAA"]})
+    md = build.coverage("2026Q2", uni, sel, f345, 2, None)
+    # equity + unknown, >= 10 holders: 4 CUSIPs, 3 with a CIK; rows with CIK = (100 + 40 + 10) / 210
+    assert "| equity + `unknown` held by >= 10 filers" in md and "| 4 | 75.0% | 71.4% |" in md
+    assert "Not in the signal universe: 2 CUSIPs with category `unknown` held by >= 10 filers (70 holding rows" in md
+    assert "2 issuer codes (cusip6) map to more than one CIK (3 CUSIPs" in md
+    assert "4 normalized names belong to more than one CIK (5 CUSIPs" in md
