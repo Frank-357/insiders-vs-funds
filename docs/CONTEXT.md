@@ -74,7 +74,7 @@
 | `mcp/` | 给 Claude 用的 MCP server |
 | `config/` | 共用配置，比如 `signals.yaml` |
 | `docs/` | 这份地图、工作流程、数据模型、数据源、环境设置；`docs/reference/` 放课程原文等参考资料 |
-| `.github/` | PR 模板；`workflows/claude-review.yml` 是 PR 的自动 review（见 `docs/WORKFLOW.md` 第 5 节） |
+| `.github/` | PR 模板；`workflows/claude-review.yml` 是 PR 的 Claude review（加 `claude-review` label 才跑，见 `docs/WORKFLOW.md` 第 5 节） |
 | `.claude/` | 大家共用的 Claude 设置：`settings.json`（允许改 Linear 状态、发评论，规矩见 `CLAUDE.md`；还挂着规则检查的 hook）和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
 | 各模块下的 `tests/` | 测试（例：`ingestion/tests/`） |
 
