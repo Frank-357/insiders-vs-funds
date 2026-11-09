@@ -6,3 +6,6 @@ requests>=2.31
 
 # Tests
 pytest>=8.0
+
+# EDA charts (CLO-75)
+matplotlib>=3.8
