@@ -104,6 +104,7 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
 - **为什么这样分**（11/8 定）：大家用 AI 干活，代码写得快，卡在 review 上。之前大部分 PR 都点名 Frank，PR #3、#5、#6、#7 等了 1–3 天才合并，下游也跟着等。现在 Frank 只看共用接口的改动，其他的由用这份产出的人看。
 - **自动 review**（11/8 加）：PR 一开、推了新 commit、从 draft 改成 ready，GitHub Actions 就让 Claude 自动 review 一遍（`.github/workflows/claude-review.yml`），几分钟后结果出现在 PR 上，署名是 Claude 的 bot 账号，不是哪个队友。
   - **它做什么**：先逐条核对上一轮 review 要改的地方；跑 `python -m pytest`；按本节最后一条的检查项看；分出"必须改"和"建议"，写到 `文件:行号`。没有必须改的就 approve，有就 request changes。第 1 类 PR 它只写意见、不 approve，留给 Frank。
+  - **同步到 Linear**：review 发出后，下一步会把整段 review 贴到 PR 对应的 Linear issue（从 PR 标题或 branch 名里找 `CLO-<编号>`，所以这两处至少要有一处带编号）。request changes 时，会把 issue 改回 In Progress。评论开头写明"由 GitHub Actions 自动同步"，用的是 Frank 的 Linear key，所以显示成 Frank 发的。
   - **人那一轮做什么**：不用从头重看。读 bot 的 review，再确认交接：表名、列名、格式、行数是不是你要的。可以让自己的 Claude 读 PR 和 bot 的 review 帮你判断。
   - **它做不到的**：连不了 GCP、Snowflake、Cloud SQL，只看代码、跑单元测试。要连云端才能验证的结果，作者在 PR 描述的"怎么验证"里写清楚自己怎么验的。
   - **重新触发**：推一个新 commit，或者把 PR 关掉再打开。draft PR 不会触发。
