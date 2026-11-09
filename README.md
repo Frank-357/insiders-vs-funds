@@ -68,8 +68,8 @@ downloads each file, verifies it, and uploads it to
 # List what would be downloaded; needs no cloud credentials.
 ./.venv/bin/python ingestion/sec_download.py --source form345 --dry-run
 
-# Download and upload.
-./.venv/bin/python ingestion/sec_download.py --source form345
+# Download and upload, including the page's field documentation.
+./.venv/bin/python ingestion/sec_download.py --source form345 --with-docs
 ```
 
 | Flag | Meaning |
@@ -78,7 +78,17 @@ downloads each file, verifies it, and uploads it to
 | `--dry-run` | list the files and exit, downloading nothing |
 | `--only SUBSTRING` | only handle files whose name contains `SUBSTRING` |
 | `--limit N` | only handle the first N files |
+| `--with-docs` | also fetch the readme / metadata into `raw/<source>/_docs/` |
+| `--allow-undated` | accept dataset files whose name names no period |
 | `--verbose` | debug logging |
+
+`<period>` comes from the file name: a quarter (`2025q3_form345.zip` ->
+`2025q3`), a 13F date range (`01dec2024-28feb2025_form13f.zip`), or an FSN
+month (`2025_10_notes.zip` -> `2025m10`). Only the `daily` snapshots carry no
+period, and they are filed under the UTC date they were downloaded on. If SEC
+ever publishes a dataset file this does not recognise, the run stops rather
+than filing it under today's date and downloading it again tomorrow; teach
+`period_for()` the new naming, or pass `--allow-undated` to accept it.
 
 The run is restartable. Every file that lands is appended to
 `gs://$GCS_BUCKET/manifests/<source>.jsonl` (fields: `source`, `period`, `url`,

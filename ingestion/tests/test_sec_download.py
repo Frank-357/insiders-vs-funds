@@ -265,3 +265,77 @@ def test_manifest_miss_when_the_period_is_new():
         period="2026-11-09",
     )
     assert manifest.get(today) is None
+
+
+# --- field documentation (CLO-34 step 4) ----------------------------------
+# Both dataset pages link their own readme next to a site-wide footer PDF that
+# has nothing to do with the data, so extension alone is not enough.
+
+from sec_download import (  # noqa: E402
+    DOC_PERIOD,
+    parse_doc_links,
+    period_from_name,
+)
+
+PAGE_WITH_DOCS = """
+<html><body>
+  <a href="/files/structureddata/data/insider-transactions-data-sets/2025q3_form345.zip">2025 Q3</a>
+  <a href="/files/insider_transactions_readme.pdf">Insiders Transactions (PDF)</a>
+  <a href="/files/ocoo01-excess-pers-prop-guidance.pdf">SEC Excess Personal Property Guidance</a>
+  <a href="/data-research/standard-taxonomies">Taxonomies</a>
+</body></html>
+"""
+
+
+def test_parse_doc_links_finds_the_readme():
+    links = parse_doc_links(PAGE_WITH_DOCS, BASE_URL)
+    assert [filename for _, filename in links] == ["insider_transactions_readme.pdf"]
+
+
+def test_parse_doc_links_ignores_the_site_footer_pdf():
+    urls = [url for url, _ in parse_doc_links(PAGE_WITH_DOCS, BASE_URL)]
+    assert not any("excess-pers-prop" in url for url in urls)
+
+
+def test_parse_doc_links_ignores_the_data_files():
+    urls = [url for url, _ in parse_doc_links(PAGE_WITH_DOCS, BASE_URL)]
+    assert not any(url.endswith(".zip") for url in urls)
+
+
+def test_docs_land_in_their_own_directory():
+    remote = RemoteFile(
+        source="form345",
+        url="https://www.sec.gov/files/insider_transactions_readme.pdf",
+        filename="insider_transactions_readme.pdf",
+        period=DOC_PERIOD,
+    )
+    assert remote.gcs_path == "raw/form345/_docs/insider_transactions_readme.pdf"
+
+
+# --- period_from_name -----------------------------------------------------
+# Lets the caller tell "this is the 2025q3 file" from "this file says nothing",
+# which is what stops undated dataset files from being filed under today.
+
+
+@pytest.mark.parametrize(
+    "filename,expected",
+    [
+        ("2025q3_form345.zip", "2025q3"),
+        ("01dec2024-28feb2025_form13f.zip", "01dec2024-28feb2025"),
+        ("2025_10_notes.zip", "2025m10"),
+    ],
+)
+def test_period_from_name_reads_the_period(filename, expected):
+    assert period_from_name(filename, "https://www.sec.gov/files/" + filename) == expected
+
+
+@pytest.mark.parametrize(
+    "filename,url",
+    [
+        ("companyfacts.zip", "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"),
+        ("company_tickers.json", "https://www.sec.gov/files/company_tickers.json"),
+        ("something_new_form345.zip", "https://www.sec.gov/files/something_new_form345.zip"),
+    ],
+)
+def test_period_from_name_is_none_when_the_name_says_nothing(filename, url):
+    assert period_from_name(filename, url) is None
