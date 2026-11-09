@@ -63,7 +63,7 @@ CLO-27 踩过的坑：它的完成标准里有"四个人都能登录"，于是�
 2. commit：message 开头写 `CLO-<编号>:`，用英文。
 3. push branch，开 PR：标题 `CLO-<编号> · <做了什么>`，按 PR 模板填。用 `gh pr create --reviewer <GitHub 用户名>` 点名 reviewer，按第 5 节的规则选人。不点名的话，对方的 Claude 查"等我 review 的 PR"时看不到它。
 4. 在 issue 下写完成评论（第 4 节的模板）。
-5. 改状态：开了 PR 就改 In Review；PR 合并以后改 Done。
+5. 改状态：开了 PR 就改 In Review；PR 合并以后改 Done（Frank 合并的 PR 由他顺手改，见第 5 节"谁来合并"）。
 6. @ 会用到结果的人。
 
 ## 4. 完成评论模板
@@ -110,7 +110,12 @@ CLO-48 的完成评论是个好例子："决定""覆盖率""踩过的坑""已知
   - **额度**：用的是 reviewer 自己的 Claude 额度。
 - **GitHub 上的 Claude 自动 review（暂停）**：`.github/workflows/claude-review.yml` 还在，11/9 改成了"PR 加上 `claude-review` label 才跑"，但这个 workflow 现在是关着的，加 label 也不会跑。它用的是 Frank 的额度（repo secret `CLAUDE_CODE_OAUTH_TOKEN`），要不要重新打开由 Frank 定：先建 `claude-review` label，再 `gh workflow enable claude-review.yml`。
   - **同步到 Linear**（重新打开以后才会跑）：bot 的 review 发出后，单独的 `sync-linear` job 会把整段 review 贴到 PR 对应的 Linear issue（从 PR 标题或 branch 名里找 `CLO-<编号>`，所以这两处至少要有一处带编号）；request changes 时把 issue 改回 In Progress。评论开头写明"由 GitHub Actions 自动同步"。要先建 repo secret `LINEAR_API_KEY`（Frank 的 Linear 个人 API key，所以评论显示成 Frank 发的）；没有这个 secret，这一步自动跳过。
-- 合并以后删 branch。
+- **谁来合并**（11/9 Frank 定）：
+  - **Frank approve 的 PR**：由 Frank 直接 squash 合并、删 branch，再到对应的 Linear issue 下 @ 作者说一声。完成评论已经写好的，Frank 顺手标 Done；还没写的，作者补上完成评论再标 Done。
+  - **别人 approve 的 PR**：作者自己 squash 合并、删 branch，再标 Done。
+  - **approve 以后不要再往这个 branch 推**。还想改的，包括 review 里不挡合并的建议，等合并后另开一个小 PR。Frank 合并前会核对 PR 的 head 还是不是他 approve 的那个 commit；不是的话，他先看完新改动再合。
+  - 合并以后，自己本地的 branch 直接删掉（`git branch -D <branch>`）。
+  - 为什么：approve 到合并之间常常隔好几个小时，Linear 上挂着一堆 In Review，下游也看不清哪些能用了。Frank 是 repo 管理员，review 完直接合并最快。
 - **review 要求修改时**：reviewer 在 PR 上写清楚要改什么（写到 `文件:行号`），再在 Linear 对应的 issue 下留一句话 + 链接，@ 作者；issue 改回 In Progress。这样作者的 Claude 下次查"还有什么要做"，在 Linear 和 PR 两边都能看到。作者改完以后，用 `gh pr edit <编号> --add-reviewer <reviewer>` 重新请 review（review 交过一次以后，请求就消失了，不重新请，对方查不到），并在 Linear issue 下说一声。
 - review 时看：完成标准满足了吗；测试过了吗；有没有密钥和数据文件；约定（ID 格式、命名、单位）对不对；数字核对了没有。
 
