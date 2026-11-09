@@ -8,9 +8,14 @@ Run against a *scratch* database, never `ops` (it drops and recreates tables):
 Checks:
   1. DDL applies cleanly, and a second apply is a no-op (IF NOT EXISTS).
   2. Constraints reject bad rows: duplicate PK, missing FK, CHECKs (CIK / CUSIP /
-     accession format, A/D, document type, holding line with a code).
+     accession format incl. lower-case, A/D, document type, holding line with a code,
+     a filing with no public date).
   3. The 22 real Form 4 fixtures (ingestion/tests/fixtures/form4) load through
      ingestion.form4.parser into the schema, and loading them again adds 0 rows.
+  4. An original filing + its 4/A: the amendment carries amends_accession, loading it
+     leaves the original row untouched, a re-run adds 0 rows, and only the amendment is
+     "currently valid" (view filing_current). updated_at_utc moves on every UPDATE.
+(The parser comes from PR #3, so that PR has to be merged before this script runs on main.)
 Exit code 1 if anything fails.
 """
 import os
@@ -26,6 +31,7 @@ from ingestion.form4.parser import parse_form4  # noqa: E402
 
 DDL = ROOT / "cloudsql" / "sql" / "001_schema.sql"
 FIXTURES = ROOT / "ingestion" / "tests" / "fixtures" / "form4"
+VIEWS = ["filing_current", "company_filing_span"]
 TABLES = ["transaction_line_footnote", "footnote", "transaction_line", "filing_owner", "filing",
           "id_map", "security", "reporting_owner", "company"]
 FAILS = []
@@ -60,15 +66,18 @@ def load_filing(cur, path, strict=True):
     INSERT IGNORE would hide). The second pass uses INSERT IGNORE to test re-loading."""
     ins = "INSERT INTO" if strict else "INSERT IGNORE INTO"
     d = parse_form4(path.read_bytes(), accession=path.stem)
+    # the real loader gets filing_date from the data set / daily index, or accepted_at_utc from
+    # the feed; this check only needs *a* public date, so it borrows period_of_report
+    filing_date = d.period_of_report
     cur.execute("INSERT IGNORE INTO company (cik, name, ticker) VALUES (%s,%s,%s)",
                 (d.issuer_cik, d.issuer_name or "?", d.issuer_ticker))
     cur.execute(
         ins + " filing (accession, document_type, issuer_cik, issuer_name_as_filed,"
-        " issuer_ticker_as_filed, period_of_report, date_of_original_submission, aff10b5_one,"
+        " issuer_ticker_as_filed, period_of_report, filing_date, date_of_original_submission, aff10b5_one,"
         " not_subject_to_section16, schema_version, remarks, signature_name, signature_date, source)"
-        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'live')",
+        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'live')",
         (d.accession, d.document_type, d.issuer_cik, d.issuer_name, d.issuer_ticker, d.period_of_report,
-         d.date_of_original_submission, d.aff10b5_one, d.not_subject_to_section16, d.schema_version,
+         filing_date, d.date_of_original_submission, d.aff10b5_one, d.not_subject_to_section16, d.schema_version,
          d.remarks, d.signature_name, d.signature_date))
     for o in d.owners:
         cur.execute("INSERT IGNORE INTO reporting_owner (owner_cik, name) VALUES (%s,%s)", (o.cik, o.name or "?"))
@@ -149,6 +158,9 @@ def main():
                            user=os.environ["CLOUDSQL_USER"], password=os.environ["CLOUDSQL_PASSWORD"],
                            database=db, autocommit=True, charset="utf8mb4")
     cur = conn.cursor()
+    cur.execute("SET time_zone = '+00:00'")  # every loader does this: timestamps are UTC
+    for v in VIEWS:
+        cur.execute(f"DROP VIEW IF EXISTS {v}")
     cur.execute("SET FOREIGN_KEY_CHECKS=0")
     for t in TABLES:
         cur.execute(f"DROP TABLE IF EXISTS {t}")
@@ -157,9 +169,13 @@ def main():
     # 1. apply twice
     for s in statements(DDL.read_text(encoding="utf-8")):
         cur.execute(s)
-    cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=%s", (db,))
+    cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=%s"
+                " AND table_type='BASE TABLE'", (db,))
     n = cur.fetchone()[0]
     check("DDL creates 9 tables", n == 9, f"{n} tables")
+    cur.execute("SELECT COUNT(*) FROM information_schema.views WHERE table_schema=%s", (db,))
+    n = cur.fetchone()[0]
+    check("DDL creates 2 views", n == len(VIEWS), f"{n} views")
     try:
         for s in statements(DDL.read_text(encoding="utf-8")):
             cur.execute(s)
@@ -169,19 +185,24 @@ def main():
 
     # 2. constraints
     cur.execute("INSERT INTO company (cik, name) VALUES ('0000320193', 'Apple Inc.')")
-    cur.execute("INSERT INTO filing (accession, document_type, issuer_cik, source)"
-                " VALUES ('0000320193-26-000001', '4', '0000320193', 'live')")
+    cur.execute("INSERT INTO filing (accession, document_type, issuer_cik, filing_date, source)"
+                " VALUES ('0000320193-26-000001', '4', '0000320193', '2026-01-02', 'live')")
     bad = {
         "duplicate company PK": "INSERT INTO company (cik, name) VALUES ('0000320193', 'dup')",
         "CIK must be 10 digits": "INSERT INTO company (cik, name) VALUES ('320193', 'short')",
-        "filing needs existing issuer (FK)": "INSERT INTO filing (accession, document_type, issuer_cik, source)"
-                                             " VALUES ('0000000001-26-000001', '4', '0000000001', 'live')",
-        "accession format": "INSERT INTO filing (accession, document_type, issuer_cik, source)"
-                            " VALUES ('000032019326000002', '4', '0000320193', 'live')",
-        "document_type list": "INSERT INTO filing (accession, document_type, issuer_cik, source)"
-                              " VALUES ('0000320193-26-000003', '10-K', '0000320193', 'live')",
-        "source list": "INSERT INTO filing (accession, document_type, issuer_cik, source)"
-                       " VALUES ('0000320193-26-000004', '4', '0000320193', 'scrape')",
+        "filing needs existing issuer (FK)": "INSERT INTO filing (accession, document_type, issuer_cik, filing_date, source)"
+                                             " VALUES ('0000000001-26-000001', '4', '0000000001', '2026-01-02', 'live')",
+        "accession format": "INSERT INTO filing (accession, document_type, issuer_cik, filing_date, source)"
+                            " VALUES ('000032019326000002', '4', '0000320193', '2026-01-02', 'live')",
+        "document_type list": "INSERT INTO filing (accession, document_type, issuer_cik, filing_date, source)"
+                              " VALUES ('0000320193-26-000003', '10-K', '0000320193', '2026-01-02', 'live')",
+        "source list": "INSERT INTO filing (accession, document_type, issuer_cik, filing_date, source)"
+                       " VALUES ('0000320193-26-000004', '4', '0000320193', '2026-01-02', 'scrape')",
+        "filing needs a public date": "INSERT INTO filing (accession, document_type, issuer_cik, source)"
+                                      " VALUES ('0000320193-26-000005', '4', '0000320193', 'live')",
+        "amends_accession must exist (FK)": "INSERT INTO filing (accession, document_type, issuer_cik, filing_date,"
+                                            " amends_accession, source) VALUES ('0000320193-26-000006', '4/A',"
+                                            " '0000320193', '2026-01-02', '0000000003-26-000003', 'live')",
         "acquired_disposed A/D": "INSERT INTO transaction_line (accession, table_kind, is_holding, line_no,"
                                  " acquired_disposed) VALUES ('0000320193-26-000001', 'N', 0, 0, 'X')",
         "holding line has no code": "INSERT INTO transaction_line (accession, table_kind, is_holding, line_no,"
@@ -189,6 +210,7 @@ def main():
         "line needs existing filing (FK)": "INSERT INTO transaction_line (accession, table_kind, is_holding,"
                                            " line_no) VALUES ('0000000009-26-000009', 'N', 0, 0)",
         "CUSIP format": "INSERT INTO security (cusip, cusip6, category) VALUES ('03783310', '037833', 'common')",
+        "CUSIP must be upper case": "INSERT INTO security (cusip, cusip6, category) VALUES ('03783l100', '03783l', 'common')",
         "cusip6 = first 6 of cusip": "INSERT INTO security (cusip, cusip6, category)"
                                      " VALUES ('037833100', '999999', 'common')",
         "quarter format": "INSERT INTO id_map (cusip, quarter) VALUES ('037833100', '2026-2')",
@@ -239,7 +261,35 @@ def main():
     check("PKBK lines exact (M 660 @ 0, F 213 @ 32.51)",
           rows == [("M", "660.000000", "0.000000"), ("F", "213.000000", "32.510000")], str(rows))
 
-    # 4. optional: a real id_map CSV from ingestion/id_map (CLO-49), twice
+    # 4. an original filing + its 4/A (amends_accession lives on the amendment, written once)
+    orig, amend = "0000320193-26-000101", "0000320193-26-000102"
+    ins_f = ("INSERT IGNORE INTO filing (accession, document_type, issuer_cik, filing_date, amends_accession, source)"
+             " VALUES (%s, %s, '0000320193', '2026-02-03', %s, 'live')")
+    cur.execute(ins_f, (orig, "4", None))
+    cur.execute("SELECT updated_at_utc FROM filing WHERE accession=%s", (orig,))
+    orig_stamp = cur.fetchone()[0]
+    cur.execute(ins_f, (amend, "4/A", orig))
+    cur.execute("SELECT COUNT(*) FROM filing")
+    n_after_first = cur.fetchone()[0]
+    cur.execute(ins_f, (orig, "4", None))   # re-run both loads
+    cur.execute(ins_f, (amend, "4/A", orig))
+    cur.execute("SELECT COUNT(*) FROM filing")
+    check("amendment: re-run adds 0 rows", cur.fetchone()[0] == n_after_first)
+    cur.execute("SELECT updated_at_utc FROM filing WHERE accession=%s", (orig,))
+    check("amendment: loading it leaves the original row untouched", cur.fetchone()[0] == orig_stamp)
+    cur.execute("SELECT accession FROM filing_current WHERE accession IN (%s, %s)", (orig, amend))
+    cur_rows = [r[0] for r in cur.fetchall()]
+    check("amendment: only the 4/A is currently valid", cur_rows == [amend], str(cur_rows))
+    cur.execute("SELECT updated_at_utc FROM filing WHERE accession=%s", (amend,))
+    before = cur.fetchone()[0]
+    cur.execute("UPDATE filing SET remarks='touched' WHERE accession=%s", (amend,))
+    cur.execute("SELECT updated_at_utc FROM filing WHERE accession=%s", (amend,))
+    check("updated_at_utc moves on UPDATE (sync watermark)", cur.fetchone()[0] > before)
+    cur.execute("SELECT n_filings FROM company_filing_span WHERE cik='0000320193'")
+    row = cur.fetchone()
+    check("view company_filing_span works", row is not None and row[0] >= 2, str(row))
+
+    # 5. optional: a real id_map CSV from ingestion/id_map (CLO-49), twice
     csv_path = os.environ.get("ID_MAP_CSV")
     if csv_path:
         n_rows, n_mapped, n_new_company = load_id_map(cur, conn, csv_path)

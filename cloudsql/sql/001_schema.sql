@@ -18,11 +18,9 @@ SET NAMES utf8mb4;
 -- One row per issuer (company that files under its CIK). Current attributes only;
 -- history (name / ticker changes) becomes SCD2 in Snowflake (P7-5).
 CREATE TABLE IF NOT EXISTS company (
-  cik              CHAR(10)      NOT NULL,
+  cik              CHAR(10) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,
   name             VARCHAR(255)  NOT NULL,
-  ticker           VARCHAR(20)   NULL,            -- latest ticker seen on its filings
-  first_filing_date DATE         NULL,
-  last_filing_date  DATE         NULL,
+  ticker           VARCHAR(20)   NULL,            -- convenience copy of the latest ticker; NOT a source of truth (docs/data_model.md)
   updated_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (cik),
   KEY ix_company_ticker (ticker),
@@ -31,7 +29,7 @@ CREATE TABLE IF NOT EXISTS company (
 
 -- One row per reporting person or entity (insider / 10% owner), by its own CIK.
 CREATE TABLE IF NOT EXISTS reporting_owner (
-  owner_cik        CHAR(10)      NOT NULL,
+  owner_cik        CHAR(10) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,
   name             VARCHAR(255)  NOT NULL,
   updated_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (owner_cik),
@@ -40,19 +38,21 @@ CREATE TABLE IF NOT EXISTS reporting_owner (
 
 -- ------------------------------------------------------------------ filings
 
--- One row per ownership filing (accession number). 4/A amendments are their own row;
--- P3-3 links an amendment to what it replaces via superseded_by_accession.
+-- One row per ownership filing (accession number). A 4/A amendment is its own row and
+-- carries amends_accession (the filing it replaces), written once when the amendment is
+-- loaded. The original row is never updated, so filing is append-mostly. "Currently
+-- valid" filings are derived: see the filing_current view below.
 CREATE TABLE IF NOT EXISTS filing (
-  accession                   CHAR(20)     NOT NULL,
+  accession                   CHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   document_type               VARCHAR(4)   NOT NULL,          -- 3, 3/A, 4, 4/A, 5, 5/A
-  issuer_cik                  CHAR(10)     NOT NULL,
+  issuer_cik                  CHAR(10) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   issuer_name_as_filed        VARCHAR(255) NULL,              -- as written on this filing
   issuer_ticker_as_filed      VARCHAR(20)  NULL,
   period_of_report            DATE         NULL,
   filing_date                 DATE         NULL,              -- from data set / daily index
   accepted_at_utc             DATETIME     NULL,              -- live feed only
   date_of_original_submission DATE         NULL,              -- set on amendments
-  superseded_by_accession     CHAR(20)     NULL,              -- filled by P3-3
+  amends_accession            CHAR(20) CHARACTER SET ascii COLLATE ascii_bin NULL,  -- set on amendments, once, at load
   aff10b5_one                 BOOLEAN      NULL,              -- Rule 10b5-1 box, NULL before 2023-04
   not_subject_to_section16    BOOLEAN      NULL,
   schema_version              VARCHAR(10)  NULL,
@@ -61,23 +61,32 @@ CREATE TABLE IF NOT EXISTS filing (
   signature_date              DATE         NULL,
   source                      VARCHAR(10)  NOT NULL,          -- 'dataset' | 'live'
   source_file                 VARCHAR(100) NULL,              -- e.g. 2026q2_form345.zip
-  loaded_at_utc               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  loaded_at_utc               DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  -- Watermark for the incremental sync to Snowflake (CLO-47). Changes on every UPDATE.
+  -- Microseconds, UTC (loader runs SET time_zone = '+00:00'). CLO-47 re-reads an overlap
+  -- window and de-duplicates with MERGE, because a row's stamp is the statement time, not
+  -- the commit time.
+  updated_at_utc              DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (accession),
+  KEY ix_filing_updated (updated_at_utc),
+  KEY ix_filing_amends (amends_accession),
   KEY ix_filing_issuer_date (issuer_cik, filing_date),
   KEY ix_filing_date (filing_date),
   KEY ix_filing_period (period_of_report),
   CONSTRAINT fk_filing_issuer FOREIGN KEY (issuer_cik) REFERENCES company (cik),
-  CONSTRAINT fk_filing_superseded FOREIGN KEY (superseded_by_accession) REFERENCES filing (accession),
+  CONSTRAINT fk_filing_amends FOREIGN KEY (amends_accession) REFERENCES filing (accession),
   CONSTRAINT ck_filing_accession CHECK (accession REGEXP '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'),
   CONSTRAINT ck_filing_doctype CHECK (document_type IN ('3', '3/A', '4', '4/A', '5', '5/A')),
-  CONSTRAINT ck_filing_source CHECK (source IN ('dataset', 'live'))
+  CONSTRAINT ck_filing_source CHECK (source IN ('dataset', 'live')),
+  -- the backtest dates an event by when it became public; one of the two must be known
+  CONSTRAINT ck_filing_public_date CHECK (filing_date IS NOT NULL OR accepted_at_utc IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- One row per (filing, reporting owner): joint filings have several owners, and the
 -- role (director / officer / 10% owner) belongs to the owner *on that filing*.
 CREATE TABLE IF NOT EXISTS filing_owner (
-  accession             CHAR(20)     NOT NULL,
-  owner_cik             CHAR(10)     NOT NULL,
+  accession             CHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
+  owner_cik             CHAR(10) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   owner_name_as_filed   VARCHAR(255) NULL,
   is_director           BOOLEAN      NOT NULL DEFAULT FALSE,
   is_officer            BOOLEAN      NOT NULL DEFAULT FALSE,
@@ -95,7 +104,7 @@ CREATE TABLE IF NOT EXISTS filing_owner (
 -- transactions and holdings alike. line_no = position within (table_kind, is_holding),
 -- starting at 0, so re-loading the same filing produces the same keys.
 CREATE TABLE IF NOT EXISTS transaction_line (
-  accession                     CHAR(20)      NOT NULL,
+  accession                     CHAR(20) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,
   table_kind                    CHAR(1)       NOT NULL,   -- 'N' non-derivative (Table I), 'D' derivative (Table II)
   is_holding                    BOOLEAN       NOT NULL,   -- holding line (no transaction)
   line_no                       SMALLINT UNSIGNED NOT NULL,
@@ -130,7 +139,7 @@ CREATE TABLE IF NOT EXISTS transaction_line (
 
 -- One row per footnote of a filing (F1, F2, ...).
 CREATE TABLE IF NOT EXISTS footnote (
-  accession     CHAR(20)     NOT NULL,
+  accession     CHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   footnote_id   VARCHAR(10)  NOT NULL,
   footnote_text TEXT         NOT NULL,
   PRIMARY KEY (accession, footnote_id),
@@ -140,7 +149,7 @@ CREATE TABLE IF NOT EXISTS footnote (
 -- Which footnote a line (and which field of it) refers to. Kept as rows, not a
 -- comma list, so the model stays in 1NF.
 CREATE TABLE IF NOT EXISTS transaction_line_footnote (
-  accession    CHAR(20)          NOT NULL,
+  accession    CHAR(20) CHARACTER SET ascii COLLATE ascii_bin          NOT NULL,
   table_kind   CHAR(1)           NOT NULL,
   is_holding   BOOLEAN           NOT NULL,
   line_no      SMALLINT UNSIGNED NOT NULL,
@@ -157,12 +166,12 @@ CREATE TABLE IF NOT EXISTS transaction_line_footnote (
 
 -- One row per security identified by a CUSIP (stable attributes only).
 CREATE TABLE IF NOT EXISTS security (
-  cusip           CHAR(9)      NOT NULL,
-  cusip6          CHAR(6)      NOT NULL,          -- issuer code
+  cusip           CHAR(9) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,
+  cusip6          CHAR(6) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,          -- issuer code
   category        VARCHAR(16)  NOT NULL,          -- common, adr, etf_fund, debt, preferred, warrant_right, unknown
   name_13f        VARCHAR(255) NULL,
   title_of_class  VARCHAR(255) NULL,
-  composite_figi  CHAR(12)     NULL,
+  composite_figi  CHAR(12) CHARACTER SET ascii COLLATE ascii_bin     NULL,
   updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (cusip),
   KEY ix_security_cusip6 (cusip6),
@@ -173,15 +182,15 @@ CREATE TABLE IF NOT EXISTS security (
 -- One row per (security, quarter): which issuer and ticker the CUSIP mapped to that
 -- quarter, and how (ingestion/id_map, CLO-49). Validity ranges come in P5-3 (CLO-50).
 CREATE TABLE IF NOT EXISTS id_map (
-  cusip         CHAR(9)      NOT NULL,
-  quarter       CHAR(6)      NOT NULL,            -- '2026Q2'
-  cik           CHAR(10)     NULL,                -- NULL = not mapped (kept for coverage)
+  cusip         CHAR(9) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,
+  quarter       CHAR(6) CHARACTER SET ascii COLLATE ascii_bin      NOT NULL,            -- '2026Q2'
+  cik           CHAR(10) CHARACTER SET ascii COLLATE ascii_bin     NULL,                -- NULL = not mapped (kept for coverage)
   ticker        VARCHAR(20)  NULL,
   method        VARCHAR(16)  NULL,                -- pit_form4, sec_current, cusip6, exact_name, name_prefix
   name_sim      DECIMAL(4,3) NULL,
   needs_review  BOOLEAN      NOT NULL DEFAULT FALSE,
   holders_13f   INT UNSIGNED NULL,
-  loaded_at_utc DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  loaded_at_utc DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (cusip, quarter),
   KEY ix_id_map_cik (cik, quarter),
   KEY ix_id_map_ticker (ticker, quarter),
@@ -189,3 +198,19 @@ CREATE TABLE IF NOT EXISTS id_map (
   CONSTRAINT fk_idmap_company FOREIGN KEY (cik) REFERENCES company (cik),
   CONSTRAINT ck_idmap_quarter CHECK (quarter REGEXP '^[0-9]{4}Q[1-4]$')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------ views
+
+-- Filings that no amendment replaces. Use this (not filing) for signals and counts, so
+-- a transaction that was corrected by a 4/A is counted once.
+CREATE OR REPLACE VIEW filing_current AS
+SELECT f.*
+FROM filing f
+WHERE NOT EXISTS (SELECT 1 FROM filing a WHERE a.amends_accession = f.accession);
+
+-- First / last public filing date per issuer, derived (not stored on company).
+CREATE OR REPLACE VIEW company_filing_span AS
+SELECT issuer_cik AS cik, MIN(filing_date) AS first_filing_date, MAX(filing_date) AS last_filing_date,
+       COUNT(*) AS n_filings
+FROM filing
+GROUP BY issuer_cik;

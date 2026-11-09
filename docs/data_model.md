@@ -28,7 +28,7 @@
 - **在哪**：Cloud SQL
 - **grain**：一行一家发行公司（issuer）
 - **主键**：`cik`（CHAR(10)，补零到 10 位）
-- **主要列**：`name` · `ticker`（最近一次申报上的 ticker） · `first_filing_date` / `last_filing_date`
+- **主要列**：`name` · `ticker`（便利副本：最近一次见到的 ticker，不是 source of truth，见下面"ticker 以哪份为准"）。第一次 / 最近一次申报日期不存，用视图 `company_filing_span`
 - **谁产出**：P3-3（CLO-42，实时）、历史数据加载（P3-3 或 P2 的 loader）
 - **谁在用**：P4-3（CLO-47）同步到 Snowflake，P7-5（CLO-62）在那边做成 SCD2 的 `dim_company`
 - **怎么加载**：upsert，名字和 ticker 原地更新，历史变化在 Snowflake 里保留；可以重跑
@@ -47,10 +47,10 @@
 - **在哪**：Cloud SQL
 - **grain**：一行一份申报（一个 accession number）。更正版（4/A）也单独占一行
 - **主键**：`accession`
-- **主要列**：`document_type` · `issuer_cik` → company · `period_of_report` · `filing_date` · `accepted_at_utc`（只有实时数据有） · `date_of_original_submission`（只有更正版有） · `superseded_by_accession`（被哪份更正版替换，由 P3-3 填） · `aff10b5_one`（2023 年 4 月以前是 NULL） · `source` · `source_file`
+- **主要列**：`document_type` · `issuer_cik` → company · `period_of_report` · `filing_date` · `accepted_at_utc`（只有实时数据有） · `date_of_original_submission`（只有更正版有） · `amends_accession`（只有更正版有：它替换的原始申报；加载 4/A 时一次写好，原始那行不改） · `aff10b5_one`（2023 年 4 月以前是 NULL） · `source` · `source_file` · `loaded_at_utc` · `updated_at_utc`。`filing_date` 和 `accepted_at_utc` 至少有一个（CHECK）
 - **谁产出**：P3-3（CLO-42）
 - **谁在用**：P4-3 / P7（`fact_insider_txn`）、P8-3 对账（CLO-68）
-- **怎么加载**：按 `accession` 增量写入，已存在就跳过或更新，可以重跑。增量的 watermark 用 `loaded_at_utc`
+- **怎么加载**：按 `accession` 增量写入，已存在就跳过或 upsert，可以重跑。增量的 watermark 用 `updated_at_utc`（`DATETIME(6)`，UTC，每次 UPDATE 都会变；是语句时间不是提交时间，CLO-47 要往回多取几分钟，在 Snowflake 用 MERGE 去重）。**4/A**：在更正版那一行写 `amends_accession`，原始申报不动；"当前有效"用视图 `filing_current`
 - **怎么对账**：每个季度的申报份数，和数据集 SUBMISSION 表的行数比
 
 ### `ops.filing_owner`
@@ -70,7 +70,7 @@
 - **主要列**：`transaction_code` · `transaction_date` · `shares` · `price_per_share_usd`（价格只写在脚注里时为 NULL） · `acquired_disposed` · `shares_owned_after` · `direct_indirect`。Table II 另有行权价、到期日、标的证券
 - **谁产出**：P3-3
 - **谁在用**：P7 的 `fact_insider_txn`、P9 的信号
-- **怎么加载**：整份申报的所有行一起写，在一个事务里；同一个 accession 重跑时先删后写，或者 upsert
+- **怎么加载**：整份申报的所有行一起写，在一个事务里；同一个 accession 重跑时用 upsert / `INSERT IGNORE`，**不要先删后写**（更正版的外键还指着它）
 - **怎么对账**：每个季度、每个 `transaction_code` 的行数和股数合计，和数据集的 NONDERIV_TRANS / DERIV_TRANS 比。数据集把股数四舍五入到 2 位小数（CLO-41）
 
 ### `ops.footnote` 和 `ops.transaction_line_footnote`
@@ -93,6 +93,21 @@
 - **谁产出**：CLO-49（v1，2026Q2）、CLO-50（v2，全部历史，带有效期）
 - **谁在用**：Databricks 里 13F 和 CIK、ticker 的三方 join（P6-4），Snowflake 的 `dim_security`
 - **怎么对账**：覆盖率见 `coverage_<季度>.md`；每个季度的行数等于这个季度被至少 2 家机构持有的 CUSIP 个数
+
+### ticker 以哪份为准
+
+ticker 在三个地方出现，用途不同：
+
+| 列 | 是什么 | 什么时候用 |
+| -- | -- | -- |
+| `filing.issuer_ticker_as_filed` | 这份申报上原样写的 ticker | 对账，看申报当时的写法（source of truth） |
+| `id_map.ticker` | 这个季度这只 CUSIP 对应的 ticker | 13F 这一侧、查股价（source of truth，按季度） |
+| `company.ticker` | 最近一次见到的 ticker | 只是方便查看，**不要拿它做按时间点的 join** |
+
+### 视图
+
+- `filing_current`：没有被任何 4/A 指向的申报。信号和计数用它。
+- `company_filing_span`：每家公司第一次 / 最近一次申报日期和份数（从 `filing` 推出来，不另存）。
 
 ## Snowflake（star schema，OLAP）
 
