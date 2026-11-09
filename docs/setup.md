@@ -25,7 +25,50 @@ gcloud storage ls gs://<GCS_BUCKET> --project=<GCP_PROJECT_ID>        # 不报�
 
 ## 3. Cloud SQL
 
-等 P4-1（CLO-45）建好以后补：实例名、怎么用 Cloud SQL Auth Proxy 连、怎么开关。
+实例在 CLO-45 里建好。规格按 CLO-23 定：MySQL 8.0，`db-custom-2-7680`（2 核 7.5 GB），20 GB，**一直开着**，因为实时 poller 要往里写。12/6 录完像以后再降规格或关掉。
+
+| 项 | 值 |
+| -- | -- |
+| 实例 | `team6-ops`（区域 `<GCP_REGION>`） |
+| 数据库 | `ops` |
+| 程序用户 | `app`，密码在 Secret Manager 的 `cloudsql-app-pw` 里 |
+| 连接名 | `<GCP_PROJECT_ID>:<GCP_REGION>:team6-ops`，填进 `.env` 的 `CLOUDSQL_INSTANCE` |
+
+**重建或检查**：`bash cloudsql/setup_instance.sh`，需要先设好 `GCP_PROJECT_ID`。脚本可以重跑，已经存在的资源会跳过；`app` 的密码由脚本生成，直接存进 Secret Manager，不会显示出来。
+
+**每个人连一次（完成标准：跑通 `SELECT 1`）**
+
+1. 装 Cloud SQL Auth Proxy v2：<https://cloud.google.com/sql/docs/mysql/sql-proxy#install>
+   - Windows 上用 `gcloud components install` 可能失败，可以直接从 GitHub release 下载 `cloud-sql-proxy.x64.exe`。
+2. 在一个终端里开 proxy，用的是 `gcloud auth login` 的身份，不需要 key 文件：
+
+   ```bash
+   cloud-sql-proxy --gcloud-auth <GCP_PROJECT_ID>:<GCP_REGION>:team6-ops
+   ```
+
+3. 在另一个终端里，于 repo 根目录跑下面这条（要先 `pip install pymysql`）：
+
+   ```bash
+   python cloudsql/check_connection.py
+   ```
+
+   它会在程序内部从 Secret Manager 读 `app` 的密码，不会显示出来，前提是 `.env` 里有 `GCP_PROJECT_ID`。**`.env` 里的 `CLOUDSQL_PASSWORD` 留空**。看到 `SELECT 1 -> 1` 就说明连通了。
+   - **不要手动读密码**：`gcloud secrets versions access` 会把密码显示在终端里；如果是 Claude 跑的，密码还会进对话记录。写进 `.env` 也不行。需要密码的程序都应该像 `check_connection.py` 这样自己去 Secret Manager 读。
+   - **读密码要有 Secret Accessor 角色**：Editor 没有 `secretmanager.versions.access` 权限，会报 `IAM_PERMISSION_DENIED`。要由 Owner 给每个人加上，命令如下：
+     `gcloud secrets add-iam-policy-binding cloudsql-app-pw --member=user:<邮箱> --role=roles/secretmanager.secretAccessor --project=<GCP_PROJECT_ID>`
+   - 这个 project 的组织策略只允许建在指定区域的资源，所以 secret 要用 `--replication-policy=user-managed --locations=<GCP_REGION>` 建。默认的 automatic 会被当成 global，直接被拒。`setup_instance.sh` 已经这样处理了。
+4. 尽量不要用 MySQL 命令行客户端（`mysql -p`）连。它会让你手动输入密码，你就得先把密码取出来。想直接跑 SQL 的话，用 Python 连，密码也从 Secret Manager 读，可以照着 `check_connection.py` 写。
+
+**开关**（实例平时一直开着；要改先在 CLO-45 或 CLO-23 下面说一声，poller 依赖它）：
+
+```bash
+gcloud sql instances patch team6-ops --activation-policy=NEVER  --project=<GCP_PROJECT_ID>   # 停
+gcloud sql instances patch team6-ops --activation-policy=ALWAYS --project=<GCP_PROJECT_ID>   # 开
+gcloud sql instances list --project=<GCP_PROJECT_ID>                                          # 确认状态，别只看命令有没有报错
+```
+
+- 不要在 authorized networks 里加 `0.0.0.0/0`，一律走 Auth Proxy。
+- Windows 的 PowerShell 如果提示"running scripts is disabled"，就用 `gcloud.cmd` 代替 `gcloud`。
 
 ## 4. Snowflake
 

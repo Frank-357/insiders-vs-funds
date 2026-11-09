@@ -27,7 +27,7 @@
 |---|---|
 | 某人的结果做完了吗？我怎么用？ | 那条 issue 完成评论里的"给下游"一节；表结构看 `docs/data_model.md`。不知道是哪条 issue 时，用 `list_issues(team="CLO", query="关键词")` 搜。 |
 | 这张表的 grain、主键、列是什么？谁在用？ | `docs/data_model.md` |
-| 某个规则、门槛为什么这么定？ | 决定都写在 label 为 `Decision` 的 issue 的评论里：`list_issues(team="CLO", label="Decision")`，再读评论。门槛的值在 `config/signals.yaml`。 |
+| 某个规则、门槛为什么这么定？ | 决定都写在 label 为 `Decision` 的 issue 的评论里：`list_issues(team="CLO", label="Decision")`，再读评论。门槛的值在 `config/signals.yaml`，信号和回测的完整 spec 在 `docs/signal_spec.md`。 |
 | 某个 spike 查出了什么？ | label 为 `Spike` 的 issue 的完成评论。 |
 | 文件放哪？表和列怎么命名？ | `CLAUDE.md` 的"约定"；目录见下面第 3 节。 |
 | 怎么连 GCP、Cloud SQL、Snowflake？ | `docs/setup.md`；环境值在 Linear CLO-27 的评论里，各自填进 `.env`。 |
@@ -40,7 +40,7 @@
 |---|---|
 | 做完了，帮我收尾 | `docs/WORKFLOW.md` 第 3 节：测试 → commit → PR → 完成评论 → 改状态 → @ 下游 |
 | 我改了表结构或接口，要通知谁？ | `docs/data_model.md` 里这张表的"谁在用"，在 Linear 评论里 @ 他们 |
-| 帮我 review 队友的 PR | PR 本身 + 对应 issue 的完成标准 + `CLAUDE.md` 的约定 + PR 模板里的检查项 |
+| 帮我 review 队友的 PR | 用 `/review-pr <编号>`（`.claude/commands/review-pr.md`）。它会读 PR 本身、对应 issue 的完成标准、`CLAUDE.md` 的约定、PR 模板里的检查项 |
 
 ### 周末和展示
 
@@ -74,7 +74,8 @@
 | `mcp/` | 给 Claude 用的 MCP server |
 | `config/` | 共用配置，比如 `signals.yaml` |
 | `docs/` | 这份地图、工作流程、数据模型、数据源、环境设置；`docs/reference/` 放课程原文等参考资料 |
-| `.claude/` | 大家共用的 Claude 设置：`settings.json` 和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
+| `.github/` | PR 模板；`workflows/claude-review.yml` 是 GitHub 上的 Claude 自动 review（现在暂停，见 `docs/WORKFLOW.md` 第 5 节），`scripts/linear_sync_review.py` 把它的结果同步到 Linear |
+| `.claude/` | 大家共用的 Claude 设置：`settings.json`（允许改 Linear 状态、发评论，规矩见 `CLAUDE.md`；还挂着规则检查的 hook）、`commands/review-pr.md`（本地 review 用的 `/review-pr`）和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
 | 各模块下的 `tests/` | 测试（例：`ingestion/tests/`） |
 
 ## 4. GCS 地图（bucket 名见 CLO-27）
