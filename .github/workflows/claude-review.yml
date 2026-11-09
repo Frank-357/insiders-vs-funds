@@ -1,0 +1,107 @@
+# Automatic PR review by Claude (see docs/WORKFLOW.md section 5).
+# Runs when a PR is opened, gets new commits, is reopened, or leaves draft.
+# Needs: the Claude GitHub App installed on this repo, and the repo secret
+# CLAUDE_CODE_OAUTH_TOKEN (created with `claude setup-token`, never committed).
+name: Claude auto review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  # A newer push to the same PR cancels the review that is still running.
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies from this PR's requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_args: |
+            --max-turns 60
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr review:*),Bash(gh pr comment:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(python -m pytest:*),Read,Glob,Grep"
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            BASE: origin/${{ github.event.pull_request.base.ref }}
+
+            You are the automatic reviewer for Team 6's ADSP 31011 final project.
+            The PR branch is checked out in the working directory and the
+            dependencies from its requirements.txt are installed.
+
+            Read first, in this order:
+            1. CLAUDE.md (team rules and conventions) and docs/WORKFLOW.md section 5
+               (what a review checks).
+            2. `gh pr view <PR> --json title,body,files,author,reviews,comments` and
+               `gh pr view <PR> --comments`. The PR body links the Linear issue and
+               states the done criteria and how the author verified the work.
+               Inline review comments are NOT included there; read them with
+               `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments --paginate`.
+            3. `gh pr diff <PR>` and, where you need context, `git diff BASE...HEAD`.
+
+            If an earlier review on this PR asked for changes (in a review body OR in inline
+            comments), first check every one of those items against the new code, item by item, and say which are done.
+
+            Then review:
+            - Does the change meet the done criteria stated in the PR / issue?
+            - Run `python -m pytest -q` and report the result (number passed or failed).
+              Tests must not need cloud access; if some do and fail for that reason,
+              say so and do not count it against the PR.
+            - No keys, passwords, tokens, connection strings, `.env` files or data files.
+            - Conventions from CLAUDE.md: CIK zero-padded to 10 characters, CUSIP 9
+              characters upper case, ticker upper case, times stored in UTC, units in
+              column names, thresholds only read from config/signals.yaml.
+            - Numbers: when the PR reports counts, are they reconciled against the source
+              and is it stated what one row means?
+            - Real bugs: wrong data, double counting, look-ahead in dates, reruns that are
+              not idempotent, errors that are silently skipped.
+
+            Sort findings into two groups:
+            - "必须改": would produce wrong data, break loading or tests, leak a secret,
+              or fails a done criterion.
+            - "建议": everything else. Keep this list short; skip pure style nits.
+
+            Post the result with ONE `gh pr review <PR> --body "..."` call. Pick the
+            type like this:
+            - If the PR touches a shared interface (category 1 in docs/WORKFLOW.md
+              section 5): CLAUDE.md, docs/WORKFLOW.md, docs/data_model.md, config/,
+              .github/, .claude/, or any SQL that creates or alters a table or view
+              definition (CREATE / ALTER / CREATE OR REPLACE TABLE or VIEW, for example
+              in cloudsql/sql/ or snowflake/): use `--comment`, never approve, and end
+              the body with "这个 PR 改了共用接口，按 WORKFLOW 第 5 节要 @Frank-357 approve。"
+            - Else, if there is at least one "必须改": use `--request-changes`.
+            - Else: use `--approve`.
+            For specific lines you may also add inline comments with
+            mcp__github_inline_comment__create_inline_comment (confirmed: true).
+
+            Write the review body in Chinese, keeping technical terms, code and paths in
+            English. Start it with "**Claude 自动 review**". Point every finding to
+            `file:line` and say how to fix it. End with one line on what you could not
+            verify (for example: no access to GCP, Snowflake or Cloud SQL, so cloud-side
+            numbers were not re-run). Be concise.
+
+            Never push, commit, edit files, merge, close the PR, or print secrets.

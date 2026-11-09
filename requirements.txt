@@ -2,7 +2,9 @@
 # Install into a local venv:  python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 beautifulsoup4>=4.12
 google-cloud-storage>=2.14
+pandas>=2.2
 requests>=2.31
+tabulate>=0.9   # DataFrame.to_markdown() in the coverage report
 
 # Tests
 pytest>=8.0
