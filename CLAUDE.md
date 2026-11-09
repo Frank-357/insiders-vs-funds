@@ -63,7 +63,7 @@ SEC 批量文件 + 实时 Form 4 feed
 - **Snowflake**：schema 分 `RAW / STAGING / MART / OPS`；事实表叫 `fact_*`，维度表叫 `dim_*`。
 - **GCS**：`raw/<source>/<period>/<原文件名>`，`raw/` 只增不改；转换后的文件放 `staged/`。
 - **SEC 请求**：`User-Agent` 用环境变量 `SEC_USER_AGENT`（带名字和邮箱），每秒最多 10 个请求，超了全组的 IP 都可能被临时封。
-- **信号门槛**：只从 [`config/signals.yaml`](config/signals.yaml) 读，不写死在代码里。规则和理由在 Linear CLO-24。
+- **信号门槛**：只从 [`config/signals.yaml`](config/signals.yaml) 读，不写死在代码里。规则和理由在 Linear CLO-24，完整的信号和回测 spec 在 [`docs/signal_spec.md`](docs/signal_spec.md)。
 - **代码**：正式逻辑写在 `.py` / `.sql`；notebook 只用来探索，提交前清掉输出；测试放在各模块的 `tests/` 下（例：`ingestion/tests/`）。在云控制台手动点过的操作，也要写进脚本或 `docs/setup.md`，保证能从 repo 重跑。
 - **数字要能核对**：给出查询结果时，写明行数和一行代表什么；Claude 算出来的数字也要和源数据对账。
 - **语言**：Linear 评论和 `docs/` 用中文，关键术语保留英文；代码、commit message、README 用英文。
@@ -88,3 +88,4 @@ Canvas 原话：repo、zip、slides、录像里都不能出现 key、密码、to
 | 怎么连 GCP、Cloud SQL、Snowflake | `docs/setup.md` |
 | 课程要求原文和 rubric | `docs/reference/canvas_requirements.md` |
 | 信号门槛 | `config/signals.yaml` |
+| 信号怎么算、收益怎么算、2×2 怎么比 | `docs/signal_spec.md` |
