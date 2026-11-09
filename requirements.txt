@@ -1,0 +1,8 @@
+# Runtime and test dependencies (CLO-33).
+# Install into a local venv:  python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
+beautifulsoup4>=4.12
+google-cloud-storage>=2.14
+requests>=2.31
+
+# Tests
+pytest>=8.0
