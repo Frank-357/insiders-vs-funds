@@ -39,6 +39,7 @@ def daily_index(sec, day):
     url = f"https://www.sec.gov/Archives/edgar/daily-index/{day[:4]}/QTR{q}/form.{day}.idx"
     rows = []
     for line in sec.get(url).text.splitlines():
+        line = line.strip()  # index lines are padded with trailing spaces
         m = re.match(r"^(\S+(?: \S+)*)\s{2,}(.+?)\s{2,}(\d+)\s+(\d{8})\s+(\S+)$", line)
         if m and m.group(1) in FORMS:
             acc = m.group(5).rsplit("/", 1)[-1].replace(".txt", "")
