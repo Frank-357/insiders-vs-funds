@@ -16,12 +16,16 @@ Rules (schema: cloudsql/sql/001_schema.sql, contract: docs/data_model.md):
   `filing.PRIMARY` and is reported as skipped.
 * **4/A (amendment) chains.** `amends_accession` points at the version a filing replaces: the first
   4/A at the original, the second 4/A at the first, and so on, so `filing_current` (view in
-  001_schema.sql) keeps only the newest version. Versions are ordered by when they became public. When
-  a 4/A names an original submission date, it is linked to the original filed exactly that day (or,
-  for a live row that has only `accepted_at_utc`, within +-1 day: SEC acceptance time is US Eastern,
-  the column is UTC). An original that is not in the database yet leaves the link NULL; whichever
-  filing of the family arrives next re-links the family (`relink_family`), and `relink_all` can sweep
-  the whole table after a backfill. The original row itself is never changed.
+  001_schema.sql) keeps only the newest version. A *family* is one issuer + report period + form type
+  + the **exact same set of reporting owners**; amendments never link across families (a joint filing
+  by A+B is not a version of A's own filing). Versions are ordered by when they became public. A 4/A
+  names its original's submission date: an original with exactly that `filing_date` wins; only if
+  there is none, a live original (no `filing_date`) whose `accepted_at_utc` falls on that day in New
+  York time. Never "the latest candidate". An original that is not in the database yet leaves the link
+  NULL; orphan 4/As are grouped by the original date they name, so they only chain to 4/As of the same
+  missing original. Whichever filing of the family arrives next re-links it (`relink_family`), and
+  `relink_all` sweeps the table after a backfill and reports `chain_health` (orphans, forks). The
+  original row's `amends_accession` is never set (it stays NULL).
 * **Registries.** `company` / `reporting_owner` are inserted if new. Live filings (newest) also update
   name / ticker (but never replace a name with the placeholder "?"); dataset back-fill rows never
   overwrite them with older values.
@@ -33,6 +37,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo   # Windows needs the `tzdata` package (requirements.txt)
 
 import pymysql
 
@@ -69,56 +74,86 @@ def _utc_naive(v: datetime | None) -> datetime | None:
     return v.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+EASTERN = ZoneInfo("America/New_York")   # EDGAR dates (filing date, original submission) are Eastern
+
+
+def _public_date(r: dict) -> date | None:
+    """The Eastern calendar day a filing became public: filing_date, else accepted_at_utc in New York time."""
+    if r["filing_date"] is not None:
+        return _as_date(r["filing_date"])
+    if r["accepted_at_utc"] is not None:
+        return r["accepted_at_utc"].replace(tzinfo=timezone.utc).astimezone(EASTERN).date()
+    return None
+
+
 def _public_key(r: dict):
-    """Sort key: when did this filing become public (date, then time of day if known, then accession)."""
-    d = r["filing_date"] or (r["accepted_at_utc"].date() if r["accepted_at_utc"] else date.min)
-    return (d, r["accepted_at_utc"] or datetime.min, r["accession"])
+    """Sort key: when did this filing become public (Eastern day, then time of day if known, then accession)."""
+    return (_public_date(r) or date.min, r["accepted_at_utc"] or datetime.min, r["accession"])
 
 
-def _same_day(candidate: dict, orig_date: date) -> bool:
-    """Does `candidate` (an original) match the original-submission date written on a 4/A?
-    A known filing_date must match exactly; a live row that only has accepted_at_utc gets +-1 day."""
-    if candidate["filing_date"] is not None:
-        return candidate["filing_date"] == orig_date
-    if candidate["accepted_at_utc"] is not None:
-        return abs((candidate["accepted_at_utc"].date() - orig_date).days) <= 1
-    return False
+def _original_for(a: dict, originals: list[dict]):
+    """The original a 4/A amends, or None if it is not in the database (yet).
+
+    The 4/A names its original's submission date. Exact matches win, never "the latest one":
+    first an original whose filing_date is that day; only if there is none, a live original (no
+    filing_date) whose accepted_at_utc falls on that day in New York time. Same-day duplicates (rare:
+    two originals for the same owners, issuer and period filed the same day) go to the earliest.
+    A 4/A without an original date amends the latest original that was public before it.
+    """
+    doos = _as_date(a["date_of_original_submission"])
+    if doos is not None:
+        exact = [o for o in originals if o["filing_date"] is not None and _as_date(o["filing_date"]) == doos]
+        if not exact:
+            exact = [o for o in originals if o["filing_date"] is None and _public_date(o) == doos]
+        return min(exact, key=_public_key) if exact else None
+    prior = [o for o in originals if _public_key(o) <= _public_key(a)]
+    return max(prior, key=_public_key) if prior else None
 
 
 def _chain(rows: list[dict], base: str) -> dict[str, str | None]:
-    """accession -> amends_accession for every 4/A of one (issuer, period, owner) family."""
+    """accession -> amends_accession for the 4/As of one family.
+
+    A family is one issuer + report period + form type + the exact same set of reporting owners
+    (`relink_family` filters on that), so different people's amendments never link to each other.
+    Within it, the 4/As of one original form a chain in public order: original <- 1st 4/A <- 2nd 4/A.
+    4/As whose original is missing are grouped by the original date they name, so orphans that amend
+    different originals do not chain to each other either.
+    """
     originals = sorted((r for r in rows if r["document_type"] == base), key=_public_key)
     amendments = sorted((r for r in rows if r["document_type"] == base + "/A"), key=_public_key)
-    by_original: dict[str | None, list[dict]] = {}
+    buckets: dict[tuple, list[dict]] = {}
     for a in amendments:
-        doos = _as_date(a["date_of_original_submission"])
-        if doos is not None:
-            matches = [o for o in originals if _same_day(o, doos)]
-        else:
-            matches = [o for o in originals if _public_key(o) <= _public_key(a)]
-        key = matches[-1]["accession"] if matches else None
-        by_original.setdefault(key, []).append(a)
+        o = _original_for(a, originals)
+        key = ("original", o["accession"]) if o else ("orphan", _as_date(a["date_of_original_submission"]))
+        buckets.setdefault(key, []).append(a)
     out: dict[str, str | None] = {}
-    for orig, amends in by_original.items():
-        prev = orig                       # None: the original is not in the database (yet)
+    for (kind, ref), amends in buckets.items():
+        prev = ref if kind == "original" else None     # None: the original is not in the database (yet)
         for a in amends:
             out[a["accession"]] = prev
             prev = a["accession"]
     return out
 
 
+OWNER_SET = ("(SELECT GROUP_CONCAT(o.owner_cik ORDER BY o.owner_cik SEPARATOR ',')"
+             " FROM filing_owner o WHERE o.accession = f.accession)")
+
+
 def relink_family(cur, issuer_cik: str, period, base: str, owner_ciks: list[str]) -> int:
-    """Recompute amends_accession for the 4/As of one family; return how many rows changed."""
-    marks = ",".join(["%s"] * len(owner_ciks))
+    """Recompute amends_accession for one family (issuer, period, form, exact owner set).
+    Returns how many rows changed. Runs inside the caller's transaction."""
+    # One family at a time per issuer: the issuer row lock serializes this with concurrent inserts and
+    # with a re-loaded filing that only fills a date, so two loaders cannot build forked chains.
+    cur.execute("SELECT cik FROM company WHERE cik = %s FOR UPDATE", (issuer_cik,))
     cur.execute(
         "SELECT f.accession, f.document_type, f.filing_date, f.accepted_at_utc, f.date_of_original_submission,"
-        " f.amends_accession FROM filing f WHERE f.issuer_cik = %s AND f.period_of_report <=> %s"
-        " AND f.document_type IN (%s, %s)"
-        f" AND EXISTS (SELECT 1 FROM filing_owner o WHERE o.accession = f.accession AND o.owner_cik IN ({marks}))",
-        [issuer_cik, period, base, base + "/A", *owner_ciks])
+        f" f.amends_accession, {OWNER_SET} AS owners FROM filing f"
+        " WHERE f.issuer_cik = %s AND f.period_of_report <=> %s AND f.document_type IN (%s, %s)",
+        (issuer_cik, period, base, base + "/A"))
     cols = ["accession", "document_type", "filing_date", "accepted_at_utc", "date_of_original_submission",
-            "amends_accession"]
-    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+            "amends_accession", "owners"]
+    want_owners = ",".join(sorted(set(owner_ciks)))
+    rows = [r for r in (dict(zip(cols, x)) for x in cur.fetchall()) if r["owners"] == want_owners]
     want = _chain(rows, base)
     changed = 0
     for r in rows:
@@ -129,22 +164,55 @@ def relink_family(cur, issuer_cik: str, period, base: str, owner_ciks: list[str]
     return changed
 
 
-def relink_all(conn) -> dict:
-    """Sweep after a backfill: re-link every family that still has a 4/A without a link.
-    Returns {"relinked": rows changed, "orphans_left": 4/As whose original is not in the database}."""
-    cur = conn.cursor()
-    conn.begin()
-    cur.execute("SELECT DISTINCT a.issuer_cik, a.period_of_report, LEFT(a.document_type, 1), o.owner_cik"
-                " FROM filing a JOIN filing_owner o ON o.accession = a.accession"
-                " WHERE a.document_type LIKE '%/A' AND a.amends_accession IS NULL")
-    fams: dict = {}
-    for issuer, period, base, owner in cur.fetchall():
-        fams.setdefault((issuer, period, base), []).append(owner)
-    changed = sum(relink_family(cur, i, p, b, owners) for (i, p, b), owners in fams.items())
+def chain_health(cur) -> dict:
+    """Numbers for reconciliation (P8-3):
+    orphan_chains   4/As with no link (their original is not in the database)
+    orphans_left    every 4/A in such a chain (a 2nd 4/A of a missing original links to the 1st)
+    forks           versions that two or more 4/As claim to replace (should be 0)"""
     cur.execute("SELECT COUNT(*) FROM filing WHERE document_type LIKE '%/A' AND amends_accession IS NULL")
-    left = cur.fetchone()[0]
+    heads = cur.fetchone()[0]
+    cur.execute("WITH RECURSIVE c AS (SELECT accession FROM filing"
+                "  WHERE document_type LIKE '%/A' AND amends_accession IS NULL"
+                " UNION ALL SELECT f.accession FROM filing f JOIN c ON f.amends_accession = c.accession)"
+                " SELECT COUNT(*) FROM c")
+    members = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM (SELECT amends_accession FROM filing WHERE amends_accession IS NOT NULL"
+                " GROUP BY amends_accession HAVING COUNT(*) > 1) x")
+    forks = cur.fetchone()[0]
+    return {"orphan_chains": heads, "orphans_left": members, "forks": forks}
+
+
+def relink_all(conn) -> dict:
+    """Sweep after a backfill: re-link every family that still has a 4/A without a link, one family
+    per transaction (with the same deadlock retry as load_filing). Returns
+    {"relinked": rows changed, **chain_health()}."""
+    cur = conn.cursor()
+    cur.execute("SET time_zone = '+00:00'")        # updated_at_utc is the sync watermark: keep it UTC
     conn.commit()
-    return {"relinked": changed, "orphans_left": left}
+    cur.execute(f"SELECT DISTINCT f.issuer_cik, f.period_of_report, LEFT(f.document_type, 1), {OWNER_SET}"
+                " FROM filing f WHERE f.document_type LIKE '%/A' AND f.amends_accession IS NULL")
+    families = cur.fetchall()
+    conn.commit()
+    changed = 0
+    for issuer, period, base, owners in families:
+        for attempt in range(ATTEMPTS):
+            try:
+                conn.begin()
+                changed += relink_family(cur, issuer, period, base, (owners or "").split(","))
+                conn.commit()
+                break
+            except pymysql.err.OperationalError as e:
+                conn.rollback()
+                if e.args and e.args[0] in RETRY_CODES and attempt < ATTEMPTS - 1:
+                    time.sleep(0.2 * (attempt + 1))
+                    continue
+                raise
+            except Exception:
+                conn.rollback()
+                raise
+    health = chain_health(cur)
+    conn.commit()
+    return {"relinked": changed, **health}
 
 
 def _upsert_company(cur, d: Form4, source: str):
@@ -213,6 +281,9 @@ def _load_once(conn, d: Form4, source, filing_date, accepted_at_utc, source_file
     base = d.document_type[:-2] if d.document_type.endswith("/A") else d.document_type
     owner_ciks = sorted({o.cik for o in d.owners})
     try:
+        # Lock order is always company -> filing (the insert path's upsert also takes the company row
+        # first), so the "skip and fill a date" path cannot deadlock against an insert of the same issuer.
+        cur.execute("SELECT cik FROM company WHERE cik = %s FOR UPDATE", (d.issuer_cik,))
         cur.execute("SELECT filing_date, accepted_at_utc FROM filing WHERE accession = %s FOR UPDATE", (d.accession,))
         row = cur.fetchone()
         if row:                                                   # already loaded: only fill missing dates

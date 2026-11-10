@@ -9,16 +9,18 @@ the real instance). Example with a throw-away local MySQL 8 on port 3307:
 
 The database's tables are dropped and recreated from cloudsql/sql/001_schema.sql.
 """
+import copy
 import importlib.util
 import os
 from datetime import datetime
 from pathlib import Path
 
-import pymysql
 import pytest
 
-from ingestion.form4.load import load_filing, relink_all
-from ingestion.form4.parser import parse_form4
+pymysql = pytest.importorskip("pymysql")     # skip, not a collection error, when pymysql is missing
+
+from ingestion.form4.load import load_filing, relink_all  # noqa: E402
+from ingestion.form4.parser import parse_form4  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "ingestion" / "tests" / "fixtures" / "form4"
@@ -276,11 +278,12 @@ def test_relink_all_sweeps_orphans(conn):
     cur.execute("UPDATE filing SET amends_accession=NULL WHERE accession=%s", (AMENDMENT,))
     conn.commit()
     res = relink_all(conn)
-    assert res == {"relinked": 1, "orphans_left": 0} and amends(conn, AMENDMENT) == ORIGINAL
+    assert res == {"relinked": 1, "orphan_chains": 0, "orphans_left": 0, "forks": 0}
+    assert amends(conn, AMENDMENT) == ORIGINAL
     cur.execute("UPDATE filing SET amends_accession=NULL WHERE accession=%s", (AMENDMENT,))
     cur.execute("DELETE FROM filing WHERE accession=%s", (ORIGINAL,))     # the original is gone again
     conn.commit()
-    assert relink_all(conn) == {"relinked": 0, "orphans_left": 1}
+    assert relink_all(conn) == {"relinked": 0, "orphan_chains": 1, "orphans_left": 1, "forks": 0}
 
 
 def test_live_placeholder_name_does_not_overwrite_a_real_name(conn):
@@ -296,3 +299,98 @@ def test_live_placeholder_name_does_not_overwrite_a_real_name(conn):
     assert cur.fetchone()[0] == d.issuer_name
     cur.execute("SELECT name FROM reporting_owner WHERE owner_cik=%s", (d.owners[0].cik,))
     assert cur.fetchone()[0] == d.owners[0].name
+
+
+# ------------------------------------------------------------ PR #13 round 2 (Frank, 11/9)
+
+OWNER_A = ("0001513362", "Maestri Luca")          # the real owner on the fixture
+OWNER_B = ("0009999901", "Other Director")
+
+
+def doc_owned(accession, original=True, owners=(OWNER_A,), orig_date=None):
+    """Fixture filing with a chosen owner set (and, for a 4/A, a chosen original date)."""
+    d = doc(accession, original)
+    template = d.owners[0]
+    d.owners = []
+    for cik, name in owners:
+        o = copy.copy(template)
+        o.cik, o.name = cik, name
+        d.owners.append(o)
+    if orig_date and not original:
+        d.date_of_original_submission = orig_date
+    return d
+
+
+def test_amendments_do_not_link_across_owners_or_joint_filings(conn):
+    # A and B each have an original and a 4/A of it; J is a joint filing by A+B (same issuer, period).
+    a0, a1 = "0000320193-22-000100", "0000320193-22-000101"
+    b0, b1 = "0000320193-22-000102", "0000320193-22-000103"
+    j0 = "0000320193-22-000104"
+    load_filing(conn, doc_owned(a0), source="dataset", filing_date="2022-08-19")
+    load_filing(conn, doc_owned(b0, owners=(OWNER_B,)), source="dataset", filing_date="2022-08-19")
+    load_filing(conn, doc_owned(a1, original=False), source="dataset", filing_date="2022-08-25")
+    load_filing(conn, doc_owned(b1, original=False, owners=(OWNER_B,)), source="dataset", filing_date="2022-08-26")
+    load_filing(conn, doc_owned(j0, owners=(OWNER_A, OWNER_B)), source="dataset", filing_date="2022-08-19")
+    assert amends(conn, a1) == a0 and amends(conn, b1) == b0       # not A1->J, B1->A1
+    assert amends(conn, j0) is None
+    assert current(conn) == sorted([a1, b1, j0])
+
+
+def test_orphan_amendments_of_different_originals_or_owners_stay_separate(conn):
+    # No originals in the database. Two directors' 4/As, and one director's 4/As of two different originals.
+    x819, x903 = "0000320193-22-000110", "0000320193-22-000111"     # A, originals of 8/19 and 9/03
+    y819 = "0000320193-22-000112"                                   # B, original of 8/19
+    load_filing(conn, doc_owned(x819, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-25")
+    load_filing(conn, doc_owned(x903, original=False, orig_date="2022-09-03"), source="dataset", filing_date="2022-09-05")
+    load_filing(conn, doc_owned(y819, original=False, owners=(OWNER_B,), orig_date="2022-08-19"),
+                source="dataset", filing_date="2022-08-26")
+    assert amends(conn, x819) is None and amends(conn, x903) is None and amends(conn, y819) is None
+    assert current(conn) == sorted([x819, x903, y819])
+    res = relink_all(conn)                                          # the sweep must not chain them either
+    assert res == {"relinked": 0, "orphan_chains": 3, "orphans_left": 3, "forks": 0}
+    assert current(conn) == sorted([x819, x903, y819])
+
+
+def test_exact_date_wins_over_a_later_live_candidate(conn):
+    # dataset original filed 8/19 + live original accepted 8/20 14:00 UTC; the 4/A names 8/19
+    o819, o820, a = "0000320193-22-000120", "0000320193-22-000121", "0000320193-22-000122"
+    load_filing(conn, doc_owned(o819), source="dataset", filing_date="2022-08-19")
+    load_filing(conn, doc_owned(o820), source="live", accepted_at_utc=datetime(2022, 8, 20, 14, 0))
+    load_filing(conn, doc_owned(a, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-25")
+    assert amends(conn, a) == o819
+    assert current(conn) == sorted([o820, a])
+
+
+def test_two_live_originals_on_adjacent_days(conn):
+    # both live: 8/19 18:00 UTC (= 8/19 Eastern) and 8/20 14:00 UTC (= 8/20 Eastern); the 4/A names 8/19
+    o819, o820, a = "0000320193-22-000130", "0000320193-22-000131", "0000320193-22-000132"
+    load_filing(conn, doc_owned(o819), source="live", accepted_at_utc=datetime(2022, 8, 19, 18, 0))
+    load_filing(conn, doc_owned(o820), source="live", accepted_at_utc=datetime(2022, 8, 20, 14, 0))
+    load_filing(conn, doc_owned(a, original=False, orig_date="2022-08-19"), source="live",
+                accepted_at_utc=datetime(2022, 8, 25, 15, 0))
+    assert amends(conn, a) == o819
+
+
+def test_late_evening_live_original_uses_new_york_date(conn):
+    # accepted 8/20 01:30 UTC = 8/19 21:30 Eastern -> it is the 8/19 original
+    o, a = "0000320193-22-000140", "0000320193-22-000141"
+    load_filing(conn, doc_owned(o), source="live", accepted_at_utc=datetime(2022, 8, 20, 1, 30))
+    load_filing(conn, doc_owned(a, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-25")
+    assert amends(conn, a) == o
+
+
+def test_no_minus_one_day_tolerance(conn):
+    # a live original on 8/18 (Eastern) must not match a 4/A that names 8/19
+    o, a = "0000320193-22-000150", "0000320193-22-000151"
+    load_filing(conn, doc_owned(o), source="live", accepted_at_utc=datetime(2022, 8, 18, 15, 0))
+    load_filing(conn, doc_owned(a, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-25")
+    assert amends(conn, a) is None
+
+
+def test_chain_health_counts_every_orphan_in_a_chain(conn):
+    # two 4/As of the same missing original form one orphan chain of length 2
+    a1, a2 = "0000320193-22-000160", "0000320193-22-000161"
+    load_filing(conn, doc_owned(a1, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-25")
+    load_filing(conn, doc_owned(a2, original=False, orig_date="2022-08-19"), source="dataset", filing_date="2022-08-30")
+    assert amends(conn, a2) == a1 and current(conn) == [a2]
+    assert relink_all(conn) == {"relinked": 0, "orphan_chains": 1, "orphans_left": 2, "forks": 0}

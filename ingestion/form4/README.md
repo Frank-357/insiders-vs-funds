@@ -48,13 +48,18 @@ from ingestion.form4.load import load_filing, relink_all
 res = load_filing(conn, parse_form4(xml, accession=acc), source="live", accepted_at_utc=accepted)
 # res.status is "inserted" or "skipped" (accession already in `filing`: nothing is written)
 relink_all(conn)   # after a back-fill: re-link 4/As whose original arrived later
+# -> {"relinked": n, "orphan_chains": n, "orphans_left": n, "forks": 0}   (reconciliation numbers, P8-3)
 ```
 
 One filing is one transaction (deadlocks are retried). Re-running the same feed adds 0 rows; the only thing a
 re-run may do is fill a `filing_date` / `accepted_at_utc` that was still NULL. 4/As form a chain through
-`amends_accession` (original <- first 4/A <- second 4/A), matched on issuer + period + owner + the original
-submission date, in any arrival order; `filing_current` keeps only the newest version. `filing_date` or
-`accepted_at_utc` is required; a timezone-aware `accepted_at_utc` is converted to UTC.
+`amends_accession` (original <- first 4/A <- second 4/A), in any arrival order; `filing_current` keeps only the
+newest version. A chain stays inside one **family**: same issuer + period + form + the **exact same set of
+reporting owners** (a joint A+B filing and A's own filing are different families). The original is the one
+whose `filing_date` equals the 4/A's original-submission date; only if none matches, a live original whose
+`accepted_at_utc` falls on that day in New York time. 4/As whose original is not loaded stay unlinked and only
+chain to 4/As naming the same original date. `filing_date` or `accepted_at_utc` is required; a timezone-aware
+`accepted_at_utc` is converted to UTC.
 
 ### Running the tests (`ingestion/tests/test_load_filing.py`)
 

@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS reporting_owner (
 
 -- One row per ownership filing (accession number). A 4/A amendment is its own row and
 -- carries amends_accession (the previous version it replaces: the original, or the earlier 4/A), set by
--- the loader (ingestion/form4/load.py). The original row is never updated, so filing is append-mostly.
+-- the loader (ingestion/form4/load.py) within one family (issuer + period + form + the same owner set).
+-- An original's amends_accession is never set; a row is only UPDATEd to relink a 4/A or to fill a
+-- missing public date, so filing is append-mostly.
 -- "Currently valid" filings are derived: see the filing_current view below.
 CREATE TABLE IF NOT EXISTS filing (
   accession                   CHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
