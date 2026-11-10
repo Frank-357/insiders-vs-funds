@@ -101,7 +101,8 @@ ticker 会被别的证券再用（META 2021 年是一只 ETF；FB、BBBY 2025 �
 
 - 股价**必须按日期限定**去关联：只用这个 CIK 在那段时间确实在用的 ticker，也就是那个季度的 `id_map.ticker`。
 - **抽查**：13F 的 `VALUE ÷ SSHPRNAMT` 是季度末的隐含价格，和同一天的收盘价差 50% 以上的标出来人工看。接错公司会在这一步暴露。
-- 如果 Curated Data 里有按日期的公司 ↔ ticker 对照（CLO-107 在查），就直接用它，再用上面的抽查核对。
+- **Curated Data 的公司 ↔ ticker 对照不能用来做历史关联**（CLO-107）：`COMPANY_INDEX` 等 view 只有当前这一份，没有起止日期；`_PIT` 版本记的是数据方改记录的时间（最早 2023-11），不是公司实际改 ticker 的日期。它只能用来核对**现在还在交易**的公司最近一个季度的 `id_map.ticker`。
+- **坑**：Curated Data 里 13F 的 `PRIMARY_TICKER`、`SECURITY_NAME` 是**今天的**，历史申报也被改写了（比如 2019Q4 的 Facebook 显示成 `META`），不能当申报当时的 ticker 用。
 
 ### 5.5 复权价会回头改
 
