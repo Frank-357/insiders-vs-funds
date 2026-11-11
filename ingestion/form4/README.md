@@ -40,3 +40,34 @@ python -m ingestion.form4.check_vs_dataset path/to/2026q3_form345.zip --n 100
   - price given only in a footnote
 - `check_vs_dataset` compares the parser with SEC's own Form 3/4/5 data set: row count, codes and share totals per filing, for Table I and Table II. On 100 random 2026Q3 Form 4s: **99/99 match**; 1 filing was skipped after an SEC 503.
   - Note: SEC's data set rounds shares to 2 decimals, so the check rounds the same way. The parser itself keeps the exact value.
+
+## Writing to Cloud SQL (`load.py`, CLO-42)
+
+```python
+from ingestion.form4.load import load_filing, relink_all
+res = load_filing(conn, parse_form4(xml, accession=acc), source="live", accepted_at_utc=accepted)
+# res.status is "inserted" or "skipped" (accession already in `filing`: nothing is written)
+relink_all(conn)   # after a back-fill: re-link 4/As whose original arrived later
+# -> {"relinked": n, "orphan_chains": n, "orphans_left": n, "forks": 0}   (reconciliation numbers, P8-3)
+```
+
+One filing is one transaction (deadlocks are retried). Re-running the same feed adds 0 rows; the only thing a
+re-run may do is fill a `filing_date` / `accepted_at_utc` that was still NULL. 4/As form a chain through
+`amends_accession` (original <- first 4/A <- second 4/A), in any arrival order; `filing_current` keeps only the
+newest version. A chain stays inside one **family**: same issuer + period + form + the **exact same set of
+reporting owners** (a joint A+B filing and A's own filing are different families). The original is the one
+whose `filing_date` equals the 4/A's original-submission date; only if none matches, a live original whose
+`accepted_at_utc` falls on that day in New York time. 4/As whose original is not loaded stay unlinked and only
+chain to 4/As naming the same original date. `filing_date` or `accepted_at_utc` is required; a timezone-aware
+`accepted_at_utc` is converted to UTC.
+
+### Running the tests (`ingestion/tests/test_load_filing.py`)
+
+They need a throw-away MySQL 8 and are **skipped** otherwise, including in the automatic review. The database
+name must end in `_ci` or `_test` (the tables are dropped and recreated):
+
+```
+mysqld --initialize-insecure --datadir=<new dir> && mysqld --datadir=<new dir> --port=3307 --bind-address=127.0.0.1
+mysql --host=127.0.0.1 --port=3307 --user=root -e "CREATE DATABASE ops_schema_ci"
+CLOUDSQL_TEST_DB=ops_schema_ci CLOUDSQL_USER=root CLOUDSQL_PASSWORD= CLOUDSQL_PORT=3307     pytest ingestion/tests/test_load_filing.py -q
+```

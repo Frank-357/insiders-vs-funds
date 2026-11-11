@@ -47,10 +47,10 @@
 - **在哪**：Cloud SQL
 - **grain**：一行一份申报（一个 accession number）。更正版（4/A）也单独占一行
 - **主键**：`accession`
-- **主要列**：`document_type` · `issuer_cik` → company · `period_of_report` · `filing_date` · `accepted_at_utc`（只有实时数据有） · `date_of_original_submission`（只有更正版有） · `amends_accession`（只有更正版有：它替换的原始申报；加载 4/A 时一次写好，原始那行不改） · `aff10b5_one`（2023 年 4 月以前是 NULL） · `source` · `source_file` · `loaded_at_utc` · `updated_at_utc`。`filing_date` 和 `accepted_at_utc` 至少有一个（CHECK）
+- **主要列**：`document_type` · `issuer_cik` → company · `period_of_report` · `filing_date` · `accepted_at_utc`（只有实时数据有） · `date_of_original_submission`（只有更正版有） · `amends_accession`（只有更正版有：它替换的上一个版本，第一份 4/A 指向原始申报，第二份 4/A 指向第一份 4/A；原始那行不改） · `aff10b5_one`（2023 年 4 月以前是 NULL） · `source` · `source_file` · `loaded_at_utc` · `updated_at_utc`。`filing_date` 和 `accepted_at_utc` 至少有一个（CHECK）
 - **谁产出**：P3-3（CLO-42）
 - **谁在用**：P4-3 / P7（`fact_insider_txn`）、P8-3 对账（CLO-68）
-- **怎么加载**：按 `accession` 增量写入，已存在就跳过或 upsert，可以重跑。增量的 watermark 用 `updated_at_utc`（`DATETIME(6)`，UTC，每次 UPDATE 都会变；是语句时间不是提交时间，CLO-47 要往回多取几分钟，在 Snowflake 用 MERGE 去重）。**4/A**：在更正版那一行写 `amends_accession`，原始申报不动；"当前有效"用视图 `filing_current`
+- **怎么加载**：按 `accession` 增量写入，已存在就跳过或 upsert，可以重跑。增量的 watermark 用 `updated_at_utc`（`DATETIME(6)`，UTC，每次 UPDATE 都会变；是语句时间不是提交时间，CLO-47 要往回多取几分钟，在 Snowflake 用 MERGE 去重）。**4/A**：loader（`ingestion/form4/load.py`）在更正版那一行写 `amends_accession`；原始申报的 `amends_accession` 永远是 NULL。"当前有效"用视图 `filing_current`。只在**同一族**内关联：同一发行人、报告期、表单，并且**申报人集合完全相同**（联合申报和单人申报是不同的族）。一族里的版本按公开时间排成一条链。4/A 写明的原始日期先和 `filing_date` 精确比；没有匹配时，再和 live 行的 `accepted_at_utc` 换成纽约时间后的日期比。晚到的版本（原始或前一份 4/A）入库时，会回头改后面那份 4/A 的 `amends_accession`，所以**被改的是 4/A 那一行，它的 `updated_at_utc` 会变**，CLO-47 能同步到。原始那一行不会因为 4/A 而变（只有补公开日期时会被 UPDATE），所以 Snowflake 里的 `is_current` 要按 `amends_accession` 重新算，不能只看增量进来的行。回填完用 `relink_all(conn)` 扫一遍，它返回的 `orphan_chains` / `orphans_left`（原始不在库里的 4/A）和 `forks`（应为 0）就是对账要看的数
 - **怎么对账**：每个季度的申报份数，和数据集 SUBMISSION 表的行数比
 
 ### `ops.filing_owner`

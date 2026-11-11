@@ -39,9 +39,11 @@ CREATE TABLE IF NOT EXISTS reporting_owner (
 -- ------------------------------------------------------------------ filings
 
 -- One row per ownership filing (accession number). A 4/A amendment is its own row and
--- carries amends_accession (the filing it replaces), written once when the amendment is
--- loaded. The original row is never updated, so filing is append-mostly. "Currently
--- valid" filings are derived: see the filing_current view below.
+-- carries amends_accession (the previous version it replaces: the original, or the earlier 4/A), set by
+-- the loader (ingestion/form4/load.py) within one family (issuer + period + form + the same owner set).
+-- An original's amends_accession is never set; a row is only UPDATEd to relink a 4/A or to fill a
+-- missing public date, so filing is append-mostly.
+-- "Currently valid" filings are derived: see the filing_current view below.
 CREATE TABLE IF NOT EXISTS filing (
   accession                   CHAR(20) CHARACTER SET ascii COLLATE ascii_bin     NOT NULL,
   document_type               VARCHAR(4)   NOT NULL,          -- 3, 3/A, 4, 4/A, 5, 5/A
@@ -52,7 +54,7 @@ CREATE TABLE IF NOT EXISTS filing (
   filing_date                 DATE         NULL,              -- from data set / daily index
   accepted_at_utc             DATETIME     NULL,              -- live feed only
   date_of_original_submission DATE         NULL,              -- set on amendments
-  amends_accession            CHAR(20) CHARACTER SET ascii COLLATE ascii_bin NULL,  -- set on amendments, once, at load
+  amends_accession            CHAR(20) CHARACTER SET ascii COLLATE ascii_bin NULL,  -- only on amendments; see load.py
   aff10b5_one                 BOOLEAN      NULL,              -- Rule 10b5-1 box, NULL before 2023-04
   not_subject_to_section16    BOOLEAN      NULL,
   schema_version              VARCHAR(10)  NULL,

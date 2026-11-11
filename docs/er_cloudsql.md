@@ -94,11 +94,14 @@ erDiagram
 - **`transaction_line` 用自然主键**：`(accession, table_kind, is_holding, line_no)`。同一份申报重复加载，主键也完全相同，所以重跑不会多出行，正好满足 P3-3 的完成标准（重跑新增 0 行）。
 - **脚注拆成两张表**：`footnote` 存脚注原文，`transaction_line_footnote` 记"哪一行的哪个字段引用了哪条脚注"。这样不用把 `F1,F2` 这种逗号列表存进一列，表结构保持在 1NF。
 - **`security` 和 `id_map` 分开**：CUSIP 的固定属性（发行人代码、类别、FIGI）放在 `security`，"某个季度这个 CUSIP 对应哪家公司、哪个 ticker"放在 `id_map`，按季度一行。这样 ticker 换手或公司换 CIK（XOM、BNY）时不会改坏历史；P5-3 再加有效期。
-- **更正版（4/A）**：自己占一行 `filing`，在**更正版**这一行存 `amends_accession`（指向它替换的原始申报），加载 4/A 时一次写好，以后不再改。原始那行保留、不改，所以 `filing` 基本只增不改：
+- **更正版（4/A）**：自己占一行 `filing`，在**更正版**这一行存 `amends_accession`（指向它替换的上一个版本：第一份 4/A 指向原始，第二份 4/A 指向第一份）。loader 加载时写好；版本晚到时（比如原始比 4/A 晚入库）会回头改 4/A 这一行。原始那行保留、不改，所以 `filing` 基本只增不改：
   - 重跑不会出错：先删原始申报才会撞外键，所以重跑一律用 upsert / `INSERT IGNORE`，不要先删后写；parser 的输出里没有这个字段，也不会把链接写回 NULL。
   - 同步不会漏：原始那行不会因为 4/A 到了而变化，CLO-47 不需要靠"原始那行被改了"才能发现它已经失效。
   - "当前有效的版本"用查询推出来，已经建成视图 `filing_current`（没有被任何 4/A 指向的申报）。信号和计数用它，不要直接用 `filing`。
-  - 加载顺序：原始申报要先于它的 4/A 入库（外键）。原始申报比数据集覆盖范围还早、找不到的，由 P3-3 决定怎么处理（跳过并记日志，或补抓）。
+  - **同一族才会互相关联**：同一发行人、同一报告期、同一表单，并且**申报人集合完全相同**。所以 A 的 4/A 不会连到 A+B 的联合申报，也不会连到 B 的申报（CLO-42 review）。
+  - 4/A 写明了原始申报日期：先找 `filing_date` 正好是这一天的原始申报；没有的话，再找没有 `filing_date`、`accepted_at_utc` 换成纽约时间后是这一天的 live 原始申报。不会因为"最新"就选中别的那份。
+  - **加载顺序不限**：4/A 先到时，`amends_accession` 先留 NULL，原始申报入库时由 `relink_family` 补上。原始申报比数据集覆盖范围还早、一直找不到的，就是孤立的 4/A，彼此只在"写明的原始日期相同"时才串成链。`relink_all` 返回的 `chain_health`（`orphan_chains`、`orphans_left`、`forks`）就是 P8-3 对账要看的数。
+  - "原始那行不改"指的是它的 `amends_accession` 永远是 NULL，不会因为 4/A 到了而变。只有补公开日期时（live 先到、数据集后到，补上 `filing_date`），这一行会被 UPDATE、`updated_at_utc` 会变。
 - **ID 列用 `ascii_bin`**：CIK、CUSIP、accession、quarter 这些列是 `CHARACTER SET ascii COLLATE ascii_bin`，外键两边一致。库默认的 collation 不区分大小写，会让 CHECK 里的 `REGEXP` 放过小写 CUSIP，到 Snowflake 里做区分大小写的 join 就对不上。
 - **公开日期不能为空**：`filing_date` 和 `accepted_at_utc` 至少有一个（CHECK）。回测按"公开时间"算事件日，两个都空的行会被丢掉或者造成 look-ahead。
 - **同步 watermark**：`filing.updated_at_utc`（`DATETIME(6)`，UTC，每次 UPDATE 都会变）。它是语句执行时间，不是提交时间，所以 CLO-47 每次往回多取几分钟的重叠窗口，在 Snowflake 用 MERGE 去重。每个 loader 连上后先 `SET time_zone = '+00:00'`。

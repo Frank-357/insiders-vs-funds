@@ -9,5 +9,9 @@ tabulate>=0.9   # DataFrame.to_markdown() in the coverage report
 # Tests
 pytest>=8.0
 
+# Cloud SQL loader and its tests (CLO-42)
+pymysql>=1.1
+tzdata>=2024.1   # zoneinfo("America/New_York") on Windows, which has no system tz database
+
 # EDA charts (CLO-75)
 matplotlib>=3.8
