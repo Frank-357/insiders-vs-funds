@@ -131,8 +131,8 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
     OUT.mkdir(parents=True, exist_ok=True)
     tag = q + (f"_sample{sample}" if sample else "")
     cols = ["quarter", "cusip", "cusip6", "cik", "ticker", "category", "method", "name_13f", "title_13f",
-            "cik_name", "name_sim", "needs_review", "figi_name", "security_type", "composite_figi",
-            "holders", "rows", "value"]
+            "cik_name", "name_sim", "needs_review", "check_digit_ok", "figi_name", "security_type",
+            "composite_figi", "holders", "rows", "value"]
     sel[cols].to_csv(OUT / f"id_map_v1_{tag}.csv", index=False)
     sel[sel.needs_review].sort_values("holders", ascending=False)[cols].to_csv(OUT / f"review_{tag}.csv", index=False)
     report = coverage(q, uni, sel, f345, min_holders, sample)
@@ -188,6 +188,12 @@ def coverage(q, uni, sel, f345, min_holders, sample) -> str:
     L.append("")
     L.append(f"Needs review (name similarity < {rules.REVIEW_BELOW_SIM}): {int(sel.needs_review.sum())} CUSIPs "
              f"-> review_{q}.csv")
+    L.append("")
+    bad_cd = sel[~sel.check_digit_ok]
+    L.append(f"CUSIPs in the mapped set whose check digit is wrong: {len(bad_cd):,} ({int(bad_cd.rows.sum()):,} holding "
+             f"rows; `check_digit_ok` column). Mostly option-style codes such as 594918904 (Microsoft with a 9 in "
+             f"the 7th position) or typos. They are still sent to OpenFIGI and mapped; filtering them out is a "
+             f"decision for the signal universe.")
     L.append("")
     amb = sel.attrs.get("ambiguous")
     if amb:

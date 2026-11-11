@@ -10,7 +10,7 @@ that landed successfully, so a second run downloads nothing ("0 new files") and
 an interrupted run picks up where it stopped.
 
 Usage:
-    python ingestion/sec_download.py --source form345
+    python ingestion/sec_download.py --source form345 --with-docs
     python ingestion/sec_download.py --source 13f --dry-run
 
 SEC fair access: every request carries SEC_USER_AGENT (name + email) and the
@@ -64,6 +64,14 @@ DAILY_URLS: List[str] = [
 ]
 
 SOURCES = sorted(list(DATASET_PAGES) + ["daily"])
+
+# Field documentation (CLO-34 step 4). Each dataset page links one readme,
+# next to site-wide footer PDFs, so a link only counts when its file name says
+# it is documentation. The files are filed under this period instead of a
+# quarter, because they describe every period.
+DOC_PERIOD = "_docs"
+DOC_EXTENSIONS = (".pdf", ".txt", ".xlsx", ".csv")
+DOC_KEYWORDS = ("readme", "metadata")
 
 QUARTER_RE = re.compile(r"(19|20)\d{2}[qQ][1-4]")
 
@@ -235,6 +243,45 @@ def parse_zip_links(html: str, base_url: str) -> List[Tuple[str, str]]:
     return results
 
 
+def parse_doc_links(html: str, base_url: str) -> List[Tuple[str, str]]:
+    """Return ``(absolute_url, filename)`` for the field documentation on a page.
+
+    Both dataset pages carry their own readme plus a site-wide footer PDF that
+    has nothing to do with the data, so matching on extension alone picks up
+    noise; the file name has to look like documentation too.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    seen = set()
+    results: List[Tuple[str, str]] = []
+    for anchor in soup.find_all("a", href=True):
+        absolute = urljoin(base_url, anchor["href"].strip())
+        filename = os.path.basename(urlparse(absolute).path)
+        lowered = filename.lower()
+        if not lowered.endswith(DOC_EXTENSIONS):
+            continue
+        if not any(word in lowered for word in DOC_KEYWORDS):
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        results.append((absolute, filename))
+    return results
+
+
+def period_from_name(filename: str, url: str) -> Optional[str]:
+    """The period a file names, or None when it names none.
+
+    Separate from :func:`period_for` so a caller can tell "this is the 2025q3
+    file" from "this file says nothing and we had to guess".
+    """
+    for candidate in (filename, url):
+        for pattern, as_period in PERIOD_PATTERNS:
+            match = pattern.search(candidate)
+            if match:
+                return as_period(match)
+    return None
+
+
 def period_for(filename: str, url: str, today: Optional[str] = None) -> str:
     """Derive the ``<period>`` path segment for a file.
 
@@ -254,11 +301,9 @@ def period_for(filename: str, url: str, today: Optional[str] = None) -> str:
     every run; when it does not, the file lands in a new directory each day and
     a second run downloads it again (CLO-33 review).
     """
-    for candidate in (filename, url):
-        for pattern, as_period in PERIOD_PATTERNS:
-            match = pattern.search(candidate)
-            if match:
-                return as_period(match)
+    period = period_from_name(filename, url)
+    if period is not None:
+        return period
     return today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -283,9 +328,14 @@ def load_dotenv(path: Optional[Path] = None) -> None:
 
 
 def list_remote_files(
-    source: str, session: requests.Session, limiter: RateLimiter
+    source: str,
+    session: requests.Session,
+    limiter: RateLimiter,
+    with_docs: bool = False,
 ) -> List[RemoteFile]:
     if source == "daily":
+        if with_docs:
+            LOG.warning("--with-docs does nothing for 'daily': it has no dataset page")
         return [
             RemoteFile(
                 source=source,
@@ -298,10 +348,11 @@ def list_remote_files(
 
     page_url = DATASET_PAGES[source]
     LOG.info("fetching dataset page %s", page_url)
-    response = request_with_retry(session, limiter, page_url)
-    links = parse_zip_links(response.text, page_url)
+    html = request_with_retry(session, limiter, page_url).text
+
+    links = parse_zip_links(html, page_url)
     LOG.info("found %d .zip links on the page", len(links))
-    return [
+    remotes = [
         RemoteFile(
             source=source,
             url=url,
@@ -310,6 +361,15 @@ def list_remote_files(
         )
         for url, filename in links
     ]
+
+    if with_docs:
+        docs = parse_doc_links(html, page_url)
+        LOG.info("found %d documentation link(s) on the page", len(docs))
+        remotes += [
+            RemoteFile(source=source, url=url, filename=filename, period=DOC_PERIOD)
+            for url, filename in docs
+        ]
+    return remotes
 
 
 # --- Download -------------------------------------------------------------
@@ -439,7 +499,14 @@ def already_present(bucket, manifest: Manifest, remote: RemoteFile) -> bool:
     return True
 
 
-def run(source: str, dry_run: bool, limit: Optional[int], only: Optional[str] = None) -> int:
+def run(
+    source: str,
+    dry_run: bool,
+    limit: Optional[int],
+    only: Optional[str] = None,
+    with_docs: bool = False,
+    allow_undated: bool = False,
+) -> int:
     load_dotenv()
     user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
     if not user_agent:
@@ -448,12 +515,35 @@ def run(source: str, dry_run: bool, limit: Optional[int], only: Optional[str] = 
 
     limiter = RateLimiter(MAX_REQUESTS_PER_SECOND)
     session = build_session(user_agent)
-    remotes = list_remote_files(source, session, limiter)
+    remotes = list_remote_files(source, session, limiter, with_docs=with_docs)
     if only:
         remotes = [r for r in remotes if only in r.filename]
         LOG.info("--only %r matched %d file(s)", only, len(remotes))
     if limit is not None:
         remotes = remotes[:limit]
+
+    # A dataset file that names no period gets filed under today's date, so it
+    # lands somewhere new every day and a re-run downloads it again. Only the
+    # `daily` snapshots legitimately have no period (CLO-33 review).
+    if source != "daily" and not allow_undated:
+        undated = [
+            remote
+            for remote in remotes
+            if remote.period != DOC_PERIOD
+            and period_from_name(remote.filename, remote.url) is None
+        ]
+        if undated:
+            LOG.error(
+                "%d file(s) on the '%s' page name no period: %s",
+                len(undated),
+                source,
+                ", ".join(remote.filename for remote in undated[:10]),
+            )
+            LOG.error(
+                "They would be filed under today's date and downloaded again tomorrow. "
+                "Teach period_for() the new naming, or pass --allow-undated to accept it."
+            )
+            return 2
 
     if dry_run:
         for remote in remotes:
@@ -534,6 +624,16 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         default=None,
         help="only handle files whose name contains this substring",
     )
+    parser.add_argument(
+        "--with-docs",
+        action="store_true",
+        help="also fetch the page's field documentation into raw/<source>/_docs/",
+    )
+    parser.add_argument(
+        "--allow-undated",
+        action="store_true",
+        help="file files whose name names no period under today's date instead of stopping",
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -543,7 +643,14 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     )
 
     try:
-        return run(args.source, args.dry_run, args.limit, args.only)
+        return run(
+            args.source,
+            args.dry_run,
+            args.limit,
+            args.only,
+            with_docs=args.with_docs,
+            allow_undated=args.allow_undated,
+        )
     except KeyboardInterrupt:
         LOG.warning("interrupted; nothing partial was uploaded. Re-run to continue.")
         return 130

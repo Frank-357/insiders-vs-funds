@@ -44,6 +44,11 @@ def load_cache() -> tuple[dict, dict]:
     return _load(CACHE / "plain.jsonl"), _load(CACHE / "us.jsonl")
 
 
+def valid_response(resp) -> bool:
+    """A real answer is a dict with listings (`data`) or OpenFIGI's "No identifier found" `warning`."""
+    return isinstance(resp, dict) and ("data" in resp or "warning" in resp) and "error" not in resp
+
+
 def _post(jobs, headers):
     for attempt in range(8):
         try:
@@ -70,7 +75,10 @@ def _run(cusips, path: Path, exch: str | None, log_every=500):
             chunk = cusips[i:i + batch]
             jobs = [{"idType": id_type(c), "idValue": c, **({"exchCode": exch} if exch else {})}
                     for c in chunk]
-            for c, resp in zip(chunk, _post(jobs, headers)):
+            for c, resp in zip(chunk, _post(jobs, headers), strict=True):
+                if not valid_response(resp):   # a per-job error must not be cached as "not found"
+                    print(f"  openfigi: no usable answer for {c}: {str(resp)[:120]}", flush=True)
+                    continue
                 out.write(json.dumps({"cusip": c, "resp": resp}) + "\n")
             out.flush()
             done += len(chunk)
@@ -111,7 +119,7 @@ def seed_from_spike(spike_dir: Path):
             for line in p.read_text(encoding="utf-8").splitlines():
                 r = json.loads(line)
                 c = r["cusip"]
-                if c in have or (c[:1].isalpha() and not cins_ok):
+                if c in have or (c[:1].isalpha() and not cins_ok) or not valid_response(r.get("resp")):
                     continue
                 out.write(json.dumps(r) + "\n")
                 have[c] = r["resp"]
