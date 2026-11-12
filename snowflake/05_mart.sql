@@ -1,0 +1,410 @@
+-- snowflake/05_mart.sql
+-- CLO-60 · P7-3 The check-in star schema in MART: dimensions, facts and the bridge, rebuilt from
+-- STAGING. Table contracts: docs/data_model.md (Snowflake section). Rules: docs/signal_spec.md.
+--
+-- Run after 02_staging.sql, 03_signal_config.py and 04_price_snapshot.sql (TRANSFORMER):
+--   snow sql -c <connection_name> -f snowflake/05_mart.sql -D "HOLDING_QUARTERS='2025Q2','2025Q3'"
+-- HOLDING_QUARTERS: 13F quarters whose filings up to the event date are all loaded. check-in:
+-- 2025Q2 and 2025Q3 (staged files 01jun2025-31aug2025 and 01sep2025-30nov2025, CLO-37).
+--
+-- Re-runnable: every table is CREATE OR REPLACE ... AS (data_model.md: check-in rebuilds whole
+-- tables; M2 switches to MERGE, CLO-61). Surrogate keys are deterministic MD5s (Q1), so a rebuild
+-- gives the same keys.
+--
+-- check-in simplifications, also listed in Linear CLO-60:
+--   * dim_security holds one id_map quarter (2025Q3); its version starts on that quarter's first
+--     day, so 2025Q2 holdings have no point-in-time security_sk. Signals join 13F to id_map by CUSIP.
+--   * dim_security.check_digit_ok is NULL until the id_map is re-run with that column (CLO-49).
+--   * dim_company / dim_insider history comes from 5 (company) or 2 (owners) Form 3/4/5 data sets,
+--     and the ticker is kept as filed (NONE, N/A, "NYSE: KRC" ...); normalizing it is CLO-62.
+--   * 4/A: linked to its original only within the loaded data sets and only when the family
+--     (issuer, form, owner set, original date) has exactly one original (data_model.md, fact_insider_txn).
+
+USE ROLE TRANSFORMER;
+USE WAREHOUSE TEAM6_WH;
+USE SCHEMA INSIDERS.MART;
+
+
+-- =====================================================================
+-- 1. dim_date: every day 2006-01-01 .. 2027-12-31. is_trading_day follows the NYSE calendar
+--    (data_model.md), generated from the exchange's holiday rules plus its unscheduled closures,
+--    and checked against SPY in OPS.RECON_TRADING_CALENDAR (section 7).
+-- =====================================================================
+CREATE OR REPLACE TABLE DIM_DATE AS
+WITH years AS (
+  SELECT 2005 + ROW_NUMBER() OVER (ORDER BY SEQ4()) AS y FROM TABLE(GENERATOR(ROWCOUNT => 22))
+), e1 AS (   -- Easter Sunday, anonymous Gregorian algorithm
+  SELECT y, MOD(y, 19) AS a, FLOOR(y / 100) AS b, MOD(y, 100) AS c FROM years
+), e2 AS (
+  SELECT y, a, b, c, FLOOR(b / 4) AS d, MOD(b, 4) AS e, FLOOR((b + 8) / 25) AS f FROM e1
+), e3 AS (
+  SELECT y, a, e, FLOOR(c / 4) AS i, MOD(c, 4) AS k, MOD(19 * a + b - d - FLOOR((b - f + 1) / 3) + 15, 30) AS h FROM e2
+), e4 AS (
+  SELECT y, a, h, MOD(32 + 2 * e + 2 * i - h - k, 7) AS l FROM e3
+), good_friday AS (
+  SELECT y, DATEADD(day, -2, DATE_FROM_PARTS(y, FLOOR((h + l - 7 * FLOOR((a + 11 * h + 22 * l) / 451) + 114) / 31),
+                                               MOD(h + l - 7 * FLOOR((a + 11 * h + 22 * l) / 451) + 114, 31) + 1)) AS d
+  FROM e4
+), base AS (
+  SELECT y, DATE_FROM_PARTS(y, 1, 1) AS jan1, DATE_FROM_PARTS(y, 2, 1) AS feb1, DATE_FROM_PARTS(y, 5, 31) AS may31,
+         DATE_FROM_PARTS(y, 6, 19) AS jun19, DATE_FROM_PARTS(y, 7, 4) AS jul4, DATE_FROM_PARTS(y, 9, 1) AS sep1,
+         DATE_FROM_PARTS(y, 11, 1) AS nov1, DATE_FROM_PARTS(y, 12, 25) AS dec25
+  FROM years
+), holidays AS (
+  -- New Year's Day on a Saturday is not moved to Friday (NYSE rule); on a Sunday it moves to Monday.
+  SELECT CASE DAYOFWEEKISO(jan1) WHEN 7 THEN DATEADD(day, 1, jan1) WHEN 6 THEN NULL ELSE jan1 END AS d,
+         'New Year''s Day' AS holiday FROM base
+  UNION ALL SELECT DATEADD(day, MOD(1 - DAYOFWEEKISO(jan1) + 7, 7) + 14, jan1), 'Martin Luther King Jr. Day' FROM base
+  UNION ALL SELECT DATEADD(day, MOD(1 - DAYOFWEEKISO(feb1) + 7, 7) + 14, feb1), 'Washington''s Birthday' FROM base
+  UNION ALL SELECT d, 'Good Friday' FROM good_friday
+  UNION ALL SELECT DATEADD(day, 1 - DAYOFWEEKISO(may31), may31), 'Memorial Day' FROM base
+  -- Saturday holidays move to Friday, Sunday holidays to Monday.
+  UNION ALL SELECT CASE DAYOFWEEKISO(jun19) WHEN 6 THEN DATEADD(day, -1, jun19) WHEN 7 THEN DATEADD(day, 1, jun19) ELSE jun19 END,
+                   'Juneteenth' FROM base WHERE y >= 2022
+  UNION ALL SELECT CASE DAYOFWEEKISO(jul4) WHEN 6 THEN DATEADD(day, -1, jul4) WHEN 7 THEN DATEADD(day, 1, jul4) ELSE jul4 END,
+                   'Independence Day' FROM base
+  UNION ALL SELECT DATEADD(day, MOD(1 - DAYOFWEEKISO(sep1) + 7, 7), sep1), 'Labor Day' FROM base
+  UNION ALL SELECT DATEADD(day, MOD(4 - DAYOFWEEKISO(nov1) + 7, 7) + 21, nov1), 'Thanksgiving Day' FROM base
+  UNION ALL SELECT CASE DAYOFWEEKISO(dec25) WHEN 6 THEN DATEADD(day, -1, dec25) WHEN 7 THEN DATEADD(day, 1, dec25) ELSE dec25 END,
+                   'Christmas Day' FROM base
+  -- Unscheduled full-day closures.
+  UNION ALL SELECT column1::DATE, column2 FROM (VALUES
+    ('2007-01-02', 'National Day of Mourning, Gerald R. Ford'),
+    ('2012-10-29', 'Hurricane Sandy'),
+    ('2012-10-30', 'Hurricane Sandy'),
+    ('2018-12-05', 'National Day of Mourning, George H. W. Bush'),
+    ('2025-01-09', 'National Day of Mourning, Jimmy Carter'))
+), closed AS (
+  SELECT d, LISTAGG(holiday, '; ') AS holiday FROM holidays WHERE d IS NOT NULL GROUP BY d
+), days AS (
+  SELECT DATEADD(day, ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1, '2006-01-01'::DATE) AS date
+  FROM TABLE(GENERATOR(ROWCOUNT => 8035))   -- 2006-01-01 .. 2027-12-31
+), flagged AS (
+  SELECT x.date, c.holiday, DAYOFWEEKISO(x.date) <= 5 AND c.d IS NULL AS is_trading_day
+  FROM days x LEFT JOIN closed c ON c.d = x.date
+)
+SELECT date,
+       YEAR(date)                               AS year,
+       YEAR(date) || 'Q' || QUARTER(date)       AS quarter,            -- '2025Q3'
+       LAST_DAY(date, 'quarter')                AS quarter_end_date,
+       is_trading_day,
+       IFF(is_trading_day, ROW_NUMBER() OVER (PARTITION BY is_trading_day ORDER BY date), NULL) AS trading_day_seq,
+       holiday                                  AS nyse_holiday        -- why the exchange is closed on a weekday
+FROM flagged
+ORDER BY date;
+
+
+-- =====================================================================
+-- 2. dim_company (SCD2 on name, ticker) and dim_insider (SCD2 on name). History from what each
+--    filing says (Q7): one row per entity and filing day (the day's last filing wins), a new version
+--    when the normalized name or the ticker changes. valid_to is exclusive; current = 9999-12-31.
+-- =====================================================================
+CREATE OR REPLACE TABLE DIM_COMPANY AS
+WITH daily AS (
+  SELECT issuer_cik AS cik, filing_date, issuer_name_as_filed AS name, issuer_ticker_as_filed AS ticker,
+         TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(issuer_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
+  FROM INSIDERS.STAGING.FILING
+  WHERE filing_date IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY issuer_cik, filing_date ORDER BY accession DESC) = 1
+), versions AS (
+  SELECT *, MD5(COALESCE(name_norm, '') || '|' || COALESCE(ticker, '')) AS hash_diff
+  FROM daily
+  QUALIFY LAG(MD5(COALESCE(name_norm, '') || '|' || COALESCE(ticker, '')))
+            OVER (PARTITION BY cik ORDER BY filing_date) IS DISTINCT FROM hash_diff
+)
+SELECT MD5(cik || '|' || TO_VARCHAR(filing_date)) AS company_sk, cik, name, ticker,
+       filing_date AS valid_from,
+       COALESCE(LEAD(filing_date) OVER (PARTITION BY cik ORDER BY filing_date), '9999-12-31'::DATE) AS valid_to,
+       valid_to = '9999-12-31'::DATE AS is_current,
+       hash_diff
+FROM versions;
+
+CREATE OR REPLACE TABLE DIM_INSIDER AS
+WITH daily AS (
+  SELECT o.owner_cik, f.filing_date, o.owner_name_as_filed AS name,
+         TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(o.owner_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
+  FROM INSIDERS.STAGING.FILING_OWNER o JOIN INSIDERS.STAGING.FILING f USING (accession)
+  WHERE f.filing_date IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY o.owner_cik, f.filing_date ORDER BY o.accession DESC) = 1
+), versions AS (
+  SELECT *, MD5(COALESCE(name_norm, '')) AS hash_diff
+  FROM daily
+  QUALIFY LAG(MD5(COALESCE(name_norm, ''))) OVER (PARTITION BY owner_cik ORDER BY filing_date) IS DISTINCT FROM hash_diff
+)
+SELECT MD5(owner_cik || '|' || TO_VARCHAR(filing_date)) AS insider_sk, owner_cik, name,
+       filing_date AS valid_from,
+       COALESCE(LEAD(filing_date) OVER (PARTITION BY owner_cik ORDER BY filing_date), '9999-12-31'::DATE) AS valid_to,
+       valid_to = '9999-12-31'::DATE AS is_current,
+       hash_diff
+FROM versions;
+
+
+-- =====================================================================
+-- 3. dim_security (SCD2 on ticker, issuer_cik, name_13f; Q5) from the id_map files, one version
+--    per run of identical quarters, valid from the first day of the quarter. dim_fund (SCD1).
+--    price_ticker: the ticker as the price table writes it. id_map (OpenFIGI) writes class shares
+--    with a dash (BF-B, BRK-A), STOCK_PRICE_TIMESERIES with a dot (BF.B, BRK.A) and keeps dashes
+--    for preferreds (BFS-D), so only common shares of the form LETTERS-LETTER are converted.
+-- =====================================================================
+CREATE OR REPLACE TABLE DIM_SECURITY AS
+WITH q AS (
+  SELECT m.*,
+         DATE_FROM_PARTS(LEFT(m.quarter, 4)::INT, (RIGHT(m.quarter, 1)::INT - 1) * 3 + 1, 1) AS quarter_start,
+         MD5(COALESCE(m.ticker, '') || '|' || COALESCE(m.cik, '') || '|' || COALESCE(m.name_13f, '')) AS hash_diff
+  FROM INSIDERS.STAGING.ID_MAP m
+), versions AS (
+  SELECT * FROM q
+  QUALIFY LAG(hash_diff) OVER (PARTITION BY cusip ORDER BY quarter_start) IS DISTINCT FROM hash_diff
+)
+SELECT MD5(cusip || '|' || TO_VARCHAR(quarter_start)) AS security_sk, cusip, cusip6, category, name_13f, title_13f,
+       cik AS issuer_cik, ticker,
+       IFF(category = 'common', REGEXP_REPLACE(ticker, '^([A-Z]+)-([A-Z])$', '\\1.\\2'), ticker) AS price_ticker,
+       composite_figi, method AS id_map_method, needs_review,
+       NULL::BOOLEAN AS check_digit_ok,          -- comes with the id_map re-run (CLO-49); D9 applies then
+       quarter AS id_map_quarter,
+       quarter_start AS valid_from,
+       COALESCE(LEAD(quarter_start) OVER (PARTITION BY cusip ORDER BY quarter_start), '9999-12-31'::DATE) AS valid_to,
+       valid_to = '9999-12-31'::DATE AS is_current,
+       hash_diff
+FROM versions;
+
+CREATE OR REPLACE TABLE DIM_FUND AS
+SELECT MD5(s.CIK) AS fund_sk, s.CIK AS fund_cik, c.FILINGMANAGER_NAME AS name
+FROM INSIDERS.STAGING.FORM13F_SUBMISSION s
+JOIN INSIDERS.STAGING.FORM13F_COVERPAGE c USING (ACCESSION_NUMBER)
+QUALIFY ROW_NUMBER() OVER (PARTITION BY s.CIK ORDER BY s.FILING_DATE DESC, s.ACCESSION_NUMBER DESC) = 1;
+
+
+-- =====================================================================
+-- 4. fact_insider_txn: one transaction line (holdings stay in STAGING), all versions (Q2).
+--    Version chain, check-in form (data_model.md): a family is issuer + form (4/A belongs to 4) +
+--    the exact set of reporting owners + the original's filing date (an amendment's
+--    date_of_original_submission). In a family with at most one original, versions are ordered
+--    original first, then by filing date: root_accession = the first, amends_accession = the one
+--    before, superseded_filing_date = the next one's filing date, is_current_version = the last.
+--    Families with several originals the same day are not linked (each filing is its own root).
+--    10b5-1 (D8, spec 3.1): the checkbox when the filing has one; when it is NULL, a footnote or the
+--    remarks mention Rule 10b5-1 without a "not ..." before it in the same sentence.
+-- =====================================================================
+CREATE OR REPLACE TABLE FACT_INSIDER_TXN AS
+WITH owners AS (
+  SELECT accession, COUNT(*) AS n_owners, LISTAGG(owner_cik, ',') WITHIN GROUP (ORDER BY owner_cik) AS owner_set
+  FROM INSIDERS.STAGING.FILING_OWNER GROUP BY accession
+), fam AS (
+  SELECT f.accession, f.filing_date, f.document_type LIKE '%/A' AS is_amend,
+         f.issuer_cik || '|' || REPLACE(f.document_type, '/A', '') || '|' || o.owner_set || '|'
+           || TO_VARCHAR(IFF(f.document_type LIKE '%/A', f.date_of_original_submission, f.filing_date)) AS family
+  FROM INSIDERS.STAGING.FILING f JOIN owners o USING (accession)
+  WHERE f.filing_date IS NOT NULL
+    AND IFF(f.document_type LIKE '%/A', f.date_of_original_submission, f.filing_date) IS NOT NULL
+), fam_n AS (
+  SELECT *, COUNT_IF(NOT is_amend) OVER (PARTITION BY family) AS n_originals FROM fam
+), chain AS (
+  SELECT accession,
+         FIRST_VALUE(accession) OVER (PARTITION BY family ORDER BY is_amend, filing_date, accession) AS root_accession,
+         LAG(accession)  OVER (PARTITION BY family ORDER BY is_amend, filing_date, accession) AS prev_accession,
+         LEAD(filing_date) OVER (PARTITION BY family ORDER BY is_amend, filing_date, accession) AS next_filing_date,
+         LEAD(accession) OVER (PARTITION BY family ORDER BY is_amend, filing_date, accession) AS next_accession
+  FROM fam_n WHERE n_originals <= 1
+), fn AS (
+  SELECT accession,
+         BOOLOR_AGG(REGEXP_INSTR(footnote_text, $$10b5\s*-\s*1$$, 1, 1, 0, 'i') > 0
+                    AND REGEXP_INSTR(footnote_text, $$(^|[^a-z])not[^a-z][^.]{0,60}10b5\s*-\s*1$$, 1, 1, 0, 'i') = 0) AS positive
+  FROM INSIDERS.STAGING.FOOTNOTE GROUP BY accession
+), tenb5 AS (
+  SELECT f.accession,
+         CASE WHEN f.aff10b5_one THEN 'checkbox'
+              WHEN f.aff10b5_one IS NULL
+                   AND (COALESCE(fn.positive, FALSE)
+                        OR (REGEXP_INSTR(COALESCE(f.remarks, ''), $$10b5\s*-\s*1$$, 1, 1, 0, 'i') > 0
+                            AND REGEXP_INSTR(COALESCE(f.remarks, ''), $$(^|[^a-z])not[^a-z][^.]{0,60}10b5\s*-\s*1$$, 1, 1, 0, 'i') = 0))
+                   THEN 'footnote'
+              ELSE 'none' END AS tenb5_1_source
+  FROM INSIDERS.STAGING.FILING f LEFT JOIN fn USING (accession)
+)
+SELECT MD5(t.accession || '|' || t.table_kind || '|' || TO_VARCHAR(t.is_holding) || '|' || TO_VARCHAR(t.line_no)) AS txn_sk,
+       t.accession, t.table_kind, t.is_holding, t.line_no,
+       f.issuer_cik, c.company_sk,
+       YEAR(t.transaction_date) || 'Q' || QUARTER(t.transaction_date) AS quarter,
+       t.transaction_date, f.filing_date, f.accepted_at_utc, f.document_type,
+       t.transaction_code, t.acquired_disposed, t.shares, t.price_per_share_usd,
+       t.shares * t.price_per_share_usd AS value_usd,
+       t.shares_owned_after, t.direct_indirect,
+       tb.tenb5_1_source <> 'none' AS is_10b5_1, tb.tenb5_1_source,
+       o.n_owners,
+       IFF(f.document_type LIKE '%/A', ch.prev_accession, NULL) AS amends_accession,
+       COALESCE(ch.root_accession, t.accession) AS root_accession,
+       COALESCE(rf.filing_date, f.filing_date) AS root_filing_date,
+       ch.next_accession IS NULL AS is_current_version,
+       ch.next_filing_date AS superseded_filing_date,
+       f.source
+FROM INSIDERS.STAGING.TRANSACTION_LINE t
+JOIN INSIDERS.STAGING.FILING f ON f.accession = t.accession
+LEFT JOIN owners o ON o.accession = t.accession
+LEFT JOIN chain ch ON ch.accession = t.accession
+LEFT JOIN INSIDERS.STAGING.FILING rf ON rf.accession = ch.root_accession
+LEFT JOIN tenb5 tb ON tb.accession = t.accession
+LEFT JOIN DIM_COMPANY c ON c.cik = f.issuer_cik AND f.filing_date >= c.valid_from AND f.filing_date < c.valid_to
+WHERE NOT t.is_holding;
+
+-- One row per filing x reporting owner; roles as of that filing (Q6). insider_sk as of the filing date.
+CREATE OR REPLACE TABLE BRIDGE_FILING_OWNER AS
+SELECT o.accession, o.owner_cik, i.insider_sk,
+       o.is_director, o.is_officer, o.is_ten_percent_owner, o.is_other, o.officer_title, o.owner_name_as_filed,
+       COUNT(*) OVER (PARTITION BY o.accession) AS n_owners
+FROM INSIDERS.STAGING.FILING_OWNER o
+JOIN INSIDERS.STAGING.FILING f ON f.accession = o.accession
+LEFT JOIN DIM_INSIDER i ON i.owner_cik = o.owner_cik AND f.filing_date >= i.valid_from AND f.filing_date < i.valid_to;
+
+
+-- =====================================================================
+-- 5. fact_fund_holding: fund x CUSIP x quarter end, as visible on the quarter's event date
+--    (quarter end + fund_buying.disclosure_lag_days, moved to the next trading day). Spec 3.2:
+--    13F-HR / 13F-HR/A holdings and combination reports filed on or before the event date; the
+--    latest RESTATEMENT replaces what came before it, NEW HOLDINGS amendments filed after the base are
+--    added; late filings stay in STAGING. Only SSHPRNAMTTYPE = 'SH' and PUTCALL empty.
+--    An amendment is SUBMISSIONTYPE 13F-HR/A or ISAMENDMENT = Y (ISAMENDMENT is blank on most
+--    originals). VALUE: thousands of USD in filings before 2023-01-03, USD from that day (by filing date).
+-- =====================================================================
+CREATE OR REPLACE TABLE FACT_FUND_HOLDING AS
+WITH cfg AS (
+  SELECT config FROM INSIDERS.OPS.SIGNAL_CONFIG QUALIFY ROW_NUMBER() OVER (ORDER BY version DESC) = 1
+), quarters AS (
+  SELECT quarter, MAX(quarter_end_date) AS period_end FROM DIM_DATE WHERE quarter IN (<% HOLDING_QUARTERS %>) GROUP BY quarter
+), q AS (
+  SELECT qs.quarter, qs.period_end, MIN(d.date) AS event_date
+  FROM quarters qs CROSS JOIN cfg
+  JOIN DIM_DATE d ON d.is_trading_day AND d.date >= DATEADD(day, cfg.config:fund_buying:disclosure_lag_days::INT, qs.period_end)
+  GROUP BY qs.quarter, qs.period_end
+), sub AS (
+  SELECT s.ACCESSION_NUMBER AS acc, s.CIK AS fund_cik, s.FILING_DATE AS filing_date, q.quarter, q.period_end,
+         s.SUBMISSIONTYPE = '13F-HR/A' OR COALESCE(c.ISAMENDMENT, FALSE) AS is_amend, c.AMENDMENTTYPE AS amendment_type
+  FROM INSIDERS.STAGING.FORM13F_SUBMISSION s
+  JOIN INSIDERS.STAGING.FORM13F_COVERPAGE c USING (ACCESSION_NUMBER)
+  JOIN q ON q.period_end = s.PERIODOFREPORT
+  WHERE s.SUBMISSIONTYPE IN ('13F-HR', '13F-HR/A')
+    AND c.REPORTTYPE IN ('13F HOLDINGS REPORT', '13F COMBINATION REPORT')
+    AND s.FILING_DATE <= q.event_date
+), base AS (   -- the latest restatement, else the latest original
+  SELECT fund_cik, quarter, acc AS base_acc, filing_date AS base_date, is_amend AS base_is_restatement
+  FROM sub WHERE NOT is_amend OR amendment_type = 'RESTATEMENT'
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY fund_cik, quarter ORDER BY is_amend DESC, filing_date DESC, acc DESC) = 1
+), used AS (
+  SELECT b.fund_cik, b.quarter, b.base_acc AS acc, b.base_is_restatement AS is_amendment, b.base_acc, b.base_date FROM base b
+  UNION ALL
+  SELECT s.fund_cik, s.quarter, s.acc, TRUE, b.base_acc, b.base_date
+  FROM sub s JOIN base b USING (fund_cik, quarter)
+  WHERE s.is_amend AND s.amendment_type = 'NEW HOLDINGS'
+    AND (s.filing_date > b.base_date OR (s.filing_date = b.base_date AND s.acc > b.base_acc))
+), lines AS (
+  SELECT u.fund_cik, u.quarter, i.CUSIP AS cusip, u.base_acc, u.base_date, u.is_amendment,
+         i.SSHPRNAMT AS shares,
+         i.VALUE * IFF(s.FILING_DATE < '2023-01-03'::DATE, 1000, 1) AS value_usd
+  FROM used u
+  JOIN INSIDERS.STAGING.FORM13F_INFOTABLE i ON i.ACCESSION_NUMBER = u.acc
+  JOIN INSIDERS.STAGING.FORM13F_SUBMISSION s ON s.ACCESSION_NUMBER = u.acc
+  WHERE i.SSHPRNAMTTYPE = 'SH' AND i.PUTCALL IS NULL
+)
+SELECT l.fund_cik, l.cusip, l.quarter,
+       f.fund_sk, sec.security_sk,
+       q.period_end AS period_end_date,
+       SUM(l.shares) AS shares, SUM(l.value_usd) AS value_usd, COUNT(*) AS n_infotable_rows,
+       l.base_acc AS source_accession, l.base_date AS filing_date, BOOLOR_AGG(l.is_amendment) AS is_amendment
+FROM lines l
+JOIN q USING (quarter)
+LEFT JOIN DIM_FUND f ON f.fund_cik = l.fund_cik
+LEFT JOIN DIM_SECURITY sec ON sec.cusip = l.cusip AND q.period_end >= sec.valid_from AND q.period_end < sec.valid_to
+GROUP BY l.fund_cik, l.cusip, l.quarter, f.fund_sk, sec.security_sk, q.period_end, l.base_acc, l.base_date;
+
+
+-- =====================================================================
+-- 6. fact_daily_price: ticker x trading day from the latest snapshot in RAW.PRICE_SNAPSHOT.
+-- =====================================================================
+CREATE OR REPLACE TABLE FACT_DAILY_PRICE AS
+SELECT ticker, date,
+       MAX(IFF(variable = 'post-market_close_adjusted', value, NULL)) AS close_adj_usd,
+       MAX(IFF(variable = 'post-market_close', value, NULL))          AS close_raw_usd,
+       snapshot_date
+FROM INSIDERS.RAW.PRICE_SNAPSHOT
+WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM INSIDERS.RAW.PRICE_SNAPSHOT)
+GROUP BY ticker, date, snapshot_date;
+
+
+-- =====================================================================
+-- 7. Reconciliation views.
+-- =====================================================================
+-- Days where the NYSE calendar and SPY's price dates disagree, over SPY's whole range in the
+-- Marketplace table (not only the snapshot). Expected: 2025-04-14, a trading day with no prices at all.
+CREATE OR REPLACE VIEW INSIDERS.OPS.RECON_TRADING_CALENDAR
+  COMMENT = 'CLO-60: NYSE calendar (MART.DIM_DATE) vs days SPY has a price'
+AS
+WITH spy AS (
+  SELECT DATE AS date FROM SNOWFLAKE_CURATED_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+  WHERE TICKER = 'SPY' AND VARIABLE = 'post-market_close_adjusted' AND VALUE IS NOT NULL
+)
+SELECT d.date, d.is_trading_day, s.date IS NOT NULL AS has_spy_price, d.nyse_holiday
+FROM INSIDERS.MART.DIM_DATE d LEFT JOIN spy s ON s.date = d.date
+WHERE d.date BETWEEN (SELECT MIN(date) FROM spy) AND (SELECT MAX(date) FROM spy)
+  AND d.is_trading_day <> (s.date IS NOT NULL);
+
+-- Rows per MART fact and dimension against their STAGING source (expect diff = 0 where a diff is shown).
+CREATE OR REPLACE VIEW INSIDERS.OPS.RECON_MART_ROWS
+  COMMENT = 'CLO-60: MART row counts against STAGING'
+AS
+SELECT 'FACT_INSIDER_TXN' AS mart_table, (SELECT COUNT(*) FROM INSIDERS.MART.FACT_INSIDER_TXN) AS mart_rows,
+       'STAGING.TRANSACTION_LINE, not is_holding' AS source, (SELECT COUNT_IF(NOT is_holding) FROM INSIDERS.STAGING.TRANSACTION_LINE) AS source_rows
+UNION ALL
+SELECT 'BRIDGE_FILING_OWNER', (SELECT COUNT(*) FROM INSIDERS.MART.BRIDGE_FILING_OWNER),
+       'STAGING.FILING_OWNER', (SELECT COUNT(*) FROM INSIDERS.STAGING.FILING_OWNER)
+UNION ALL
+SELECT 'DIM_SECURITY', (SELECT COUNT(*) FROM INSIDERS.MART.DIM_SECURITY),
+       'STAGING.ID_MAP (one quarter, so one version per CUSIP)', (SELECT COUNT(*) FROM INSIDERS.STAGING.ID_MAP)
+UNION ALL
+SELECT 'DIM_FUND', (SELECT COUNT(*) FROM INSIDERS.MART.DIM_FUND),
+       'STAGING.FORM13F_SUBMISSION distinct CIK', (SELECT COUNT(DISTINCT CIK) FROM INSIDERS.STAGING.FORM13F_SUBMISSION)
+UNION ALL
+SELECT 'DIM_COMPANY distinct cik', (SELECT COUNT(DISTINCT cik) FROM INSIDERS.MART.DIM_COMPANY),
+       'STAGING.FILING distinct issuer_cik', (SELECT COUNT(DISTINCT issuer_cik) FROM INSIDERS.STAGING.FILING)
+UNION ALL
+SELECT 'DIM_INSIDER distinct owner_cik', (SELECT COUNT(DISTINCT owner_cik) FROM INSIDERS.MART.DIM_INSIDER),
+       'STAGING.FILING_OWNER distinct owner_cik', (SELECT COUNT(DISTINCT owner_cik) FROM INSIDERS.STAGING.FILING_OWNER);
+
+SELECT mart_table, mart_rows, source, source_rows, mart_rows - source_rows AS diff FROM INSIDERS.OPS.RECON_MART_ROWS;
+SELECT * FROM INSIDERS.OPS.RECON_TRADING_CALENDAR ORDER BY date;
+
+
+-- =====================================================================
+-- 8. Checks. Keys and SCD2 rules (Snowflake does not enforce them); expect 0 everywhere.
+--    The 4/A and 13F lines are counts to report, not errors.
+-- =====================================================================
+SELECT 'DIM_DATE duplicate date' AS check_name, COUNT(*) - COUNT(DISTINCT date) AS n FROM DIM_DATE
+UNION ALL SELECT 'DIM_COMPANY duplicate company_sk', COUNT(*) - COUNT(DISTINCT company_sk) FROM DIM_COMPANY
+UNION ALL SELECT 'DIM_INSIDER duplicate insider_sk', COUNT(*) - COUNT(DISTINCT insider_sk) FROM DIM_INSIDER
+UNION ALL SELECT 'DIM_SECURITY duplicate security_sk', COUNT(*) - COUNT(DISTINCT security_sk) FROM DIM_SECURITY
+UNION ALL SELECT 'DIM_FUND duplicate fund_cik', COUNT(*) - COUNT(DISTINCT fund_cik) FROM DIM_FUND
+UNION ALL SELECT 'SCD2 valid_from >= valid_to (company, insider, security)',
+  (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_COMPANY) + (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_INSIDER)
+  + (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_SECURITY)
+UNION ALL SELECT 'SCD2 not exactly one current version (company, insider, security)',
+  (SELECT COUNT(*) FROM (SELECT cik FROM DIM_COMPANY GROUP BY cik HAVING COUNT_IF(is_current) <> 1))
+  + (SELECT COUNT(*) FROM (SELECT owner_cik FROM DIM_INSIDER GROUP BY owner_cik HAVING COUNT_IF(is_current) <> 1))
+  + (SELECT COUNT(*) FROM (SELECT cusip FROM DIM_SECURITY GROUP BY cusip HAVING COUNT_IF(is_current) <> 1))
+UNION ALL SELECT 'FACT_INSIDER_TXN duplicate key', COUNT(*) - COUNT(DISTINCT accession, table_kind, is_holding, line_no) FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'FACT_INSIDER_TXN without company_sk', COUNT_IF(company_sk IS NULL) FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'BRIDGE_FILING_OWNER duplicate key', COUNT(*) - COUNT(DISTINCT accession, owner_cik) FROM BRIDGE_FILING_OWNER
+UNION ALL SELECT 'BRIDGE_FILING_OWNER without insider_sk', COUNT_IF(insider_sk IS NULL) FROM BRIDGE_FILING_OWNER
+UNION ALL SELECT 'FACT_FUND_HOLDING duplicate key', COUNT(*) - COUNT(DISTINCT fund_cik, cusip, quarter) FROM FACT_FUND_HOLDING
+UNION ALL SELECT 'FACT_DAILY_PRICE duplicate key', COUNT(*) - COUNT(DISTINCT ticker, date) FROM FACT_DAILY_PRICE
+UNION ALL SELECT 'RAW.PRICE_SNAPSHOT duplicate (ticker, date, variable) in the latest snapshot',
+  COUNT(*) - COUNT(DISTINCT ticker, date, variable) FROM INSIDERS.RAW.PRICE_SNAPSHOT
+  WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM INSIDERS.RAW.PRICE_SNAPSHOT)
+ORDER BY check_name;
+
+SELECT 'report: 4/A lines linked to an earlier version' AS item, COUNT_IF(amends_accession IS NOT NULL) AS n FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'report: 4/A lines whose original is not in the loaded data', COUNT_IF(document_type LIKE '%/A' AND amends_accession IS NULL) FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'report: lines superseded by a later version', COUNT_IF(NOT is_current_version) FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'report: lines flagged 10b5-1 by checkbox', COUNT_IF(tenb5_1_source = 'checkbox') FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'report: lines flagged 10b5-1 by footnote or remarks', COUNT_IF(tenb5_1_source = 'footnote') FROM FACT_INSIDER_TXN
+UNION ALL SELECT 'report: fund-quarters using an amendment (RESTATEMENT base or NEW HOLDINGS added)', COUNT(DISTINCT IFF(is_amendment, fund_cik || quarter, NULL)) FROM FACT_FUND_HOLDING
+UNION ALL SELECT 'report: fund-quarters ' || quarter, COUNT(DISTINCT fund_cik) FROM FACT_FUND_HOLDING GROUP BY quarter
+ORDER BY item;
