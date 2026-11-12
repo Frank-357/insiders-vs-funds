@@ -167,7 +167,8 @@ SELECT c.issuer_cik, p.quarter, c.cusip AS primary_cusip, c.ticker, c.price_tick
        COALESCE(i.n_insider_sellers, 0) AS n_insider_sellers, i.insider_signal_date,
        COALESCE(i.n_insider_sellers, 0) >= p.c:insider_selling:min_distinct_people::INT AS is_insider_selling,
        c.n_cur AS n_holders, c.n_prev AS n_holders_prev,
-       IFF(c.n_prev > 0, c.n_cur / c.n_prev - 1, NULL) AS holder_growth_pct,
+       -- FLOAT division: dividing two integers in Snowflake rounds to 6 decimals (3/31 - 1 would become 0.096774).
+       IFF(c.n_prev > 0, c.n_cur::FLOAT / c.n_prev - 1, NULL) AS holder_growth_pct,
        c.category, c.check_digit_ok,
        p.event_date, p.config_version
 FROM SQ_COMPANY c CROSS JOIN SQ_PARAMS p
