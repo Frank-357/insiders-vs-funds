@@ -339,3 +339,87 @@ def test_period_from_name_reads_the_period(filename, expected):
 )
 def test_period_from_name_is_none_when_the_name_says_nothing(filename, url):
     assert period_from_name(filename, url) is None
+
+
+# --- download_to_temp: a body that breaks mid-stream ----------------------
+# CLO-35: SEC reset the connection partway through 2016q1_notes.zip on two runs
+# in a row. request_with_retry only covers getting the response, so the break
+# surfaced while iterating the body and killed a 27 GB download at file 52/80.
+
+import hashlib  # noqa: E402
+
+import requests  # noqa: E402
+
+from sec_download import RETRY_STATUS, RemoteFile, download_to_temp  # noqa: E402
+
+BODY = b"x" * 2500
+
+
+class FakeResponse:
+    """Hands out `BODY` in chunks, optionally breaking partway through."""
+
+    status_code = 200
+
+    def __init__(self, break_at=None, content_length=len(BODY)):
+        self.break_at = break_at
+        self.headers = {} if content_length is None else {"Content-Length": str(content_length)}
+        self.closed = False
+
+    def iter_content(self, chunk_size):
+        sent = 0
+        for start in range(0, len(BODY), 1000):
+            if self.break_at is not None and sent >= self.break_at:
+                raise requests.exceptions.ChunkedEncodingError("Connection broken: reset by peer")
+            chunk = BODY[start:start + 1000]
+            sent += len(chunk)
+            yield chunk
+
+    def raise_for_status(self):
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.gets = 0
+
+    def get(self, url, timeout=None, stream=False):
+        self.gets += 1
+        return self.responses.pop(0)
+
+
+def _remote():
+    return RemoteFile(source="fsn", url="https://www.sec.gov/files/x.zip", filename="x.zip", period="2016q1")
+
+
+def test_download_retries_a_broken_stream(tmp_path, monkeypatch):
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    session = FakeSession([FakeResponse(break_at=1000), FakeResponse()])
+    path, total, sha = download_to_temp(session, RateLimiter(rate=1000.0), _remote(), tmp_path)
+
+    assert session.gets == 2                                  # the first attempt is thrown away
+    assert path.read_bytes() == BODY and total == len(BODY)
+    assert sha == hashlib.sha256(BODY).hexdigest()
+    assert not list(tmp_path.glob("*.part"))                  # no half-written file left behind
+
+
+def test_download_retries_a_body_that_stops_short(tmp_path, monkeypatch):
+    """A truncated body used to raise straight away; it is the same failure as a reset."""
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    session = FakeSession([FakeResponse(content_length=len(BODY) + 999), FakeResponse()])
+    path, total, _ = download_to_temp(session, RateLimiter(rate=1000.0), _remote(), tmp_path)
+    assert session.gets == 2 and total == len(BODY) and path.exists()
+
+
+def test_download_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    attempts = 5                                              # MAX_ATTEMPTS
+    session = FakeSession([FakeResponse(break_at=1000) for _ in range(attempts)])
+    with pytest.raises(RuntimeError, match="giving up on x.zip"):
+        download_to_temp(session, RateLimiter(rate=1000.0), _remote(), tmp_path)
+    assert session.gets == attempts
+    assert not list(tmp_path.glob("*.part"))
+    assert not (tmp_path / "x.zip").exists()                  # never looks like a finished file
