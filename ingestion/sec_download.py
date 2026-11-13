@@ -47,6 +47,13 @@ BACKOFF_BASE_SECONDS = 1.0     # 1s, 2s, 4s, 8s
 REQUEST_TIMEOUT = (10, 120)    # (connect, read) seconds
 CHUNK_SIZE = 1024 * 1024       # 1 MiB
 RETRY_STATUS = {429, 500, 502, 503, 504}
+# Raised while the body is being streamed, after the response itself came back fine.
+STREAM_ERRORS = (
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+)
+UPLOAD_TIMEOUT_SECONDS = 600    # per upload call; the library's own default of 120s is short for 500 MB
 
 # --- Sources --------------------------------------------------------------
 
@@ -394,6 +401,50 @@ def expected_body_bytes(headers) -> Optional[int]:
         return None
 
 
+def upload_with_retry(bucket, gcs_path: str, local: Path) -> None:
+    """Upload one file to GCS, starting the upload over if the connection drops.
+
+    google-cloud-storage retries inside a single call, but only until its own timeout, and then raises
+    RetryError. A resumable upload of a 500 MB file on a link that resets hits that (CLO-35), and because
+    the whole run died there, everything already downloaded in that pass was thrown away too.
+    """
+    # Imported late for the same reason `storage` is, in run() below.
+    from google.api_core.exceptions import GoogleAPIError
+    from google.auth.exceptions import GoogleAuthError
+
+    # A dropped connection on the way to GCS surfaces as one of these, depending on how far it got:
+    # RetryError (a GoogleAPIError) when the upload itself was reset, TransportError (a GoogleAuthError)
+    # when the credential refresh was.
+    upload_errors = (GoogleAPIError, GoogleAuthError, requests.exceptions.RequestException)
+
+    last_error: Optional[str] = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            bucket.blob(gcs_path).upload_from_filename(str(local), timeout=UPLOAD_TIMEOUT_SECONDS)
+            return
+        except upload_errors as exc:
+            last_error = "{}: {}".format(type(exc).__name__, exc)
+
+        if attempt == MAX_ATTEMPTS:
+            break
+        delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+        LOG.warning(
+            "attempt %d/%d failed to upload %s (%s); retrying in %.0fs",
+            attempt,
+            MAX_ATTEMPTS,
+            gcs_path,
+            last_error,
+            delay,
+        )
+        time.sleep(delay)
+
+    raise RuntimeError(
+        "giving up on uploading {} after {} attempts ({})".format(
+            gcs_path, MAX_ATTEMPTS, last_error
+        )
+    )
+
+
 def download_to_temp(
     session: requests.Session, limiter: RateLimiter, remote: RemoteFile, workdir: Path
 ) -> Tuple[Path, int, str]:
@@ -403,31 +454,56 @@ def download_to_temp(
     only once the body is fully read, so an interrupted run never leaves a file
     that looks complete.
     """
-    digest = hashlib.sha256()
-    total = 0
     partial = workdir / (remote.filename + ".part")
-    response = request_with_retry(session, limiter, remote.url, stream=True)
-    try:
-        with open(partial, "wb") as handle:
-            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                if not chunk:
-                    continue
-                handle.write(chunk)
-                digest.update(chunk)
-                total += len(chunk)
-    finally:
-        response.close()
+    last_error: Optional[str] = None
 
-    expected = expected_body_bytes(response.headers)
-    if expected is not None and expected != total:
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        digest = hashlib.sha256()
+        total = 0
+        response = request_with_retry(session, limiter, remote.url, stream=True)
+        try:
+            with open(partial, "wb") as handle:
+                for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                    if not chunk:
+                        continue
+                    handle.write(chunk)
+                    digest.update(chunk)
+                    total += len(chunk)
+        except STREAM_ERRORS as exc:
+            # request_with_retry only covers getting the response; SEC also drops the
+            # connection mid-body on the larger files (CLO-35: it reset 2016q1_notes.zip
+            # at the same point on two runs), and that lands here instead.
+            last_error = "{}: {}".format(type(exc).__name__, exc)
+        else:
+            expected = expected_body_bytes(response.headers)
+            if expected is None or expected == total:
+                final = workdir / remote.filename
+                partial.rename(final)
+                return final, total, digest.hexdigest()
+            # A body that stops short is the same failure wearing a different hat.
+            last_error = "expected {} bytes, got {}".format(expected, total)
+        finally:
+            response.close()
+
         partial.unlink(missing_ok=True)
-        raise RuntimeError(
-            "{}: expected {} bytes, got {}".format(remote.filename, expected, total)
+        if attempt == MAX_ATTEMPTS:
+            break
+        delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+        LOG.warning(
+            "attempt %d/%d broke while reading %s (%s); starting it over in %.0fs",
+            attempt,
+            MAX_ATTEMPTS,
+            remote.filename,
+            last_error,
+            delay,
         )
+        time.sleep(delay)
 
-    final = workdir / remote.filename
-    partial.rename(final)
-    return final, total, digest.hexdigest()
+    raise RuntimeError(
+        "giving up on {} after {} attempts ({})".format(
+            remote.filename, MAX_ATTEMPTS, last_error
+        )
+    )
 
 
 # --- Manifest -------------------------------------------------------------
@@ -581,7 +657,7 @@ def run(
             LOG.info("[%d/%d] downloading %s", index, len(remotes), remote.filename)
             local, size, sha256 = download_to_temp(session, limiter, remote, workdir)
             try:
-                bucket.blob(remote.gcs_path).upload_from_filename(str(local))
+                upload_with_retry(bucket, remote.gcs_path, local)
             finally:
                 local.unlink(missing_ok=True)
 
