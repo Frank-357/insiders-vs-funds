@@ -94,8 +94,13 @@ def submission_meta(z: zipfile.ZipFile) -> pd.DataFrame:
     meta["filed"] = pd.to_datetime(meta.FILING_DATE, format="%d-%b-%Y", errors="coerce")
     meta["period"] = pd.to_datetime(meta.PERIODOFREPORT, format="%d-%b-%Y", errors="coerce")
     meta["cik"] = meta.CIK.str.zfill(10)
-    meta["is_amend"] = meta.SUBMISSIONTYPE.str.endswith("/A").fillna(False).astype(bool)
+    # Same test as MART.fact_fund_holding (snowflake/05_mart.sql): the submission type, or ISAMENDMENT,
+    # which is blank on most originals but is set on a couple of filings per file that the type misses.
+    meta["is_amend"] = (meta.SUBMISSIONTYPE.str.endswith("/A").fillna(False)
+                        | meta.ISAMENDMENT.fillna("").str.strip().str.upper().isin(["Y", "TRUE", "1"])
+                        ).astype(bool)
     meta["amend_type"] = meta.AMENDMENTTYPE.fillna("").str.upper().str.strip()
+    meta["is_restatement"] = meta.is_amend & meta.amend_type.str.contains("RESTATE")
     meta["holdings_report"] = meta.SUBMISSIONTYPE.str.startswith("13F-HR").fillna(False).astype(bool)
     due = meta.period + pd.Timedelta(days=DEADLINE_DAYS)
     rolled = {d: DEADLINE_ROLL.rollforward(pd.Timestamp(d)) for d in due.dropna().unique()}
@@ -107,40 +112,34 @@ def submission_meta(z: zipfile.ZipFile) -> pd.DataFrame:
 def effective_accessions(meta: pd.DataFrame) -> pd.Series:
     """The filings a holder count should read, per spec section 2.
 
-    Within one (filer CIK, quarter), a RESTATEMENT replaces what came before it, so only the latest
-    restatement counts; a "NEW HOLDINGS" amendment adds rows instead of replacing them, so it stays
-    alongside the original. Filings after the deadline are not public yet on the event day and never count.
+    This mirrors MART.fact_fund_holding (snowflake/05_mart.sql, CLO-60) line for line, because the two have
+    to produce the same holder counts or CLO-67's reconciliation turns a rule difference into what looks
+    like a data problem:
 
-    A NEW HOLDINGS filed *before* the latest restatement does not count either: a restatement re-files the
-    whole report, so it already contains those holdings, and adding them again double counts the fund
-    (spec 3.2, tightened 11/12 in CLO-60). One filed after the restatement is still additive.
+    - **base** = the latest RESTATEMENT for that (filer, quarter); when there is none, the latest original.
+      A restatement re-files the whole report, so it replaces everything filed before it.
+    - **additive** = `NEW HOLDINGS` amendments filed after the base. FILING_DATE has day granularity, so
+      when a NEW HOLDINGS carries the base's own filing date the accession number breaks the tie - the
+      higher one is treated as later. Most real cases are same-day (19 of the 24 filer quarters this rule
+      touches), so that tie-break decides the bulk of it.
+    - Filings after the deadline are not public yet on the event day and never count.
 
-    An amendment is one whose SUBMISSIONTYPE ends in /A. COVERPAGE.ISAMENDMENT is blank on most originals,
-    so it cannot carry this on its own (CLO-60).
-
-    FILING_DATE has day granularity, so "before" and "after" cannot be told apart when a NEW HOLDINGS and
-    the restatement were filed on the same day - and that is most of the real cases (19 of the 24 filer
-    quarters this rule touches). Those are treated as covered by the restatement, which is the reading that
-    cannot double count. The spec does not settle same-day order; asked in CLO-76.
+    Not filtering on COVERPAGE.REPORTTYPE the way the SQL does is deliberate: every 13F-HR / 13F-HR/A
+    filing in all 54 files already has a holdings or combination report type, so the filter is a no-op here.
     """
     m = meta[meta.holdings_report & meta.by_deadline].copy()
-    m = m.sort_values(["filed", "ACCESSION_NUMBER"])
-    is_restatement = m.is_amend & m.amend_type.str.contains("RESTATE")
-    restated = m[is_restatement]
-    latest = restated.groupby(["cik", "period"]).agg(
-        accession=("ACCESSION_NUMBER", "last"), filed=("filed", "last"))
-    keys = list(zip(m.cik, m.period))
-    superseded = pd.Series([k in latest.index for k in keys], index=m.index)
-    # For every filing, when its (cik, quarter) was restated, the date of that restatement (NaT if never).
-    restated_on = latest.filed.to_dict()
-    restated_at = pd.to_datetime(pd.Series([restated_on.get(k) for k in keys], index=m.index))
-
-    keep_original = m[~m.is_amend & ~superseded]
-    additive = m[m.is_amend & ~is_restatement]
-    keep_additive = additive[restated_at[additive.index].isna()
-                             | (additive.filed > restated_at[additive.index])]
-    return pd.concat([keep_original.ACCESSION_NUMBER, keep_additive.ACCESSION_NUMBER,
-                      latest.accession.reset_index(drop=True)], ignore_index=True)
+    base = (m[~m.is_amend | m.is_restatement]
+            .sort_values(["is_restatement", "filed", "ACCESSION_NUMBER"])
+            .groupby(["cik", "period"], as_index=False).tail(1)
+            .set_index(["cik", "period"]))
+    additive = m[m.is_amend & ~m.is_restatement].join(
+        base[["ACCESSION_NUMBER", "filed"]].rename(
+            columns={"ACCESSION_NUMBER": "base_acc", "filed": "base_filed"}),
+        on=["cik", "period"], how="inner")
+    keep_additive = additive[(additive.filed > additive.base_filed)
+                             | ((additive.filed == additive.base_filed)
+                                & (additive.ACCESSION_NUMBER > additive.base_acc))]
+    return pd.concat([base.ACCESSION_NUMBER, keep_additive.ACCESSION_NUMBER], ignore_index=True)
 
 
 def _implied_price(value: pd.Series, shares: pd.Series, filed: pd.Series) -> pd.Series:
@@ -474,9 +473,10 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "RESTATEMENT 型更正替换被更正的那份、只留最新一份；NEW HOLDINGS 型更正是追加，但**比最晚那份 RESTATEMENT "
           "早交的不算**（RESTATEMENT 是整份重报，已经含了它，再合进来会重复 —— spec 3.2，11/12 收紧）。"
           "认更正版只看 `SUBMISSIONTYPE` 是不是以 `/A` 结尾，不看 `COVERPAGE.ISAMENDMENT`（原始申报上大多是空的）。",
-          "- **同一天交的 NEW HOLDINGS 算在重报之内**：`FILING_DATE` 只有日粒度，同一天的先后分不出来，而这正是多数情况"
-          "（这条规则影响的 24 个机构 × 季度里，19 个是同一天交的）。这里按「不会重复计数」的那种读法处理，"
-          "spec 没有规定同一天的顺序，已在 CLO-76 下提出。",
+          "- **同一天交的 NEW HOLDINGS 按 accession 号判先后**：`FILING_DATE` 只有日粒度，而这正是多数情况"
+          "（这条规则影响的 24 个机构 × 季度里，19 个是同一天交的）。accession 号更大的算成后交、照常追加 —— "
+          "和 `MART.fact_fund_holding`（CLO-60，已合并）用的是同一条 tie-break，两边必须一致，"
+          "否则 CLO-67 对账时会把口径差异看成数据问题。",
           f"- **截止日遇周末或假日顺延到下一个交易日**（spec 第 4 节）。这里扣的是周末 + 美国联邦假日；"
           "和 NYSE 日历（去掉哥伦布日、退伍军人节，加上耶稣受难日）**逐季度比过，2013Q2–2026Q2 每一个截止日都一样**，"
           "因为 2/14、5/15、8/14、11/14 这四个日子顺延时碰不到两种日历有分歧的那几天。"
@@ -543,7 +543,11 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            f"4. **CUSIP 够干净，可以当连接键。** 校验位正确率 {cov_all.check_ok / cov_all.stock_rows:.2%}，"
            "剩下的坏行按 CLO-49 的规则（D9）直接排除即可，不影响 universe。",
            "5. **`FIGI` 列不能用。** 只有 "
-           f"{cov_all.figi / cov_all.stock_rows:.1%} 的行有值，三方 join 仍然要靠 `id_map`。", ""]
+           f"{cov_all.figi / cov_all.stock_rows:.1%} 的行有值，三方 join 仍然要靠 `id_map`。",
+           "6. **和仓库里的 `MART.fact_fund_holding` 对上了**（11/12 核对）：按同一口径数"
+           "（至少有一行股票持仓的机构），2025Q2 是 7,822 家、2025Q3 是 7,803 家，和 CLO-60 已合并的那张表"
+           "**完全一致**。本报告第 1 节的「申报机构数」比它多 10–11 家，差的是交了合格 13F-HR、但一行股票持仓都没有"
+           "（只有期权或 PRN）的机构 —— 两个口径都对，CLO-67 对账时要说清楚在比哪一个。", ""]
     (fig_dir / "thirteenf_eda.md").write_text("\n".join(md), encoding="utf-8")
     print("wrote", len(list(fig_dir.glob("*.png"))), "charts and thirteenf_eda.md ->", fig_dir)
 

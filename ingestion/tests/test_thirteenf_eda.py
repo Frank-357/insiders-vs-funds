@@ -96,9 +96,36 @@ def test_restatement_replaces_the_original(tmp_path):
     assert ("037833100", "0000000002") in held and ("594918104", "0000000002") in held
 
 
+def test_same_day_new_holdings_breaks_the_tie_on_accession(tmp_path):
+    """MART.fact_fund_holding treats a same-day NEW HOLDINGS with a higher accession as filed later, so it
+    is still additive. The EDA has to agree or CLO-67's reconciliation will not line up."""
+    day = date(2026, 1, 10)
+    q4 = date(2025, 12, 31)
+    z = make_zip(tmp_path / "h_form13f.zip",
+                 [sub_row("h1", date(2026, 1, 2), "0000000001", period=q4),
+                  sub_row("h3", day, "0000000001", period=q4, subtype="13F-HR/A"),   # the restatement
+                  sub_row("h4", day, "0000000001", period=q4, subtype="13F-HR/A")],  # same day, higher acc
+                 [cover_row("h1"), cover_row("h3", "RESTATEMENT", "Y"),
+                  cover_row("h4", "NEW HOLDINGS", "Y")],
+                 [info_row("h1", APPLE, 1000, 10), info_row("h3", MSFT, 2000, 20),
+                  info_row("h4", "68389X105", 3000, 30)])
+    assert set(eda.aggregate_file(z)["pairs"].cusip) == {MSFT, "68389X105"}
+
+
+def test_isamendment_flag_also_marks_an_amendment(tmp_path):
+    """A couple of filings per file say 13F-HR but set ISAMENDMENT = Y; the SQL counts those as amendments."""
+    z = make_zip(tmp_path / "i_form13f.zip",
+                 [sub_row("i1", ON_TIME, "0000000001"),
+                  sub_row("i2", date(2025, 8, 5), "0000000001")],                  # plain 13F-HR ...
+                 [cover_row("i1"), cover_row("i2", "RESTATEMENT", "Y")],           # ... but flagged + typed
+                 [info_row("i1", APPLE, 1000, 10), info_row("i2", MSFT, 2000, 20)])
+    # the flagged one is the latest restatement, so it replaces the original
+    assert set(eda.aggregate_file(z)["pairs"].cusip) == {MSFT}
+
+
 def test_new_holdings_before_the_restatement_does_not_count(tmp_path):
-    """spec 3.2 (11/12): a restatement re-files the whole report, so a NEW HOLDINGS filed before it is
-    already inside it and must not be added again; one filed after it still is."""
+    """spec 3.2 (11/12): a restatement re-files the whole report, so a NEW HOLDINGS filed strictly before it
+    is already inside it and must not be added again; one filed after it still is."""
     early, restate, late = date(2026, 1, 5), date(2026, 1, 10), date(2026, 1, 20)
     q4 = date(2025, 12, 31)                                   # due 2026-02-17, so all three are on time
     z = make_zip(tmp_path / "g_form13f.zip",
