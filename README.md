@@ -102,6 +102,54 @@ Requests carry `SEC_USER_AGENT` from `.env` and are capped at 5 per second
 (SEC allows 10). `429` and `5xx` responses and timeouts are retried up to 5
 times with exponential backoff.
 
+### Staging for Snowflake (CLO-37)
+
+Snowflake's `COPY` cannot read a `.zip`. `ingestion/sec_stage.py` reads a raw
+zip back out of GCS, writes every table it contains as a gzip TSV, and uploads
+them to `gs://$GCS_BUCKET/staged/<source>/<period>/<TABLE>.tsv.gz`.
+
+```bash
+# List the zips that would be staged.
+./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3 --dry-run
+
+# Stage every table in two quarters.
+./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3 --period 2025q4
+
+# Stage one table only.
+./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2024q4 --only SUBMISSION
+```
+
+| Flag | Meaning |
+|---|---|
+| `--source` | `form345`, `13f` or `fsn` (required) |
+| `--period` | period directory under `raw/<source>/`; repeat for more than one (required) |
+| `--only TABLE` | only stage this table; repeat for more than one |
+| `--dry-run` | list the zips and exit, staging nothing |
+| `--force` | re-stage tables that are already in the staged manifest |
+| `--verbose` | debug logging |
+
+The output is what the CLO-37 handover agreed on: gzip TSV, UTF-8, header on
+the first line, SEC's own column names, which Snowflake reads with
+`FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1)`. The bytes
+are passed through unchanged — no re-encoding, no quoting, no renaming — and
+the gzip header carries neither a timestamp nor a path, so staging the same
+member twice gives the same sha256.
+
+Which raw zips exist comes from `manifests/<source>.jsonl`, not from listing
+the bucket, so a period that was never downloaded fails with the list of
+periods that were. Every table that lands is recorded in
+`manifests/staged_<source>.jsonl` (fields: `source`, `period`, `table`, `rows`,
+`columns`, `ragged_rows`, `raw_bytes`, `gz_bytes`, `sha256`, `source_zip`,
+`staged_at_utc`, `gcs_uri`), and a re-run skips a table when the manifest knows
+it *and* the object in GCS has the same size.
+
+Two checks run on every table. The uncompressed byte count has to match what
+the zip's own directory says the member is, which catches a truncated read. And
+`rows` counts lines, which is what `COPY` counts too, so the number in the
+manifest is directly comparable with the row count after loading;
+`ragged_rows` counts data lines whose field count differs from the header,
+which is the warning sign that a field contained a stray tab or newline.
+
 Run the tests with:
 
 ```bash
