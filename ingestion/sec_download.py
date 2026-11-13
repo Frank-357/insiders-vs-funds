@@ -53,6 +53,7 @@ STREAM_ERRORS = (
     requests.exceptions.ConnectionError,
     requests.exceptions.Timeout,
 )
+UPLOAD_TIMEOUT_SECONDS = 600    # per upload call; the library's own default of 120s is short for 500 MB
 
 # --- Sources --------------------------------------------------------------
 
@@ -400,6 +401,50 @@ def expected_body_bytes(headers) -> Optional[int]:
         return None
 
 
+def upload_with_retry(bucket, gcs_path: str, local: Path) -> None:
+    """Upload one file to GCS, starting the upload over if the connection drops.
+
+    google-cloud-storage retries inside a single call, but only until its own timeout, and then raises
+    RetryError. A resumable upload of a 500 MB file on a link that resets hits that (CLO-35), and because
+    the whole run died there, everything already downloaded in that pass was thrown away too.
+    """
+    # Imported late for the same reason `storage` is, in run() below.
+    from google.api_core.exceptions import GoogleAPIError
+    from google.auth.exceptions import GoogleAuthError
+
+    # A dropped connection on the way to GCS surfaces as one of these, depending on how far it got:
+    # RetryError (a GoogleAPIError) when the upload itself was reset, TransportError (a GoogleAuthError)
+    # when the credential refresh was.
+    upload_errors = (GoogleAPIError, GoogleAuthError, requests.exceptions.RequestException)
+
+    last_error: Optional[str] = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            bucket.blob(gcs_path).upload_from_filename(str(local), timeout=UPLOAD_TIMEOUT_SECONDS)
+            return
+        except upload_errors as exc:
+            last_error = "{}: {}".format(type(exc).__name__, exc)
+
+        if attempt == MAX_ATTEMPTS:
+            break
+        delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+        LOG.warning(
+            "attempt %d/%d failed to upload %s (%s); retrying in %.0fs",
+            attempt,
+            MAX_ATTEMPTS,
+            gcs_path,
+            last_error,
+            delay,
+        )
+        time.sleep(delay)
+
+    raise RuntimeError(
+        "giving up on uploading {} after {} attempts ({})".format(
+            gcs_path, MAX_ATTEMPTS, last_error
+        )
+    )
+
+
 def download_to_temp(
     session: requests.Session, limiter: RateLimiter, remote: RemoteFile, workdir: Path
 ) -> Tuple[Path, int, str]:
@@ -612,7 +657,7 @@ def run(
             LOG.info("[%d/%d] downloading %s", index, len(remotes), remote.filename)
             local, size, sha256 = download_to_temp(session, limiter, remote, workdir)
             try:
-                bucket.blob(remote.gcs_path).upload_from_filename(str(local))
+                upload_with_retry(bucket, remote.gcs_path, local)
             finally:
                 local.unlink(missing_ok=True)
 

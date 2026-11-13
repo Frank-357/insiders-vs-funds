@@ -423,3 +423,56 @@ def test_download_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
     assert session.gets == attempts
     assert not list(tmp_path.glob("*.part"))
     assert not (tmp_path / "x.zip").exists()                  # never looks like a finished file
+
+
+# --- upload_with_retry: a connection that drops on the way to GCS ---------
+# CLO-35: with the download fixed, the run then died in upload_from_filename with
+# RetryError after a reset. One upload failing used to kill the whole pass, and
+# every file it had already downloaded in that pass was deleted unuploaded.
+
+from google.api_core.exceptions import RetryError  # noqa: E402
+
+from sec_download import upload_with_retry  # noqa: E402
+
+
+class FakeBlob:
+    def __init__(self, parent, fail_times):
+        self.parent = parent
+        self.fail_times = fail_times
+
+    def upload_from_filename(self, path, timeout=None):
+        self.parent.calls.append((path, timeout))
+        if len(self.parent.calls) <= self.fail_times:
+            raise RetryError("Timeout of 120.0s exceeded", cause=ConnectionResetError(54, "reset"))
+
+
+class FakeBucket:
+    def __init__(self, fail_times=0):
+        self.fail_times = fail_times
+        self.calls = []
+
+    def blob(self, path):
+        return FakeBlob(self, self.fail_times)
+
+
+def test_upload_retries_a_reset_connection(tmp_path, monkeypatch):
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    local = tmp_path / "x.zip"
+    local.write_bytes(BODY)
+    bucket = FakeBucket(fail_times=2)
+
+    upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
+
+    assert len(bucket.calls) == 3                             # two resets, then it lands
+    assert all(timeout == 600 for _, timeout in bucket.calls)  # not the library's 120s default
+
+
+def test_upload_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    local = tmp_path / "x.zip"
+    local.write_bytes(BODY)
+    bucket = FakeBucket(fail_times=99)
+
+    with pytest.raises(RuntimeError, match="giving up on uploading raw/fsn/2016q1/x.zip"):
+        upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
+    assert len(bucket.calls) == 5                             # MAX_ATTEMPTS
