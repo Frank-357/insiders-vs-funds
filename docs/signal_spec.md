@@ -59,8 +59,9 @@ v1 的门槛（`signals.yaml` 的 `fund_buying`）不变：**持有机构数**�
 - 只算股票持仓：`SSHPRNAMTTYPE = 'SH'`，并且 `PUTCALL` 为空。持有看涨 / 看跌期权不等于持有股票。
 - **只算事件日当时已经公开的申报**：申报日 ≤ 事件日（季度末 + 45 天，落在周末或假日顺延；SEC 的截止日也是这样顺延的，在截止那天按时交的要算进来）。迟交的申报和之后的更正版这时候还看不到，算进来就是偷看未来。注意 SEC 的 13F 文件按**申报日**切，迟交的会落在后一个文件里（CLO-34），筛选时按 `PERIODOFREPORT` + 申报日，不要假设一期 = 一个文件。
 - **更正版**：截止日之前交的 `13F-HR/A`，`AMENDMENTTYPE = RESTATEMENT` 的替换原来那份；`NEW HOLDINGS` 的是补充，和原来那份合在一起算。
-  - 认更正版看 `SUBMISSIONTYPE = '13F-HR/A'`。`COVERPAGE.ISAMENDMENT` 在原始申报上大多是空的，不能单独用（CLO-60）。
-  - 有好几份 RESTATEMENT 时，用截止日前最晚的那份。**比它早交的 `NEW HOLDINGS` 不算**：RESTATEMENT 是把整份报告重报一遍，应该已经包含了之前补充的持仓，再合进来会重复。比它晚交的 `NEW HOLDINGS` 照常合进去。2025Q3 只有 1 家机构碰到这种情况（CLO-60，11/12 Frank 定）。
+  - **怎么认更正版**：`SUBMISSIONTYPE = '13F-HR/A'`，**或者** `COVERPAGE.ISAMENDMENT = Y`，有一个说是更正就算更正。`ISAMENDMENT` 在原始申报上大多是空的，空的不代表是原件，所以不能只看它。每个文件有 1–2 份表格类型是 `13F-HR`、却勾了 `ISAMENDMENT = Y` 的，按更正版处理（和 `snowflake/05_mart.sql` 一致；CLO-60、CLO-76）。
+  - 有好几份 RESTATEMENT 时，用截止日前最晚的那份。**比它早交的 `NEW HOLDINGS` 不算**：RESTATEMENT 是把整份报告重报一遍，应该已经包含了之前补充的持仓，再合进来会重复。比它晚交的 `NEW HOLDINGS` 照常合进去。2025Q3 只有 1 家机构碰到这种情况（CLO-60，11/12 Frank 定）。没有 RESTATEMENT 时，用截止日前最晚的那份原件。
+  - **同一天交的怎么分先后**：`FILING_DATE` 只记到天。`NEW HOLDINGS` 和 RESTATEMENT 同一天交的，按 accession number 比，编号大的算后交（编号最后一段是交件方的流水号，按提交顺序递增）。所以同一天、编号比 RESTATEMENT 大的 `NEW HOLDINGS` 照常合进去，编号小的不算。全部历史里这条规则会碰到 24 个（机构 × 季度），19 个是同一天交的；24 个里有 18 个，涉及的那份 `NEW HOLDINGS` 含有 RESTATEMENT 里没有的股票，一律不算会漏掉这些持仓（CLO-76 实测，11/13 Frank 定）。
 - 上季度的持有机构数，用上季度事件日之前公开的申报（同样的规则）。
 - **两个季度按公司（CIK）接起来**：本季和上季各用自己那个季度的主 CUSIP（D10）数机构，再按 CIK 配对算增长率。不要按同一个 CUSIP 配对：CUSIP 换了（比如反向拆股后发了新 CUSIP），按 CUSIP 算会得到接近 −100% 的增长，被错分到"基金没买"。
 - **持有机构数只从 `fact_fund_holding` 来**（按上面的规则建）。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，口径不一样，不能拿来当信号。
