@@ -9,7 +9,14 @@ contains as a gzip TSV, and uploads them to::
 
 The layout and format are the Cycle 2 handover agreed on CLO-37: gzip TSV,
 UTF-8, header on the first line, SEC's own column names, which Snowflake reads
-with ``FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\\t' SKIP_HEADER = 1)``.
+with::
+
+    FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\\t' SKIP_HEADER = 1
+                   ESCAPE_UNENCLOSED_FIELD = NONE FIELD_OPTIONALLY_ENCLOSED_BY = NONE)
+
+The last two matter: SEC's text contains backslashes and Snowflake treats ``\\``
+as an escape character by default, so a field ending in one swallows the next
+tab. ``snowflake/01_raw_copy.sql`` loads with exactly this format.
 
 Usage::
 
@@ -131,10 +138,14 @@ def convert_member(reader: BinaryIO, writer: BinaryIO) -> TableStats:
     """Copy a TSV stream into ``writer``, counting what went through.
 
     Rows are counted by line, which is the same thing COPY counts: with
-    ``FIELD_DELIMITER = '\\t'`` and no enclosing character, Snowflake ends a
-    record at every newline. So a row count here that matches the one CLO-59
-    sees after COPY means nothing was lost, and ``ragged_rows`` is the warning
-    sign if a field ever did contain a stray newline or tab.
+    ``FIELD_DELIMITER = '\\t'``, ``FIELD_OPTIONALLY_ENCLOSED_BY = NONE`` and
+    ``ESCAPE_UNENCLOSED_FIELD = NONE``, Snowflake ends a record at every
+    newline. So a row count here that matches the one CLO-59 sees after COPY
+    means nothing was lost, and ``ragged_rows`` is the warning sign if a field
+    ever did contain a stray newline or tab. Without
+    ``ESCAPE_UNENCLOSED_FIELD = NONE`` the two counts can disagree: SEC's text
+    has backslashes in it, and a field ending in one would escape the delimiter
+    that follows.
 
     Bytes are passed through unchanged: no re-encoding, no quoting, no column
     renaming. The only transformation is the gzip wrapper around ``writer``.
@@ -206,6 +217,10 @@ class StagedEntry:
     source_zip: str
     staged_at_utc: str
     gcs_uri: str
+    # sha256 of the raw zip this table came out of, copied from the download manifest, so a
+    # re-downloaded zip re-stages instead of being skipped (PR #27 review). Defaults to empty
+    # so manifest lines written before this field still load; those fall back to the size check.
+    source_sha256: str = ""
 
     @property
     def key(self) -> str:
@@ -285,16 +300,47 @@ def zips_for_period(records: Sequence[dict], period: str) -> List[dict]:
         raise KeyError(
             "manifest has no zip for period {!r}; it has {}".format(period, ", ".join(periods))
         )
+    # The staged manifest is keyed by period/TABLE, not by which zip a table came from, so a
+    # second zip for the same period would be staged into the same object names and silently
+    # skipped as "already staged". The downloader only ever produces one zip per period, so
+    # stop rather than guess what the right merge is (PR #27 review).
+    if len(hits) > 1:
+        names = ", ".join(sorted(str(record.get("filename")) for record in hits))
+        raise ValueError(
+            "manifest has {} zips for period {!r} ({}); staging keys tables by period, so it "
+            "cannot tell them apart. Stage them under separate periods, or teach "
+            "staged_path() about the zip name.".format(len(hits), period, names)
+        )
     return hits
 
 
 # --- Orchestration --------------------------------------------------------
 
 
-def already_staged(bucket, manifest: StagedManifest, period: str, table: str) -> bool:
-    """True when the manifest has this table and GCS agrees on its size."""
+def already_staged(
+    bucket,
+    manifest: StagedManifest,
+    period: str,
+    table: str,
+    source_sha256: str = "",
+) -> bool:
+    """True when the manifest has this table, GCS agrees on its size, and the raw zip is the same one.
+
+    ``source_sha256`` is the sha256 the download manifest has for the zip right now. When it
+    differs from the one recorded at staging time, the raw file was re-downloaded and what is
+    staged is out of date. Entries written before the field existed carry an empty string and
+    keep the old size-only behaviour.
+    """
     entry = manifest.get(period, table)
     if entry is None:
+        return False
+    if entry.source_sha256 and source_sha256 and entry.source_sha256 != source_sha256:
+        LOG.warning(
+            "%s/%s came from a different %s (raw zip sha256 changed); re-staging",
+            period,
+            table,
+            entry.source_zip,
+        )
         return False
     blob = bucket.get_blob(staged_path(entry.source, period, table))
     if blob is None:
@@ -341,7 +387,9 @@ def stage_zip(
             LOG.info("%s: %d table(s) to stage", record["filename"], len(members))
             for index, member in enumerate(members, start=1):
                 table = table_name(member)
-                if not force and already_staged(bucket, manifest, period, table):
+                if not force and already_staged(
+                    bucket, manifest, period, table, source_sha256=record.get("sha256", "")
+                ):
                     LOG.info("[%d/%d] skip %s (already staged)", index, len(members), table)
                     continue
 
@@ -369,6 +417,7 @@ def stage_zip(
                     source_zip="gs://{}/{}".format(bucket.name, gcs_path),
                     staged_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     gcs_uri="gs://{}/{}".format(bucket.name, target),
+                    source_sha256=record.get("sha256", ""),
                 )
                 manifest.add(entry)
                 manifest.save()

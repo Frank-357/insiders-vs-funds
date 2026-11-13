@@ -130,7 +130,15 @@ them to `gs://$GCS_BUCKET/staged/<source>/<period>/<TABLE>.tsv.gz`.
 
 The output is what the CLO-37 handover agreed on: gzip TSV, UTF-8, header on
 the first line, SEC's own column names, which Snowflake reads with
-`FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1)`. The bytes
+```
+FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1
+               ESCAPE_UNENCLOSED_FIELD = NONE FIELD_OPTIONALLY_ENCLOSED_BY = NONE)
+```
+
+The last two options are not optional: SEC's text contains backslashes, and
+Snowflake treats `\` as an escape character by default, so a field ending in one
+swallows the following tab. `snowflake/01_raw_copy.sql` loads with exactly this
+format, and "rows here == records COPY reports" only holds with it. The bytes
 are passed through unchanged — no re-encoding, no quoting, no renaming — and
 the gzip header carries neither a timestamp nor a path, so staging the same
 member twice gives the same sha256.
