@@ -472,7 +472,10 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "- **持有机构数**：只算股票持仓行（`PUTCALL` 为空、`SSHPRNAMTTYPE` = SH），同一 CUSIP 按申报人 CIK 去重，"
           "RESTATEMENT 型更正替换被更正的那份、只留最新一份；NEW HOLDINGS 型更正是追加，但**比最晚那份 RESTATEMENT "
           "早交的不算**（RESTATEMENT 是整份重报，已经含了它，再合进来会重复 —— spec 3.2，11/12 收紧）。"
-          "认更正版只看 `SUBMISSIONTYPE` 是不是以 `/A` 结尾，不看 `COVERPAGE.ISAMENDMENT`（原始申报上大多是空的）。",
+          "认更正版看 `SUBMISSIONTYPE = '13F-HR/A'` **或** `COVERPAGE.ISAMENDMENT = Y`，有一个说是更正就算"
+          "（和 `MART.fact_fund_holding` 一致；spec 3.2 已于 11/13 改成同一条）。"
+          "全部 54 个文件里「类型是 `13F-HR`、却勾了 `ISAMENDMENT`」的申报共 **41 份**，`AMENDMENTTYPE` 全部有值"
+          "（25 份 RESTATEMENT、16 份 NEW HOLDINGS），没有空值。",
           "- **同一天交的 NEW HOLDINGS 按 accession 号判先后**：`FILING_DATE` 只有日粒度，而这正是多数情况"
           "（这条规则影响的 24 个机构 × 季度里，19 个是同一天交的）。accession 号更大的算成后交、照常追加 —— "
           "和 `MART.fact_fund_holding`（CLO-60，已合并）用的是同一条 tie-break，两边必须一致，"
@@ -547,7 +550,17 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            "6. **和仓库里的 `MART.fact_fund_holding` 对上了**（11/12 核对）：按同一口径数"
            "（至少有一行股票持仓的机构），2025Q2 是 7,822 家、2025Q3 是 7,803 家，和 CLO-60 已合并的那张表"
            "**完全一致**。本报告第 1 节的「申报机构数」比它多 10–11 家，差的是交了合格 13F-HR、但一行股票持仓都没有"
-           "（只有期权或 PRN）的机构 —— 两个口径都对，CLO-67 对账时要说清楚在比哪一个。", ""]
+           "（只有期权或 PRN）的机构 —— 两个口径都对，CLO-67 对账时要说清楚在比哪一个。",
+           "7. **有 16 个（机构 × 季度）整个掉出 universe，这是目前口径的一个已知缺口**（11/13 查，"
+           "Frank 在 CLO-76 下问「13F-HR 却勾了 ISAMENDMENT 的那些申报 `AMENDMENTTYPE` 是什么」时顺带查出来的）。"
+           "这 16 份申报的 `SUBMISSIONTYPE` 是 `13F-HR`、勾了 `ISAMENDMENT`、`AMENDMENTTYPE` 是 `NEW HOLDINGS`，"
+           "而且是该机构该季度**唯一**的一份申报。按 spec 3.2，NEW HOLDINGS 是「追加」，必须挂在一份 base 上；"
+           "这些没有 base，于是整份被丢掉，机构从该季度消失。涉及两家机构："
+           "Brave Asset Management（2014Q1–2016Q3 连续 11 个季度）和 Nova Wealth Management"
+           "（2025Q2–2026Q2 连续 5 个季度），合计 **7,766 行**股票持仓。"
+           "**check-in 的两个季度各少一家**：2025Q2 少 Nova 的 743 行（$1.36 亿）、2025Q3 少 588 行（$1.42 亿）。"
+           "`MART.fact_fund_holding` 用的是同一条规则，所以仓库里也少了同样这几家 —— 两边一致，"
+           "但两边都少。要不要把「没有 base 的 NEW HOLDINGS 当成这个季度的 base」写进 spec，等 Frank 定。", ""]
     (fig_dir / "thirteenf_eda.md").write_text("\n".join(md), encoding="utf-8")
     print("wrote", len(list(fig_dir.glob("*.png"))), "charts and thirteenf_eda.md ->", fig_dir)
 
