@@ -78,3 +78,26 @@ gcloud sql instances list --project=<GCP_PROJECT_ID>                            
 
 - Claude 要能读 Linear（连上 Linear 的 MCP）和 GitHub（`gh auth login`）。
 - 第一次在这个 repo 里用 Claude，可以问它"CIK 怎么存？"。它答出"补零到 10 位的字符串"，就说明它读到了 `CLAUDE.md`。
+
+## 6. 每日快照的定时任务（macOS，CLO-36）
+
+`companyfacts.zip` 和 `company_tickers(_exchange).json` 要每天存一份，因为 ticker 文件只有当前的对应关系，不每天存就看不到变化（实测 `company_tickers.json` 四天里就变了）。
+
+只有需要在自己机器上跑这个日常快照的人要装，目前是 Xinran。
+
+```bash
+ingestion/launchd/install_daily_snapshot.sh            # 装 / 重装
+ingestion/launchd/install_daily_snapshot.sh --status   # 看状态、runs、last exit code
+ingestion/launchd/install_daily_snapshot.sh --remove    # 停掉
+```
+
+脚本把 `ingestion/launchd/com.team6.sec-daily-snapshot.plist.template` 里的 `__REPO_ROOT__` 换成你这份 checkout 的路径，写到 `~/Library/LaunchAgents/`，再 `launchctl bootstrap` 加载。装完可以立刻冒烟测试一次（同一个 UTC 日期下三个文件都会 skip，不会重复下载）：
+
+```bash
+launchctl kickstart gui/$(id -u)/com.team6.sec-daily-snapshot && sleep 5 && tail -5 data/logs/daily_snapshot.log
+```
+
+- **每天 19:00 本地时间跑**，不是早上。快照目录按 **UTC 日期**命名（`raw/daily/<YYYY-MM-DD>/`），19:00 CST = 次日 01:00 UTC，所以一天正好一个新目录；定在白天的话，当天那次会和前一晚落进同一个 UTC 日期，被 manifest 整个 skip。
+- **用 launchd 不用 cron**：笔记本休眠时错过的触发，launchd 会在唤醒后补跑一次，cron 不会。
+- 日志在 `data/logs/daily_snapshot.log`（`data/` 在 `.gitignore` 里）。失败了看这里，`--status` 的 `last exit code` 也会显示。
+- **局限**：这是单台笔记本上的定时任务，关机就不跑。真正的自动化是 CLO-38（Docker + Cloud Run Job），这条只是撑到那之前。

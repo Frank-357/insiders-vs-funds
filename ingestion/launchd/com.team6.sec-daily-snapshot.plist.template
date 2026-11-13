@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  CLO-36 / P2-4: keep one companyfacts + ticker snapshot per day.
+
+  Install with ingestion/launchd/install_daily_snapshot.sh, which replaces
+  __REPO_ROOT__ with this checkout's path. Do not edit the installed copy in
+  ~/Library/LaunchAgents directly: re-running the installer overwrites it.
+
+  This is a stop-gap for one laptop. The real scheduler is CLO-38
+  (Docker + Cloud Run Job), which runs whether or not a laptop is awake.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.team6.sec-daily-snapshot</string>
+
+    <!-- sec_download.py reads .env and writes logs relative to the repo root. -->
+    <key>WorkingDirectory</key>
+    <string>__REPO_ROOT__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__REPO_ROOT__/.venv/bin/python</string>
+        <string>ingestion/sec_download.py</string>
+        <string>--source</string>
+        <string>daily</string>
+    </array>
+
+    <!--
+      19:00 local time, deliberately in the evening.
+
+      Snapshot folders are named by UTC date (raw/daily/<YYYY-MM-DD>/), so a
+      19:00 US-Central run files under the next UTC day and every run gets its
+      own folder. A daytime schedule would share a UTC date with the previous
+      evening's run, and the manifest would skip all three files.
+
+      launchd runs a missed StartCalendarInterval once the Mac wakes; cron
+      does not. That is why this is a LaunchAgent and not a crontab line.
+    -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>19</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <!-- Loading the agent should not fire a download; the schedule decides. -->
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>__REPO_ROOT__/data/logs/daily_snapshot.log</string>
+    <key>StandardErrorPath</key>
+    <string>__REPO_ROOT__/data/logs/daily_snapshot.log</string>
+</dict>
+</plist>
