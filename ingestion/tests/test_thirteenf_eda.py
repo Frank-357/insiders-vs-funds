@@ -96,6 +96,26 @@ def test_restatement_replaces_the_original(tmp_path):
     assert ("037833100", "0000000002") in held and ("594918104", "0000000002") in held
 
 
+def test_new_holdings_before_the_restatement_does_not_count(tmp_path):
+    """spec 3.2 (11/12): a restatement re-files the whole report, so a NEW HOLDINGS filed before it is
+    already inside it and must not be added again; one filed after it still is."""
+    early, restate, late = date(2026, 1, 5), date(2026, 1, 10), date(2026, 1, 20)
+    q4 = date(2025, 12, 31)                                   # due 2026-02-17, so all three are on time
+    z = make_zip(tmp_path / "g_form13f.zip",
+                 [sub_row("g1", date(2026, 1, 2), "0000000001", period=q4),
+                  sub_row("g2", early, "0000000001", period=q4, subtype="13F-HR/A"),
+                  sub_row("g3", restate, "0000000001", period=q4, subtype="13F-HR/A"),
+                  sub_row("g4", late, "0000000001", period=q4, subtype="13F-HR/A")],
+                 [cover_row("g1"), cover_row("g2", "NEW HOLDINGS", "Y"),
+                  cover_row("g3", "RESTATEMENT", "Y"), cover_row("g4", "NEW HOLDINGS", "Y")],
+                 [info_row("g1", APPLE, 1000, 10),            # original: restated away
+                  info_row("g2", "88160R101", 1000, 10),      # NEW HOLDINGS before it: inside the restatement
+                  info_row("g3", MSFT, 2000, 20),             # the restatement itself
+                  info_row("g4", "68389X105", 3000, 30)])     # NEW HOLDINGS after it: still additive
+    held = set(eda.aggregate_file(z)["pairs"].cusip)
+    assert held == {MSFT, "68389X105"}
+
+
 def test_options_and_prn_are_left_out(tmp_path):
     z = make_zip(tmp_path / "c_form13f.zip",
                  [sub_row("c1", ON_TIME, "0000000001")],

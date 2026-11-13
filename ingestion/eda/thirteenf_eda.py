@@ -41,9 +41,12 @@ INFO_COLS = ["ACCESSION_NUMBER", "NAMEOFISSUER", "CUSIP", "FIGI", "VALUE", "SSHP
 
 DEADLINE_DAYS = 45              # 13F is due 45 days after the quarter end (spec D2/D4; event day = quarter end + 45)
 DATA_START = pd.Timestamp("2013-06-30")    # first quarter the 13F data sets cover; earlier quarters only appear as amendments
-# A deadline landing on a weekend or holiday rolls to the next business day, which the spec requires for the
-# event day too ("截止日按顺延后的事件日", CLO-70). This deducts weekends and US federal holidays; the NYSE's
-# own calendar (it closes on Good Friday, opens on Columbus and Veterans Day) is dim_date's job in CLO-60.
+# A deadline landing on a weekend or holiday rolls to the next trading day, which the spec requires for the
+# event day too (section 4). This deducts weekends and US federal holidays rather than reading the NYSE
+# calendar, and for 13F deadlines the two agree exactly: checked every quarter from 2013Q2 to 2026Q2 against
+# a calendar that drops Columbus and Veterans Day (NYSE trades) and adds Good Friday (NYSE closes), and no
+# deadline moved. The four deadline dates (Feb 14, May 15, Aug 14, Nov 14) never roll into a day where the
+# two calendars differ. The rolled dates also match the seven quarters spec section 4 lists for 2017Q4-2025Q3.
 DEADLINE_ROLL = pd.offsets.CustomBusinessDay(calendar=USFederalHolidayCalendar())
 UNIT_SWITCH = pd.Timestamp("2023-01-03")   # filings from this date report VALUE in dollars, before it in $1,000s
 HIST_STEPS_PER_DECADE = 20      # implied prices bucketed by round(log10(price) * 20): a pooled median within ~6%
@@ -107,18 +110,37 @@ def effective_accessions(meta: pd.DataFrame) -> pd.Series:
     Within one (filer CIK, quarter), a RESTATEMENT replaces what came before it, so only the latest
     restatement counts; a "NEW HOLDINGS" amendment adds rows instead of replacing them, so it stays
     alongside the original. Filings after the deadline are not public yet on the event day and never count.
+
+    A NEW HOLDINGS filed *before* the latest restatement does not count either: a restatement re-files the
+    whole report, so it already contains those holdings, and adding them again double counts the fund
+    (spec 3.2, tightened 11/12 in CLO-60). One filed after the restatement is still additive.
+
+    An amendment is one whose SUBMISSIONTYPE ends in /A. COVERPAGE.ISAMENDMENT is blank on most originals,
+    so it cannot carry this on its own (CLO-60).
+
+    FILING_DATE has day granularity, so "before" and "after" cannot be told apart when a NEW HOLDINGS and
+    the restatement were filed on the same day - and that is most of the real cases (19 of the 24 filer
+    quarters this rule touches). Those are treated as covered by the restatement, which is the reading that
+    cannot double count. The spec does not settle same-day order; asked in CLO-76.
     """
     m = meta[meta.holdings_report & meta.by_deadline].copy()
     m = m.sort_values(["filed", "ACCESSION_NUMBER"])
-    is_restatement = m.amend_type.str.contains("RESTATE")
-    restated = m[m.is_amend & is_restatement]
-    latest_restatement = restated.groupby(["cik", "period"]).ACCESSION_NUMBER.last()
-    superseded = pd.MultiIndex.from_frame(m[["cik", "period"]]).isin(set(latest_restatement.index))
+    is_restatement = m.is_amend & m.amend_type.str.contains("RESTATE")
+    restated = m[is_restatement]
+    latest = restated.groupby(["cik", "period"]).agg(
+        accession=("ACCESSION_NUMBER", "last"), filed=("filed", "last"))
+    keys = list(zip(m.cik, m.period))
+    superseded = pd.Series([k in latest.index for k in keys], index=m.index)
+    # For every filing, when its (cik, quarter) was restated, the date of that restatement (NaT if never).
+    restated_on = latest.filed.to_dict()
+    restated_at = pd.to_datetime(pd.Series([restated_on.get(k) for k in keys], index=m.index))
 
     keep_original = m[~m.is_amend & ~superseded]
-    keep_additive = m[m.is_amend & ~is_restatement]
+    additive = m[m.is_amend & ~is_restatement]
+    keep_additive = additive[restated_at[additive.index].isna()
+                             | (additive.filed > restated_at[additive.index])]
     return pd.concat([keep_original.ACCESSION_NUMBER, keep_additive.ACCESSION_NUMBER,
-                      latest_restatement.reset_index(drop=True)], ignore_index=True)
+                      latest.accession.reset_index(drop=True)], ignore_index=True)
 
 
 def _implied_price(value: pd.Series, shares: pd.Series, filed: pd.Series) -> pd.Series:
@@ -449,7 +471,16 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           f"- **机构数（45 天内）**：`SUBMISSIONTYPE` 以 `13F-HR` 开头、且申报日 ≤ 季度末 + {DEADLINE_DAYS} 天的申报里，"
           "不重复的申报人 CIK 数。超期申报在事件日那天还看不到，不算（spec D2/D4）。",
           "- **持有机构数**：只算股票持仓行（`PUTCALL` 为空、`SSHPRNAMTTYPE` = SH），同一 CUSIP 按申报人 CIK 去重，"
-          "RESTATEMENT 型更正替换被更正的那份、只留最新一份，NEW HOLDINGS 型更正是追加、和原件并存。",
+          "RESTATEMENT 型更正替换被更正的那份、只留最新一份；NEW HOLDINGS 型更正是追加，但**比最晚那份 RESTATEMENT "
+          "早交的不算**（RESTATEMENT 是整份重报，已经含了它，再合进来会重复 —— spec 3.2，11/12 收紧）。"
+          "认更正版只看 `SUBMISSIONTYPE` 是不是以 `/A` 结尾，不看 `COVERPAGE.ISAMENDMENT`（原始申报上大多是空的）。",
+          "- **同一天交的 NEW HOLDINGS 算在重报之内**：`FILING_DATE` 只有日粒度，同一天的先后分不出来，而这正是多数情况"
+          "（这条规则影响的 24 个机构 × 季度里，19 个是同一天交的）。这里按「不会重复计数」的那种读法处理，"
+          "spec 没有规定同一天的顺序，已在 CLO-76 下提出。",
+          f"- **截止日遇周末或假日顺延到下一个交易日**（spec 第 4 节）。这里扣的是周末 + 美国联邦假日；"
+          "和 NYSE 日历（去掉哥伦布日、退伍军人节，加上耶稣受难日）**逐季度比过，2013Q2–2026Q2 每一个截止日都一样**，"
+          "因为 2/14、5/15、8/14、11/14 这四个日子顺延时碰不到两种日历有分歧的那几天。"
+          "算出来需要顺延的季度，和 spec 第 4 节列的 2017Q4–2025Q3 那 7 个完全吻合。",
           f"- **隐含价格** = `VALUE ÷ SSHPRNAMT`。2023-01-03 之前申报的 `VALUE` 单位是千美元，这里统一乘 1000 换成美元；"
           f"中位数用 log10 分桶（每十倍 {HIST_STEPS_PER_DECADE} 桶）合并后算，精度约 6%。",
           "- **CUSIP 覆盖率**的分母是股票持仓行；校验位用 `ingestion/id_map/sources.py` 的 `cusip_check_digit_ok`（CLO-49），"
