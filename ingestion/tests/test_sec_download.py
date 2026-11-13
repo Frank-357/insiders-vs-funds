@@ -427,8 +427,9 @@ def test_download_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
 
 # --- upload_with_retry: a connection that drops on the way to GCS ---------
 # CLO-35: with the download fixed, the run then died in upload_from_filename with
-# RetryError after a reset. One upload failing used to kill the whole pass, and
-# every file it had already downloaded in that pass was deleted unuploaded.
+# RetryError after a reset. Files finished earlier in the pass were already uploaded
+# and in the manifest; what was lost was the one being uploaded, and (until CLO-109)
+# every file after it, because the exception ended the whole run.
 
 from google.api_core.exceptions import RetryError  # noqa: E402
 
@@ -440,8 +441,8 @@ class FakeBlob:
         self.parent = parent
         self.fail_times = fail_times
 
-    def upload_from_filename(self, path, timeout=None):
-        self.parent.calls.append((path, timeout))
+    def upload_from_filename(self, path, timeout=None, retry=None):
+        self.parent.calls.append((path, timeout, retry))
         if len(self.parent.calls) <= self.fail_times:
             raise RetryError("Timeout of 120.0s exceeded", cause=ConnectionResetError(54, "reset"))
 
@@ -463,8 +464,11 @@ def test_upload_retries_a_reset_connection(tmp_path, monkeypatch):
 
     upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
 
-    assert len(bucket.calls) == 3                             # two resets, then it lands
-    assert all(timeout == 600 for _, timeout in bucket.calls)  # not the library's 120s default
+    assert len(bucket.calls) == 3                              # two resets, then it lands
+    # Both clocks are raised: the per-request timeout (default 60s) and the library's own
+    # retry deadline (default 120s, the one "Timeout of 120.0s exceeded" comes from).
+    assert all(timeout == 600 for _, timeout, _ in bucket.calls)
+    assert all(retry.timeout == 600 for _, _, retry in bucket.calls)
 
 
 def test_upload_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
@@ -476,3 +480,132 @@ def test_upload_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="giving up on uploading raw/fsn/2016q1/x.zip"):
         upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
     assert len(bucket.calls) == 5                             # MAX_ATTEMPTS
+
+
+# --- Not every upload error is worth retrying (CLO-109) ---------------------
+#
+# A wrong bucket name or expired credentials fail identically five times in a
+# row; retrying only buries the real reason under "giving up on uploading".
+
+from google.api_core.exceptions import Forbidden  # noqa: E402
+from google.auth.exceptions import RefreshError  # noqa: E402
+
+
+class PickyBlob:
+    """Fails with whatever error the bucket was built with."""
+
+    def __init__(self, parent):
+        self.parent = parent
+
+    def upload_from_filename(self, path, timeout=None, retry=None):
+        self.parent.calls.append((path, timeout, retry))
+        raise self.parent.error
+
+
+class PickyBucket:
+    def __init__(self, error):
+        self.error = error
+        self.calls = []
+
+    def blob(self, path):
+        return PickyBlob(self)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        Forbidden("does not have storage.objects.create access"),
+        RefreshError("Reauthentication is needed"),
+    ],
+    ids=["403", "expired-credentials"],
+)
+def test_upload_does_not_retry_what_retrying_cannot_fix(tmp_path, monkeypatch, error):
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    local = tmp_path / "x.zip"
+    local.write_bytes(BODY)
+    bucket = PickyBucket(error)
+
+    with pytest.raises(RuntimeError, match="cannot upload raw/fsn/2016q1/x.zip") as caught:
+        upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
+
+    assert len(bucket.calls) == 1                 # not MAX_ATTEMPTS
+    assert caught.value.__cause__ is error        # the original is still in the traceback
+
+
+def test_upload_still_retries_a_429(tmp_path, monkeypatch):
+    from google.api_core.exceptions import TooManyRequests
+
+    monkeypatch.setattr("sec_download.time.sleep", lambda s: None)
+    local = tmp_path / "x.zip"
+    local.write_bytes(BODY)
+    bucket = PickyBucket(TooManyRequests("slow down"))
+
+    with pytest.raises(RuntimeError, match="giving up on uploading"):
+        upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
+    assert len(bucket.calls) == 5                 # 429 is a 4xx that another attempt can fix
+
+
+# --- One bad file must not cost the rest of the run (CLO-109) ---------------
+#
+# `--source daily` is the case that hurt: companyfacts.zip failing used to mean
+# the two ticker files were never fetched, and those only exist for that day.
+
+import sec_download as sd  # noqa: E402
+
+
+class _RunManifest:
+    """Stands in for Manifest: records what the run decided to keep."""
+
+    def __init__(self, bucket, source):
+        self.added = []
+
+    def load(self):
+        pass
+
+    def get(self, remote):
+        return None
+
+    def add(self, entry):
+        self.added.append(entry.filename)
+
+    def save(self):
+        pass
+
+
+def test_run_finishes_the_other_files_when_one_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SEC_USER_AGENT", "Team 6 someone@example.edu")
+    monkeypatch.setenv("GCS_BUCKET", "example-bucket")
+    monkeypatch.setattr(sd, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(sd, "build_session", lambda user_agent: object())
+    monkeypatch.setattr(sd, "Manifest", _RunManifest)
+    monkeypatch.setattr(sd, "already_present", lambda bucket, manifest, remote: False)
+    monkeypatch.setattr("google.cloud.storage.Client", lambda project=None: _StorageClient())
+
+    remotes = [
+        sd.RemoteFile(source="daily", url="https://x/big.zip", filename="big.zip", period="2026-11-13"),
+        sd.RemoteFile(source="daily", url="https://x/a.json", filename="a.json", period="2026-11-13"),
+        sd.RemoteFile(source="daily", url="https://x/b.json", filename="b.json", period="2026-11-13"),
+    ]
+    monkeypatch.setattr(sd, "list_remote_files", lambda *a, **k: remotes)
+
+    def fake_download(session, limiter, remote, workdir):
+        if remote.filename == "big.zip":
+            raise RuntimeError("giving up on https://x/big.zip after 5 attempts (reset)")
+        path = workdir / remote.filename
+        path.write_bytes(b"{}")
+        return path, 2, "sha-" + remote.filename
+
+    monkeypatch.setattr(sd, "download_to_temp", fake_download)
+    uploaded = []
+    monkeypatch.setattr(sd, "upload_with_retry", lambda bucket, path, local: uploaded.append(path))
+
+    code = sd.run(source="daily", dry_run=False, limit=None)
+
+    assert uploaded == ["raw/daily/2026-11-13/a.json", "raw/daily/2026-11-13/b.json"]
+    assert code == 1                                    # the failure is still reported
+    assert "1 failed" in capsys.readouterr().out
+
+
+class _StorageClient:
+    def bucket(self, name):
+        return object()
