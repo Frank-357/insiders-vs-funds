@@ -206,3 +206,113 @@ def test_holder_growth_needs_ten_holders_last_quarter(tmp_path):
     assert dist.set_index("period").loc[q2, "cusips_ge10"] == 1          # only APPLE clears 10 in q2
     row = growth.set_index("period").loc[q2]
     assert row.cusips == 1 and abs(row.g_p50 - 0.5) < 1e-9              # 10 -> 15 holders, MSFT excluded
+
+
+def test_only_new_holdings_amendments_are_additive(tmp_path):
+    """Any other AMENDMENTTYPE is neither a base nor additive, the same as 05_mart.sql (CLO-76 review)."""
+    z = make_zip(
+        tmp_path / "h_form13f.zip",
+        [sub_row("h1", date(2025, 8, 1), "0000000001"),
+         sub_row("h2", date(2025, 8, 5), "0000000001", subtype="13F-HR/A"),
+         sub_row("h3", date(2025, 8, 6), "0000000001", subtype="13F-HR/A")],
+        [cover_row("h1"),
+         cover_row("h2", amend_type="NEW HOLDINGS"),
+         cover_row("h3", amend_type="")],          # blank: not a restatement, not new holdings
+        [info_row("h1", APPLE, 1000, 10),
+         info_row("h2", MSFT, 2000, 20),
+         info_row("h3", "459200101", 3000, 30)])   # IBM, only in the blank-type amendment
+    out = eda.aggregate_file(z)
+    assert sorted(out["pairs"].cusip) == [APPLE, MSFT]
+
+
+def test_a_lone_new_holdings_filing_becomes_its_own_base(tmp_path):
+    """Spec 3.2 (11/13): with no original and no restatement, the earliest NEW HOLDINGS is the base.
+
+    These are originals with the wrong box ticked - dropping them loses the fund for the quarter.
+    """
+    z = make_zip(
+        tmp_path / "i_form13f.zip",
+        [sub_row("i1", date(2025, 8, 1), "0000000001"),
+         sub_row("i2", date(2025, 8, 8), "0000000001")],
+        [cover_row("i1", amend_type="NEW HOLDINGS", is_amend="Y"),
+         cover_row("i2", amend_type="NEW HOLDINGS", is_amend="Y")],
+        [info_row("i1", APPLE, 1000, 10), info_row("i2", MSFT, 2000, 20)])
+    out = eda.aggregate_file(z)
+    # the earliest is the base and the later one is still additive, so both holdings survive
+    assert sorted(out["pairs"].cusip) == [APPLE, MSFT]
+    assert list(out["holder_pairs"].cik) == ["0000000001"]
+
+
+def test_a_lone_new_holdings_filing_is_not_counted_twice(tmp_path):
+    """The orphan base joins to itself in the additive step; it must not come back as a second copy."""
+    z = make_zip(tmp_path / "j_form13f.zip",
+                 [sub_row("j1", date(2025, 8, 1), "0000000001")],
+                 [cover_row("j1", amend_type="NEW HOLDINGS", is_amend="Y")],
+                 [info_row("j1", APPLE, 1000, 10)])
+    with zipfile.ZipFile(tmp_path / "j_form13f.zip") as z2:
+        meta = eda.submission_meta(z2)
+        assert list(eda.effective_accessions(meta)) == ["j1"]
+
+
+def test_an_original_still_wins_over_a_lone_new_holdings_rule(tmp_path):
+    """With an original present, an earlier NEW HOLDINGS is dropped as before - no orphan handling."""
+    z = make_zip(
+        tmp_path / "k_form13f.zip",
+        [sub_row("k1", date(2025, 8, 1), "0000000001", subtype="13F-HR/A"),   # NEW HOLDINGS, early
+         sub_row("k2", date(2025, 8, 5), "0000000001")],                      # the original, later
+        [cover_row("k1", amend_type="NEW HOLDINGS"), cover_row("k2")],
+        [info_row("k1", MSFT, 2000, 20), info_row("k2", APPLE, 1000, 10)])
+    out = eda.aggregate_file(z)
+    assert list(out["pairs"].cusip) == [APPLE]
+
+
+def test_only_sh_rows_are_stock(tmp_path):
+    """SSHPRNAMTTYPE = 'SH', not "anything that is not PRN or an option" (CLO-76 review)."""
+    z = make_zip(tmp_path / "l_form13f.zip",
+                 [sub_row("l1", ON_TIME, "0000000001")],
+                 [cover_row("l1")],
+                 [info_row("l1", APPLE, 1000, 10),                      # SH
+                  info_row("l1", MSFT, 2000, 20, kind=""),              # blank type
+                  info_row("l1", "459200101", 3000, 30, kind="PRN"),    # PRN
+                  info_row("l1", "459200101", 400, 4, putcall="Call")]) # option
+    out = eda.aggregate_file(z)
+    row = out["rows"].iloc[0]
+    assert row.rows == 4 and row.stock_rows == 1 and row.prn_rows == 1
+    assert row.option_rows == 1 and row.other_rows == 1
+    assert list(out["pairs"].cusip) == [APPLE]
+
+
+def test_a_report_type_that_is_not_holdings_is_skipped(tmp_path):
+    """Same REPORTTYPE whitelist as 05_mart.sql."""
+    path = tmp_path / "m_form13f.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("SUBMISSION.tsv", SUB_HEAD + "\t".join(sub_row("m1", ON_TIME, "0000000001")) + "\n")
+        z.writestr("COVERPAGE.tsv", COVER_HEAD
+                   + "\t".join(["m1", d(QUARTER_END), "", "", "13F NOTICE", "Test Capital"]) + "\n")
+        z.writestr("INFOTABLE.tsv", INFO_HEAD + "\t".join(info_row("m1", APPLE, 1000, 10)) + "\n")
+    out = eda.aggregate_file(path)
+    assert out["pairs"].empty and out["holder_pairs"].empty
+
+
+def test_holder_pairs_count_funds_the_way_the_warehouse_does(tmp_path):
+    """funds_holding: filed an eligible 13F-HR *and* has a stock line. The option-only filer is not one."""
+    z = make_zip(
+        tmp_path / "n_form13f.zip",
+        [sub_row("n1", ON_TIME, "0000000001"), sub_row("n2", ON_TIME, "0000000002")],
+        [cover_row("n1"), cover_row("n2")],
+        [info_row("n1", APPLE, 1000, 10),
+         info_row("n2", MSFT, 2000, 20, putcall="Put")])     # options only
+    out = eda.aggregate_file(z)
+    assert sorted(out["filer_pairs"].cik) == ["0000000001", "0000000002"]
+    assert list(out["holder_pairs"].cik) == ["0000000001"]
+
+
+def test_holder_pairs_keep_a_fund_whose_only_cusip_is_blank(tmp_path):
+    """A blank CUSIP is still a row in fact_fund_holding, so the fund counts there and must count here."""
+    z = make_zip(tmp_path / "o_form13f.zip",
+                 [sub_row("o1", ON_TIME, "0000000001")],
+                 [cover_row("o1")],
+                 [info_row("o1", "", 1000, 10)])
+    out = eda.aggregate_file(z)
+    assert list(out["holder_pairs"].cik) == ["0000000001"]
+    assert out["pairs"].empty              # but it cannot be counted as a holder of any CUSIP

@@ -10,9 +10,9 @@ keeps working, and this step has to be re-runnable unattended.
 
 Everything is grouped by ``PERIODOFREPORT`` (the quarter the holdings are as of), never by the file it came
 from: one 13F data set file covers a filing-date window and mixes several quarter ends, and late or amended
-filings for an older quarter land in a later file. The holder counts follow docs/signal_spec.md section 2
-(CLO-70): only filings public by quarter end + 45 days count, option (PUTCALL) and PRN lines are left out,
-holders are de-duplicated by filer CIK, and a RESTATEMENT replaces the filing it restates. What each number
+filings for an older quarter land in a later file. The holder counts follow docs/signal_spec.md section 3.2
+(CLO-70): only filings public by the rolled quarter end + 45 day deadline count, only SSHPRNAMTTYPE = 'SH'
+lines with no PUTCALL, holders are de-duplicated by filer CIK, and a RESTATEMENT replaces what it restates. What each number
 counts is spelled out in the "口径" section of the generated thirteenf_eda.md.
 """
 from __future__ import annotations
@@ -102,6 +102,11 @@ def submission_meta(z: zipfile.ZipFile) -> pd.DataFrame:
     meta["amend_type"] = meta.AMENDMENTTYPE.fillna("").str.upper().str.strip()
     meta["is_restatement"] = meta.is_amend & meta.amend_type.str.contains("RESTATE")
     meta["holdings_report"] = meta.SUBMISSIONTYPE.str.startswith("13F-HR").fillna(False).astype(bool)
+    # Same REPORTTYPE whitelist as the SQL. Measured as a no-op across all 54 files (every 13F-HR* is
+    # already a holdings or combination report), but the column is read anyway, so agreeing with the
+    # warehouse costs nothing and removes a claim nobody can re-check (PR #29 review).
+    meta["holdings_report_type"] = (meta.REPORTTYPE.fillna("").str.upper().str.strip()
+                                    .isin(["13F HOLDINGS REPORT", "13F COMBINATION REPORT"]))
     due = meta.period + pd.Timedelta(days=DEADLINE_DAYS)
     rolled = {d: DEADLINE_ROLL.rollforward(pd.Timestamp(d)) for d in due.dropna().unique()}
     meta["deadline"] = due.map(rolled)
@@ -110,7 +115,7 @@ def submission_meta(z: zipfile.ZipFile) -> pd.DataFrame:
 
 
 def effective_accessions(meta: pd.DataFrame) -> pd.Series:
-    """The filings a holder count should read, per spec section 2.
+    """The filings a holder count should read, per spec section 3.2.
 
     This mirrors MART.fact_fund_holding (snowflake/05_mart.sql, CLO-60) line for line, because the two have
     to produce the same holder counts or CLO-67's reconciliation turns a rule difference into what looks
@@ -118,24 +123,36 @@ def effective_accessions(meta: pd.DataFrame) -> pd.Series:
 
     - **base** = the latest RESTATEMENT for that (filer, quarter); when there is none, the latest original.
       A restatement re-files the whole report, so it replaces everything filed before it.
-    - **additive** = `NEW HOLDINGS` amendments filed after the base. FILING_DATE has day granularity, so
-      when a NEW HOLDINGS carries the base's own filing date the accession number breaks the tie - the
-      higher one is treated as later. Most real cases are same-day (19 of the 24 filer quarters this rule
-      touches), so that tie-break decides the bulk of it.
+    - **additive** = amendments whose AMENDMENTTYPE is exactly `NEW HOLDINGS`, filed after the base.
+      FILING_DATE has day granularity, so when one carries the base's own filing date the accession
+      number breaks the tie - the higher one is treated as later. Most real cases are same-day (19 of
+      the 24 filer quarters this rule touches), so that tie-break decides the bulk of it.
+    - **a filer-quarter whose only filings are NEW HOLDINGS** keeps the earliest of them as its base
+      (spec 3.2, 11/13). Those are originals with the wrong box ticked: two filers, 16 filer-quarters,
+      7,766 stock lines in all 54 files, each the only filing that filer made that quarter. Dropping
+      them loses a whole fund for the quarter, and with no other filing there is nothing to double count.
     - Filings after the deadline are not public yet on the event day and never count.
-
-    Not filtering on COVERPAGE.REPORTTYPE the way the SQL does is deliberate: every 13F-HR / 13F-HR/A
-    filing in all 54 files already has a holdings or combination report type, so the filter is a no-op here.
     """
-    m = meta[meta.holdings_report & meta.by_deadline].copy()
+    m = meta[meta.holdings_report & meta.by_deadline & meta.holdings_report_type].copy()
     base = (m[~m.is_amend | m.is_restatement]
             .sort_values(["is_restatement", "filed", "ACCESSION_NUMBER"])
             .groupby(["cik", "period"], as_index=False).tail(1)
             .set_index(["cik", "period"]))
-    additive = m[m.is_amend & ~m.is_restatement].join(
+    new_holdings = m[m.is_amend & (m.amend_type == "NEW HOLDINGS")]
+
+    # Nothing to amend: the earliest NEW HOLDINGS stands in as the base.
+    orphans = new_holdings[~pd.MultiIndex.from_frame(new_holdings[["cik", "period"]]).isin(base.index)]
+    if len(orphans):
+        orphan_base = (orphans.sort_values(["filed", "ACCESSION_NUMBER"])
+                       .groupby(["cik", "period"], as_index=False).head(1)
+                       .set_index(["cik", "period"]))
+        base = pd.concat([base, orphan_base])
+
+    additive = new_holdings.join(
         base[["ACCESSION_NUMBER", "filed"]].rename(
             columns={"ACCESSION_NUMBER": "base_acc", "filed": "base_filed"}),
         on=["cik", "period"], how="inner")
+    # An orphan base joins to itself here and fails both tests, so it is never counted twice.
     keep_additive = additive[(additive.filed > additive.base_filed)
                              | ((additive.filed == additive.base_filed)
                                 & (additive.ACCESSION_NUMBER > additive.base_acc))]
@@ -158,6 +175,10 @@ def aggregate_file(zip_path: Path, pairs_dir: Path | None = None) -> dict[str, p
     """
     with zipfile.ZipFile(zip_path) as z:
         meta = submission_meta(z)
+        # The amendment rules are resolved within one data set file. That holds because a quarter's
+        # on-time filings all fall inside one filing-date window, so a base and its amendments ship
+        # together; what lands in a later file is late, and late filings are excluded anyway. If SEC
+        # ever changed the windows, this would have to resolve across files (PR #29 review).
         keep = set(effective_accessions(meta))
         by_acc = meta.set_index("ACCESSION_NUMBER")
 
@@ -175,22 +196,26 @@ def aggregate_file(zip_path: Path, pairs_dir: Path | None = None) -> dict[str, p
         filer_pairs = (meta.loc[meta.by_deadline & meta.holdings_report, ["period", "cik"]]
                        .drop_duplicates())
 
-        rows, cov, unit, tops, pairs = [], [], [], [], []
+        rows, cov, unit, tops, pairs, holder_pairs = [], [], [], [], [], []
         for part in read_member(z, "INFOTABLE.tsv", INFO_COLS, chunksize=CHUNK_ROWS):
             part = part.join(by_acc[["period", "filed", "cik"]], on="ACCESSION_NUMBER", how="inner")
             part["value"] = pd.to_numeric(part.VALUE, errors="coerce")
             part["shares"] = pd.to_numeric(part.SSHPRNAMT, errors="coerce")
             part["is_option"] = part.PUTCALL.notna() & (part.PUTCALL.str.strip() != "")
-            part["is_prn"] = part.SSHPRNAMTTYPE.fillna("").str.upper().str.strip() == "PRN"
-            part["stock"] = ~part.is_option & ~part.is_prn
+            amt_type = part.SSHPRNAMTTYPE.fillna("").str.upper().str.strip()
+            part["is_prn"] = amt_type == "PRN"
+            # SSHPRNAMTTYPE = 'SH' exactly, as in spec 3.2, signals.yaml and 05_mart.sql:306. "not an
+            # option and not PRN" also let through blanks and other codes (PR #29 review).
+            part["stock"] = (amt_type == "SH") & ~part.is_option
+            part["other_amt_type"] = ~part.stock & ~part.is_option & ~part.is_prn
             part["cusip"] = part.CUSIP.fillna("").str.strip().str.upper().map(fix_stripped_zero)
             part["price"] = _implied_price(part.VALUE, part.SSHPRNAMT, part.filed)
             part["value_usd"] = part.value.where(part.filed >= UNIT_SWITCH, part.value * 1000)
 
             rows.append(part.groupby("period").agg(
                 rows=("CUSIP", "size"), stock_rows=("stock", "sum"), option_rows=("is_option", "sum"),
-                prn_rows=("is_prn", "sum"), value_usd=("value_usd", "sum"),
-                shares=("shares", "sum")).reset_index())
+                prn_rows=("is_prn", "sum"), other_rows=("other_amt_type", "sum"),
+                value_usd=("value_usd", "sum"), shares=("shares", "sum")).reset_index())
 
             st = part[part.stock]
             cov.append(st.groupby("period").agg(
@@ -208,8 +233,12 @@ def aggregate_file(zip_path: Path, pairs_dir: Path | None = None) -> dict[str, p
                 tops.append(priced.nlargest(TOP_PER_PERIOD * 4, "price")[
                     ["period", "ACCESSION_NUMBER", "NAMEOFISSUER", "cusip", "value_usd", "shares", "price"]])
 
-            eff = st[st.ACCESSION_NUMBER.isin(keep) & (st.cusip != "")]
-            pairs.append(eff[["period", "cusip", "cik"]].drop_duplicates())
+            eff = st[st.ACCESSION_NUMBER.isin(keep)]
+            # Funds with at least one effective stock line: the same population MART.fact_fund_holding
+            # holds, so CLO-67 can reconcile against it. Counted before the blank-CUSIP filter below,
+            # because a blank CUSIP is still a row over there (PR #29 review).
+            holder_pairs.append(eff[["period", "cik"]].drop_duplicates())
+            pairs.append(eff.loc[eff.cusip != "", ["period", "cusip", "cik"]].drop_duplicates())
 
     def cat(frames, keys):
         if not frames:
@@ -220,6 +249,8 @@ def aggregate_file(zip_path: Path, pairs_dir: Path | None = None) -> dict[str, p
 
     out = {"filings": filings,
            "filer_pairs": filer_pairs,
+           "holder_pairs": (pd.concat(holder_pairs, ignore_index=True).drop_duplicates()
+                            if holder_pairs else pd.DataFrame(columns=["period", "cik"])),
            "rows": cat(rows, ["period"]),
            "coverage": cat(cov, ["period"]),
            "unit_hist": cat(unit, ["month", "bucket"])}
@@ -304,6 +335,7 @@ def cmd_aggregate(zip_dir: Path, agg_dir: Path) -> None:
 
     parts.pop("pairs")
     filer_pairs = pd.concat(parts.pop("filer_pairs"), ignore_index=True).drop_duplicates()
+    holder_pairs = pd.concat(parts.pop("holder_pairs"), ignore_index=True).drop_duplicates()
     print("counting holders per quarter", flush=True)
     dist, growth = holder_stats_partitioned(pairs_dir)
 
@@ -314,6 +346,14 @@ def cmd_aggregate(zip_dir: Path, agg_dir: Path) -> None:
     quarters["files"] = frames["filings"].groupby("period").file.nunique().reindex(quarters.period).values
     quarters["filers_dl"] = (filer_pairs.groupby("period").cik.nunique()
                              .reindex(quarters.period).fillna(0).astype(int).values)
+    # Two different populations, both correct, and CLO-67 has to say which one it is comparing:
+    #   filers_dl         - filed an eligible 13F-HR at all
+    #   funds_holding     - and has at least one stock holding line left after the amendment rules.
+    # The second is what MART.fact_fund_holding holds. The gap is filers whose only lines are options
+    # or PRN (PR #29 review: this used to be written into the report by hand).
+    quarters["funds_holding"] = (holder_pairs.groupby("period").cik.nunique()
+                                 .reindex(quarters.period).fillna(0).astype(int).values)
+    quarters["filers_without_stock"] = quarters.filers_dl - quarters.funds_holding
     quarters = quarters.merge(frames["rows"].groupby("period", as_index=False).sum(), on="period", how="left")
     out = {
         "quarters": quarters,
@@ -381,6 +421,13 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
     q, cov = q[q.period >= DATA_START], cov[cov.period >= DATA_START]
     holders, growth = holders[holders.period >= DATA_START], growth[growth.period >= DATA_START]
     label = q.period.dt.to_period("Q").astype(str)
+
+    # The quarters the check-in slice loads, so the report's reconciliation lines up with what CLO-59
+    # and CLO-60 actually built. Falls back to the last two quarters when those are not in the data.
+    wanted = [pd.Timestamp("2025-06-30"), pd.Timestamp("2025-09-30")]
+    recon = q[q.period.isin(wanted)]
+    if recon.empty:
+        recon = q.tail(2)
 
     # 1 · how many funds and how many holding lines, per quarter
     fig, ax = plt.subplots(figsize=(9, 4.4))
@@ -467,15 +514,22 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "## 口径（每个数字数的是什么）", "",
           "- **季度**一律是 `PERIODOFREPORT`（持仓截止的那个季度末），不是文件名里的申报窗口。一个数据集文件混了多个季度末，"
           "迟交和更正的申报会落在后面的文件里。",
-          f"- **机构数（45 天内）**：`SUBMISSIONTYPE` 以 `13F-HR` 开头、且申报日 ≤ 季度末 + {DEADLINE_DAYS} 天的申报里，"
-          "不重复的申报人 CIK 数。超期申报在事件日那天还看不到，不算（spec D2/D4）。",
+          f"- **机构数（45 天内）**：`SUBMISSIONTYPE` 以 `13F-HR` 开头、`REPORTTYPE` 是持仓或 combination、"
+          f"且申报日 ≤ **顺延后的**截止日（季度末 + {DEADLINE_DAYS} 天，遇周末或假日往后挪，下面单列一条）"
+          "的申报里，不重复的申报人 CIK 数。超期申报在事件日那天还看不到，不算（spec D2/D4）。"
+          f"这一列在 `quarters.csv` 里是 `filers_dl`；另有 `funds_holding` 是其中**至少有一行股票持仓**的机构数"
+          "（`MART.fact_fund_holding` 的口径），两者的差是只报了期权或 PRN 的机构。",
           "- **持有机构数**：只算股票持仓行（`PUTCALL` 为空、`SSHPRNAMTTYPE` = SH），同一 CUSIP 按申报人 CIK 去重，"
           "RESTATEMENT 型更正替换被更正的那份、只留最新一份；NEW HOLDINGS 型更正是追加，但**比最晚那份 RESTATEMENT "
           "早交的不算**（RESTATEMENT 是整份重报，已经含了它，再合进来会重复 —— spec 3.2，11/12 收紧）。"
           "认更正版看 `SUBMISSIONTYPE = '13F-HR/A'` **或** `COVERPAGE.ISAMENDMENT = Y`，有一个说是更正就算"
           "（和 `MART.fact_fund_holding` 一致；spec 3.2 已于 11/13 改成同一条）。"
           "全部 54 个文件里「类型是 `13F-HR`、却勾了 `ISAMENDMENT`」的申报共 **41 份**，`AMENDMENTTYPE` 全部有值"
-          "（25 份 RESTATEMENT、16 份 NEW HOLDINGS），没有空值。",
+          "（25 份 RESTATEMENT、16 份 NEW HOLDINGS），没有空值。"
+          "**追加只认 `AMENDMENTTYPE = 'NEW HOLDINGS'`**，和 `05_mart.sql` 一样；"
+          "`AMENDMENTTYPE` 是空或别的值的更正版既不当 base、也不追加。",
+          "- **只有 NEW HOLDINGS、没有原件时，最早那份当 base**（spec 3.2，11/13）。这种是勾错了框的整份原件，"
+          "全历史 2 家机构、16 个（机构 × 季度）；不这样处理，这几家会整个从该季度消失。",
           "- **同一天交的 NEW HOLDINGS 按 accession 号判先后**：`FILING_DATE` 只有日粒度，而这正是多数情况"
           "（这条规则影响的 24 个机构 × 季度里，19 个是同一天交的）。accession 号更大的算成后交、照常追加 —— "
           "和 `MART.fact_fund_holding`（CLO-60，已合并）用的是同一条 tie-break，两边必须一致，"
@@ -487,12 +541,18 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           f"- **隐含价格** = `VALUE ÷ SSHPRNAMT`。2023-01-03 之前申报的 `VALUE` 单位是千美元，这里统一乘 1000 换成美元；"
           f"中位数用 log10 分桶（每十倍 {HIST_STEPS_PER_DECADE} 桶）合并后算，精度约 6%。",
           "- **CUSIP 覆盖率**的分母是股票持仓行；校验位用 `ingestion/id_map/sources.py` 的 `cusip_check_digit_ok`（CLO-49），"
-          "被 Excel 吃掉首位 0 的先补回来再判。", "",
+          "被 Excel 吃掉首位 0 的先补回来再判。",
+          "- **CUSIP 的清洗比仓库多一步**：这里做 `UPPER(TRIM())` 之后还会把 8 位的补回 9 位（`fix_stripped_zero`），"
+          "并在数持有机构数时丢掉空 CUSIP；`snowflake/02_staging.sql` 只做 `UPPER(TRIM())`。"
+          "所以极少数被 Excel 吃掉首位 0 的行，这里能并到正确的 CUSIP 上、仓库那边是另一个值。"
+          "对账时按机构数比不受影响（`funds_holding` 不过滤 CUSIP），按（机构, CUSIP）对比要知道有这一步差异。", "",
           f"## 1. 每季度的机构数和持仓行数", "",
           f"- 申报机构数（45 天内）从 {first:%Y}Q{first.quarter} 的 {int(q.filers_dl.iloc[0]):,} 家增长到 "
           f"{last:%Y}Q{last.quarter} 的 {int(q.filers_dl.iloc[-1]):,} 家，最多 {int(q.filers_dl.max()):,} 家。",
           f"- 持仓行数共 {q.rows.sum():,} 行，单季最多 {int(q.rows.max()):,} 行；其中期权（`PUTCALL` 非空）"
-          f"{q.option_rows.sum() / q.rows.sum():.1%}、PRN（债券面额）{q.prn_rows.sum() / q.rows.sum():.2%}，这两类都不进持有机构数。",
+          f"{q.option_rows.sum() / q.rows.sum():.1%}、PRN（债券面额）{q.prn_rows.sum() / q.rows.sum():.2%}、"
+          f"`SSHPRNAMTTYPE` 既不是 SH 也不是 PRN 的 {q.other_rows.sum() / q.rows.sum():.3%}，"
+          f"这几类都不进持有机构数，只有 **{q.stock_rows.sum() / q.rows.sum():.1%}** 的行是股票持仓。",
           f"- 超期申报占 {q.late.sum() / q.filings.sum():.1%}，更正（`/A`）占 {q.amendments.sum() / q.filings.sum():.1%}，"
           f"其中 RESTATEMENT 型 {q.restatements.sum():,} 份。",
           f"- **一个季度的申报确实会跨文件**：{straddling} 个季度的申报出现在不止一个数据集文件里，所以持有机构数是先把所有文件的"
@@ -517,7 +577,10 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "分布非常偏：中位数只有几家，但头部证券有几千家机构持有。",
           f"- 上季已有 10 家持有的 CUSIP，本季持有机构数增长的 80 分位最新是 {growth.g_p80.iloc[-1]:+.1%}，"
           f"中位数 {growth.g_p50.iloc[-1]:+.1%}；全样本里 80 分位的中位水平是 {growth.g_p80.median():+.1%}。",
-          "  这就是「基金在买」那一侧的门槛要落在什么量级上。", "",
+          "  这就是「基金在买」那一侧的门槛要落在什么量级上。",
+          "  **但这组数不能直接当信号的分位数用**：这里是按 CUSIP 配对、覆盖当季全部 CUSIP（含债券、ETF、ADR）；"
+          "spec 3.2 的信号是按 **CIK** 配对（CUSIP 换了也接得上）、各季取主 CUSIP、而且只在第 2 节的 universe 里排。"
+          "量级可以参考，门槛要用 CLO-54 在 universe 里重算。", "",
           "## 4. CUSIP 覆盖率", "",
           f"- 股票持仓行 {int(cov_all.stock_rows):,} 行里，CUSIP 为空 {cov_all.cusip_blank / cov_all.stock_rows:.3%}，"
           f"9 位格式正确 {cov_all.cusip_9 / cov_all.stock_rows:.2%}，**校验位正确 {cov_all.check_ok / cov_all.stock_rows:.2%}**。",
@@ -541,26 +604,32 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            "1. **持有机构数必须按 `PERIODOFREPORT` 数，而且要跨文件去重。** 一个季度的申报会落在多个数据集文件里"
            f"（本数据里有 {straddling} 个季度这样），按文件分别数再相加会把同一家机构数两次。",
            "2. **单位换算看申报日，不看季度末。** 2023-01-03 的断点是按申报日切的，同一个季度末会同时存在两种单位。",
-           "3. **期权和 PRN 行要先去掉。** 它们占行数的 "
-           f"{(q.option_rows.sum() + q.prn_rows.sum()) / q.rows.sum():.1%}，混进来会把持有机构数和金额都抬高。",
+           "3. **股票持仓按 `SSHPRNAMTTYPE = 'SH'` 正着筛。** 期权和 PRN 占行数的 "
+           f"{(q.option_rows.sum() + q.prn_rows.sum()) / q.rows.sum():.1%}，不去掉会把持有机构数和金额都抬高。"
+           f"另外实测：既不是 SH、也不是 PRN、也不是期权的行有 **{q.other_rows.sum():,} 行**，"
+           + ("所以「正着筛 SH」和「反着筛掉期权和 PRN」在这批数据上结果完全相同。"
+              "仍然按 SH 正着写，是因为这是 `05_mart.sql`、spec 3.2 和 `signals.yaml` 的写法，"
+              "将来 SEC 多出一种 `SSHPRNAMTTYPE` 时不会和仓库悄悄分叉。"
+              if q.other_rows.sum() == 0 else
+              "反着筛会把这些算成股票，和仓库对不上。"),
            f"4. **CUSIP 够干净，可以当连接键。** 校验位正确率 {cov_all.check_ok / cov_all.stock_rows:.2%}，"
            "剩下的坏行按 CLO-49 的规则（D9）直接排除即可，不影响 universe。",
            "5. **`FIGI` 列不能用。** 只有 "
            f"{cov_all.figi / cov_all.stock_rows:.1%} 的行有值，三方 join 仍然要靠 `id_map`。",
-           "6. **和仓库里的 `MART.fact_fund_holding` 对上了**（11/12 核对）：按同一口径数"
-           "（至少有一行股票持仓的机构），2025Q2 是 7,822 家、2025Q3 是 7,803 家，和 CLO-60 已合并的那张表"
-           "**完全一致**。本报告第 1 节的「申报机构数」比它多 10–11 家，差的是交了合格 13F-HR、但一行股票持仓都没有"
-           "（只有期权或 PRN）的机构 —— 两个口径都对，CLO-67 对账时要说清楚在比哪一个。",
-           "7. **有 16 个（机构 × 季度）整个掉出 universe，这是目前口径的一个已知缺口**（11/13 查，"
-           "Frank 在 CLO-76 下问「13F-HR 却勾了 ISAMENDMENT 的那些申报 `AMENDMENTTYPE` 是什么」时顺带查出来的）。"
-           "这 16 份申报的 `SUBMISSIONTYPE` 是 `13F-HR`、勾了 `ISAMENDMENT`、`AMENDMENTTYPE` 是 `NEW HOLDINGS`，"
-           "而且是该机构该季度**唯一**的一份申报。按 spec 3.2，NEW HOLDINGS 是「追加」，必须挂在一份 base 上；"
-           "这些没有 base，于是整份被丢掉，机构从该季度消失。涉及两家机构："
-           "Brave Asset Management（2014Q1–2016Q3 连续 11 个季度）和 Nova Wealth Management"
-           "（2025Q2–2026Q2 连续 5 个季度），合计 **7,766 行**股票持仓。"
-           "**check-in 的两个季度各少一家**：2025Q2 少 Nova 的 743 行（$1.36 亿）、2025Q3 少 588 行（$1.42 亿）。"
-           "`MART.fact_fund_holding` 用的是同一条规则，所以仓库里也少了同样这几家 —— 两边一致，"
-           "但两边都少。要不要把「没有 base 的 NEW HOLDINGS 当成这个季度的 base」写进 spec，等 Frank 定。", ""]
+           "6. **和仓库对账要说清在比哪一个数**，两个都对但不一样，差的是交了合格 13F-HR、"
+           "却一行股票持仓都没有（只有期权或 PRN）的机构："
+           + "；".join(
+               f"{p:%Y}Q{p.quarter} 申报机构 {int(a):,} 家、有股票持仓 **{int(b):,}** 家（差 {int(a - b)}）"
+               for p, a, b in zip(recon.period, recon.filers_dl, recon.funds_holding))
+           + "。`MART.fact_fund_holding` 里的是后者。这两列（`filers_dl` / `funds_holding`）"
+           "在 `quarters.csv` 里，CLO-67 直接取，不要再手抄。",
+           "7. **只有 `NEW HOLDINGS`、没有原件的申报，按 spec 3.2 用最早那份当 base**（11/13 Frank 定，本报告实测）。"
+           "这种申报的 `SUBMISSIONTYPE` 是 `13F-HR`、勾了 `ISAMENDMENT`、`AMENDMENTTYPE` 是 `NEW HOLDINGS`，"
+           "而且是该机构该季度唯一的一份——其实是勾错了框的原件。全部历史 2 家机构、16 个（机构 × 季度）、"
+           "7,766 行股票持仓：Brave Asset Management（2014Q1–2016Q3）和 Nova Wealth Management（2025Q2–2026Q2）。"
+           "早先按「追加必须挂在 base 上」处理时，这些整份被丢掉、机构从该季度消失；"
+           "现在保留，2025Q2 和 2025Q3 各多 1 家（Nova）。`snowflake/05_mart.sql` 要同步改成同一条规则，"
+           "否则 CLO-67 会看到两边差这几家。", ""]
     (fig_dir / "thirteenf_eda.md").write_text("\n".join(md), encoding="utf-8")
     print("wrote", len(list(fig_dir.glob("*.png"))), "charts and thirteenf_eda.md ->", fig_dir)
 
