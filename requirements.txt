@@ -18,3 +18,8 @@ pyyaml>=6.0
 
 # EDA charts (CLO-75)
 matplotlib>=3.8
+
+# Streamlit app reading MART over st.connection("snowflake") (CLO-80, app/).
+# streamlit needs protobuf<7, so installing it moves protobuf down to 6.x.
+streamlit>=1.47
+snowflake-connector-python[pandas]>=4.7
