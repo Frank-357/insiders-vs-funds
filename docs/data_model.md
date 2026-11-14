@@ -141,7 +141,7 @@ erDiagram
 | `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60） | LOADER |
 | `STAGING` | 类型、格式统一过的明细：Form 3/4/5（SUBMISSION、REPORTINGOWNER、NONDERIV_TRANS、DERIV_TRANS、FOOTNOTES）、13F（SUBMISSION、COVERPAGE、INFOTABLE，含迟交和更正版，不删）、id_map | TRANSFORMER |
 | `MART` | 下面的维度表、事实表、桥表和两张派生表。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
-| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68）、`load_log` | TRANSFORMER |
+| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`）、`load_log` | TRANSFORMER |
 
 ### 通用规则
 
