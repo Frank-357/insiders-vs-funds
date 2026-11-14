@@ -53,7 +53,13 @@ STREAM_ERRORS = (
     requests.exceptions.ConnectionError,
     requests.exceptions.Timeout,
 )
-UPLOAD_TIMEOUT_SECONDS = 600    # per upload call; the library's own default of 120s is short for 500 MB
+# Two different clocks, which is easy to mix up (PR #30 review):
+#   timeout -> how long one HTTP request to GCS may take. Default 60s.
+#   retry   -> how long google-cloud-storage keeps retrying inside a single upload call before it
+#              raises RetryError. Default 120s, which is what "Timeout of 120.0s exceeded" means.
+# Raising only the first one leaves the library giving up after two minutes, so raise both.
+UPLOAD_TIMEOUT_SECONDS = 600         # one request; a 500 MB body on a slow link takes minutes
+UPLOAD_RETRY_DEADLINE_SECONDS = 600  # the library's own retry window
 
 # --- Sources --------------------------------------------------------------
 
@@ -64,10 +70,12 @@ DATASET_PAGES: Dict[str, str] = {
 }
 
 # "daily" is a fixed list of snapshot URLs rather than a scraped page.
+# Smallest first on purpose: today's ticker files are gone tomorrow, so a failure on the 1.4 GB
+# companyfacts.zip should not be what stops them from being fetched (PR #30 review).
 DAILY_URLS: List[str] = [
-    "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip",
     "https://www.sec.gov/files/company_tickers.json",
     "https://www.sec.gov/files/company_tickers_exchange.json",
+    "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip",
 ]
 
 SOURCES = sorted(list(DATASET_PAGES) + ["daily"])
@@ -401,28 +409,66 @@ def expected_body_bytes(headers) -> Optional[int]:
         return None
 
 
+class UploadBlocked(RuntimeError):
+    """Nothing can be uploaded until a human fixes something: wrong bucket, no write access, dead ADC.
+
+    Separate from an ordinary upload failure because it says something about every file, not this one.
+    run() stops the whole pass on it; otherwise `--source fsn` would download 27.8 GB from SEC and
+    throw every byte away (PR #36 review).
+    """
+
+
+def _is_hopeless(exc: BaseException) -> bool:
+    """True for an upload error that retrying cannot fix: a 4xx, or credentials that won't refresh.
+
+    408 (request timeout) and 429 (too many requests) are 4xx but are worth another attempt, and so is
+    anything google-auth itself marked retryable.
+    """
+    from google.auth.exceptions import RefreshError
+
+    if getattr(exc, "retryable", False):
+        return False
+    if isinstance(exc, RefreshError):
+        return True
+    code = getattr(exc, "code", None)
+    return isinstance(code, int) and 400 <= code < 500 and code not in (408, 429)
+
+
 def upload_with_retry(bucket, gcs_path: str, local: Path) -> None:
     """Upload one file to GCS, starting the upload over if the connection drops.
 
-    google-cloud-storage retries inside a single call, but only until its own timeout, and then raises
-    RetryError. A resumable upload of a 500 MB file on a link that resets hits that (CLO-35), and because
-    the whole run died there, everything already downloaded in that pass was thrown away too.
+    google-cloud-storage retries inside a single call, but only until its own retry deadline, and then
+    raises RetryError. A resumable upload of a 500 MB file on a link that resets hits that (CLO-35), and
+    because the whole run died there, the file being uploaded was lost (the ones already finished were
+    uploaded and in the manifest).
+
+    Only errors that another attempt could plausibly fix are retried. A wrong bucket name (403/404) or
+    expired credentials (RefreshError) fail the same way five times in a row and just bury the real
+    reason under "giving up on uploading" (PR #30 review).
     """
     # Imported late for the same reason `storage` is, in run() below.
     from google.api_core.exceptions import GoogleAPIError
     from google.auth.exceptions import GoogleAuthError
+    from google.cloud.storage.retry import DEFAULT_RETRY
 
     # A dropped connection on the way to GCS surfaces as one of these, depending on how far it got:
     # RetryError (a GoogleAPIError) when the upload itself was reset, TransportError (a GoogleAuthError)
     # when the credential refresh was.
     upload_errors = (GoogleAPIError, GoogleAuthError, requests.exceptions.RequestException)
+    retry = DEFAULT_RETRY.with_timeout(UPLOAD_RETRY_DEADLINE_SECONDS)
 
     last_error: Optional[str] = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            bucket.blob(gcs_path).upload_from_filename(str(local), timeout=UPLOAD_TIMEOUT_SECONDS)
+            bucket.blob(gcs_path).upload_from_filename(
+                str(local), timeout=UPLOAD_TIMEOUT_SECONDS, retry=retry
+            )
             return
         except upload_errors as exc:
+            if _is_hopeless(exc):
+                raise UploadBlocked(
+                    "cannot upload {}: {}: {}".format(gcs_path, type(exc).__name__, exc)
+                ) from exc
             last_error = "{}: {}".format(type(exc).__name__, exc)
 
         if attempt == MAX_ATTEMPTS:
@@ -646,6 +692,7 @@ def run(
 
     downloaded = 0
     skipped = 0
+    failed: List[str] = []
     with tempfile.TemporaryDirectory(prefix="sec_download_") as tmp:
         workdir = Path(tmp)
         for index, remote in enumerate(remotes, start=1):
@@ -655,11 +702,23 @@ def run(
                 continue
 
             LOG.info("[%d/%d] downloading %s", index, len(remotes), remote.filename)
-            local, size, sha256 = download_to_temp(session, limiter, remote, workdir)
             try:
-                upload_with_retry(bucket, remote.gcs_path, local)
-            finally:
-                local.unlink(missing_ok=True)
+                local, size, sha256 = download_to_temp(session, limiter, remote, workdir)
+                try:
+                    upload_with_retry(bucket, remote.gcs_path, local)
+                finally:
+                    local.unlink(missing_ok=True)
+            # Nothing will upload until someone fixes the bucket or the credentials, so stop now
+            # instead of downloading the rest of the source for nothing (PR #36 review).
+            except UploadBlocked:
+                raise
+            # One file must not cost the rest of the run: on `--source daily` the big
+            # companyfacts.zip used to take the two ticker files down with it, and those only exist
+            # for the day they are fetched (PR #30 review). The run still exits non-zero below.
+            except Exception as exc:  # noqa: BLE001 - reported per file, then re-reported at the end
+                failed.append(remote.filename)
+                LOG.error("[%d/%d] failed on %s: %s", index, len(remotes), remote.filename, exc)
+                continue
 
             manifest.add(
                 ManifestEntry(
@@ -677,7 +736,14 @@ def run(
             downloaded += 1
             LOG.info("    uploaded %s (%s bytes)", remote.gcs_path, format(size, ","))
 
-    print("{} new file(s), {} skipped, {} listed".format(downloaded, skipped, len(remotes)))
+    print(
+        "{} new file(s), {} skipped, {} failed, {} listed".format(
+            downloaded, skipped, len(failed), len(remotes)
+        )
+    )
+    if failed:
+        LOG.error("%d file(s) failed: %s", len(failed), ", ".join(failed))
+        return 1
     return 0
 
 
