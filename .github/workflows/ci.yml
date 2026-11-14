@@ -1,0 +1,69 @@
+# Lint and unit tests on every PR (CLO-88).
+# Also runs on pushes to main, because rule changes are pushed to main directly
+# (docs/WORKFLOW.md section 8).
+# Needs no secrets and no cloud access. Tests that need a database skip themselves:
+# ingestion/tests/test_load_filing.py runs only when CLOUDSQL_TEST_DB is set.
+# Run the same checks locally:
+#   pip install ruff==0.16.3
+#   ruff check --select E9,F63,F7,F82 --extend-exclude spark .
+#   python -m pytest -q
+#   bash cloudsql/tests/test_setup_instance.sh
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to the same PR cancels the run that is still going.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install ruff==0.16.3
+
+      # Only errors that break the code: syntax errors, undefined names, invalid comparisons.
+      # spark/ holds Databricks notebooks that use the `spark` global, which only exists there.
+      - name: ruff
+        run: ruff check --select E9,F63,F7,F82 --extend-exclude spark --output-format github .
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: pytest
+        run: python -m pytest -q
+
+      - name: Offline test of cloudsql/setup_instance.sh (fake gcloud, no cloud calls)
+        run: bash cloudsql/tests/test_setup_instance.sh
