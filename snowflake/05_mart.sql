@@ -263,6 +263,8 @@ LEFT JOIN DIM_INSIDER i ON i.owner_cik = o.owner_cik AND f.filing_date >= i.vali
 --    13F-HR / 13F-HR/A holdings and combination reports filed on or before the event date; the
 --    latest RESTATEMENT replaces what came before it, NEW HOLDINGS amendments filed after the base are
 --    added; late filings stay in STAGING. Only SSHPRNAMTTYPE = 'SH' and PUTCALL empty.
+--    A fund-quarter with no original and no RESTATEMENT, only NEW HOLDINGS, takes the earliest NEW HOLDINGS
+--    as its base (an original with the wrong box ticked; spec 3.2, 11/13).
 --    An amendment is SUBMISSIONTYPE 13F-HR/A or ISAMENDMENT = Y (ISAMENDMENT is blank on most
 --    originals). VALUE: thousands of USD in filings before 2023-01-03, USD from that day (by filing date).
 -- =====================================================================
@@ -285,11 +287,19 @@ WITH cfg AS (
   WHERE s.SUBMISSIONTYPE IN ('13F-HR', '13F-HR/A')
     AND c.REPORTTYPE IN ('13F HOLDINGS REPORT', '13F COMBINATION REPORT')
     AND s.FILING_DATE <= q.event_date
-), base AS (   -- the latest restatement, else the latest original
+), base0 AS (   -- the latest restatement, else the latest original
   SELECT fund_cik, quarter, acc AS base_acc, filing_date AS base_date, is_amend AS base_is_restatement
   FROM sub WHERE NOT is_amend OR amendment_type = 'RESTATEMENT'
   QUALIFY ROW_NUMBER() OVER (PARTITION BY fund_cik, quarter ORDER BY is_amend DESC, filing_date DESC, acc DESC) = 1
-), used AS (
+), orphan_base AS (   -- no original and no restatement: the earliest NEW HOLDINGS
+  SELECT fund_cik, quarter, acc AS base_acc, filing_date AS base_date, FALSE AS base_is_restatement
+  FROM sub s
+  WHERE s.is_amend AND s.amendment_type = 'NEW HOLDINGS'
+    AND NOT EXISTS (SELECT 1 FROM base0 b WHERE b.fund_cik = s.fund_cik AND b.quarter = s.quarter)
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY fund_cik, quarter ORDER BY filing_date, acc) = 1
+), base AS (
+  SELECT * FROM base0 UNION ALL SELECT * FROM orphan_base
+), used AS (   -- an orphan base meets itself below and fails both tests, so it is not added twice
   SELECT b.fund_cik, b.quarter, b.base_acc AS acc, b.base_is_restatement AS is_amendment, b.base_acc, b.base_date FROM base b
   UNION ALL
   SELECT s.fund_cik, s.quarter, s.acc, TRUE, b.base_acc, b.base_date
