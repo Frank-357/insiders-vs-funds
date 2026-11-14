@@ -525,7 +525,7 @@ def test_upload_does_not_retry_what_retrying_cannot_fix(tmp_path, monkeypatch, e
     local.write_bytes(BODY)
     bucket = PickyBucket(error)
 
-    with pytest.raises(RuntimeError, match="cannot upload raw/fsn/2016q1/x.zip") as caught:
+    with pytest.raises(sd.UploadBlocked, match="cannot upload raw/fsn/2016q1/x.zip") as caught:
         upload_with_retry(bucket, "raw/fsn/2016q1/x.zip", local)
 
     assert len(bucket.calls) == 1                 # not MAX_ATTEMPTS
@@ -609,3 +609,51 @@ def test_run_finishes_the_other_files_when_one_fails(tmp_path, monkeypatch, caps
 class _StorageClient:
     def bucket(self, name):
         return object()
+
+
+def test_upload_keeps_retrying_an_error_google_auth_marked_retryable():
+    """google-auth sets retryable on transient refresh failures; those are not hopeless."""
+    transient = RefreshError("could not reach the metadata server", retryable=True)
+    assert sd._is_hopeless(transient) is False
+    assert sd._is_hopeless(RefreshError("Reauthentication is needed")) is True
+
+
+def test_run_stops_when_nothing_can_be_uploaded(tmp_path, monkeypatch, capsys):
+    """A 403 or a dead credential is true of every file, so the rest must not be downloaded.
+
+    Without this, `--source fsn` would pull 27.8 GB from SEC and throw all of it away.
+    """
+    monkeypatch.setenv("SEC_USER_AGENT", "Team 6 someone@example.edu")
+    monkeypatch.setenv("GCS_BUCKET", "example-bucket")
+    monkeypatch.setattr(sd, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(sd, "build_session", lambda user_agent: object())
+    monkeypatch.setattr(sd, "Manifest", _RunManifest)
+    monkeypatch.setattr(sd, "already_present", lambda bucket, manifest, remote: False)
+    monkeypatch.setattr("google.cloud.storage.Client", lambda project=None: _StorageClient())
+
+    remotes = [
+        sd.RemoteFile(source="fsn", url="https://x/2016q1_notes.zip",
+                      filename="2016q1_notes.zip", period="2016q1"),
+        sd.RemoteFile(source="fsn", url="https://x/2016q2_notes.zip",
+                      filename="2016q2_notes.zip", period="2016q2"),
+    ]
+    monkeypatch.setattr(sd, "list_remote_files", lambda *a, **k: remotes)
+
+    downloaded = []
+
+    def fake_download(session, limiter, remote, workdir):
+        downloaded.append(remote.filename)
+        path = workdir / remote.filename
+        path.write_bytes(b"zip")
+        return path, 3, "sha-" + remote.filename
+
+    def blocked_upload(bucket, path, local):
+        raise sd.UploadBlocked("cannot upload {}: Forbidden: no access".format(path))
+
+    monkeypatch.setattr(sd, "download_to_temp", fake_download)
+    monkeypatch.setattr(sd, "upload_with_retry", blocked_upload)
+
+    with pytest.raises(sd.UploadBlocked):
+        sd.run(source="fsn", dry_run=False, limit=None)
+
+    assert downloaded == ["2016q1_notes.zip"]      # the second file is never fetched

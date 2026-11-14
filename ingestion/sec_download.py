@@ -409,13 +409,25 @@ def expected_body_bytes(headers) -> Optional[int]:
         return None
 
 
+class UploadBlocked(RuntimeError):
+    """Nothing can be uploaded until a human fixes something: wrong bucket, no write access, dead ADC.
+
+    Separate from an ordinary upload failure because it says something about every file, not this one.
+    run() stops the whole pass on it; otherwise `--source fsn` would download 27.8 GB from SEC and
+    throw every byte away (PR #36 review).
+    """
+
+
 def _is_hopeless(exc: BaseException) -> bool:
     """True for an upload error that retrying cannot fix: a 4xx, or credentials that won't refresh.
 
-    408 (request timeout) and 429 (too many requests) are 4xx but are worth another attempt.
+    408 (request timeout) and 429 (too many requests) are 4xx but are worth another attempt, and so is
+    anything google-auth itself marked retryable.
     """
     from google.auth.exceptions import RefreshError
 
+    if getattr(exc, "retryable", False):
+        return False
     if isinstance(exc, RefreshError):
         return True
     code = getattr(exc, "code", None)
@@ -454,7 +466,7 @@ def upload_with_retry(bucket, gcs_path: str, local: Path) -> None:
             return
         except upload_errors as exc:
             if _is_hopeless(exc):
-                raise RuntimeError(
+                raise UploadBlocked(
                     "cannot upload {}: {}: {}".format(gcs_path, type(exc).__name__, exc)
                 ) from exc
             last_error = "{}: {}".format(type(exc).__name__, exc)
@@ -696,6 +708,10 @@ def run(
                     upload_with_retry(bucket, remote.gcs_path, local)
                 finally:
                     local.unlink(missing_ok=True)
+            # Nothing will upload until someone fixes the bucket or the credentials, so stop now
+            # instead of downloading the rest of the source for nothing (PR #36 review).
+            except UploadBlocked:
+                raise
             # One file must not cost the rest of the run: on `--source daily` the big
             # companyfacts.zip used to take the two ticker files down with it, and those only exist
             # for the day they are fetched (PR #30 review). The run still exits non-zero below.
