@@ -157,8 +157,8 @@ erDiagram
 
 - **grain**：一个日历日，2006-01-01 → 2027-12-31
 - **主键**：`date`
-- **主要列**：`year`、`quarter`（`'2025Q3'`）、`quarter_end_date`、`is_trading_day`、`trading_day_seq`（第几个交易日，"N 个交易日后"直接加 N）
-- **谁产出**：CLO-60 · Tianrun。`is_trading_day` 按 **NYSE 交易日历**生成（股价只到 2026-08-07，后面的日子也要有），再和 SPY 有价的日期核对：两边对不上的日子列出来（见 `fact_daily_price` 的对账）
+- **主要列**：`year`、`quarter`（`'2025Q3'`）、`quarter_end_date`、`is_trading_day`、`trading_day_seq`（第几个交易日，"N 个交易日后"直接加 N）、`nyse_holiday`（工作日休市的原因，比如 `Good Friday`、国葬休市；其余为空）
+- **谁产出**：CLO-60 · Tianrun。`is_trading_day` 按 **NYSE 交易日历**生成（股价只到 2026-08 前后，后面的日子也要有），再和 SPY 有价的日期核对：两边对不上的日子列在 `OPS.RECON_TRADING_CALENDAR`。数收益窗口也用这个日历（spec 第 4 节，11/12 定）
 - **谁在用**：季度划分、事件日顺延、收益窗口
 - **怎么加载**：整表生成，交易日历更新时重建
 
@@ -185,7 +185,7 @@ erDiagram
 
 - **grain**：一只证券（CUSIP）的一个版本
 - **主键**：`security_sk`；自然键 `cusip`
-- **主要列**：`cusip6`、`category`（`common` / `adr` / `etf_fund` / `debt` / `unknown` / …，来自 id_map 输出文件；Cloud SQL 里这一列在 `security` 表上）、`name_13f`、`issuer_cik`、`ticker`、`composite_figi`、`id_map_method`、`needs_review`、`check_digit_ok`（模 10 校验位，由 id_map 产出，CLO-49 的 follow-up PR #17）
+- **主要列**：`cusip6`、`category`（`common` / `adr` / `etf_fund` / `debt` / `unknown` / …，来自 id_map 输出文件；Cloud SQL 里这一列在 `security` 表上）、`name_13f`、`title_13f`（13F 的 `TITLEOFCLASS`，spec 第 2 节判断 `unknown` 类证券要用）、`issuer_cik`、`ticker`（id_map 原样）、`price_ticker`（价格表的写法：id_map 写 `BF-B`，价格表写 `BF.B`；只转换普通股里"字母-单个字母"这种。**取股价用这一列**）、`composite_figi`、`id_map_method`、`needs_review`、`check_digit_ok`（模 10 校验位，由 id_map 产出，CLO-49 的 follow-up PR #17）、`id_map_quarter`（这个版本来自哪个季度的 id_map）
 - **跟踪的列**【Q5】：`ticker`、`issuer_cik`、`name_13f`。ticker 变的时候 CUSIP 往往不变（FB → META），取股价要用当时的 ticker
 - **历史从哪来**：id_map 每个季度一份，所以 `valid_from` 只精确到季度。check-in 只有 2025Q3 一份；M2 用 id_map v2（带有效期，CLO-50）。季度中间换 ticker 的，在算收益时接起来（spec 5.3）
 - **谁产出**：CLO-60 · Tianrun，数据来自 CLO-49 / CLO-50 · Jonathan（`staged/id_map/<季度>/`）
@@ -205,7 +205,7 @@ erDiagram
 
 - **grain**：Form 4 / 5（含 4/A）里 Table I 或 Table II 的**一行交易**。持仓行（`is_holding`）不进，留在 STAGING
 - **主键**：`(accession, table_kind, is_holding, line_no)`，和 Cloud SQL 的 `transaction_line` 完全一样，方便对账；另有 `txn_sk`
-- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，没被替换就是空）、`source`
+- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的申报日；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，没被替换就是空）、`source`
 - **4/A**【Q2】：所有版本都进，不覆盖。`root_accession` 顺着 `amends_accession` 找到最早的原始申报；同一条链上最晚的那份 `is_current_version = true`，其余是 false（和 Cloud SQL 的 `filing_current` 一样）。对账用全部版本，和 SEC 的行数比
   - **算信号要用"事件日当时"的版本，不能用 `is_current_version`**：`is_current_version` 是到现在为止最新的，会用到事件日以后才交的 4/A（spec 3.1）。条件是 `filing_date <= event_date AND (superseded_filing_date IS NULL OR superseded_filing_date > event_date)`。app 展示"现在知道的情况"时才用 `is_current_version`
   - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条
@@ -229,7 +229,7 @@ erDiagram
 - **主要列**：`fund_sk`、`security_sk`、`quarter`、`period_end_date`、`shares`、`value_usd`、`n_infotable_rows`、`source_accession`、`filing_date`、`is_amendment`
 - **按 spec 3.2 建**：
   - 只用 `13F-HR`（含 combination report），不用 `13F-NT`；只算 `SSHPRNAMTTYPE = 'SH'`、`PUTCALL` 为空的行
-  - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来
+  - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来；比最晚那份 RESTATEMENT 早交的 `NEW HOLDINGS` 不算，同一天交的按 accession number 分先后；只有 `NEW HOLDINGS`、没有原件和 RESTATEMENT 时，最早那份当 base；`13F-HR/A` 或 `ISAMENDMENT = Y` 都算更正版（spec 3.2）
   - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表按 CUSIP 数 `DISTINCT fund_cik`
   - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一
   - 这张表是"持有机构数"的**唯一来源**。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，不能拿来算信号
@@ -246,7 +246,7 @@ erDiagram
 - **范围**：check-in 是 2025-07-01 → 2026-08-07；M2 是 2018-05-01 起全部
 - **谁产出**：CLO-60 · Tianrun（表名、列名见 CLO-63）
 - **谁在用**：`event_return`、股价覆盖 EDA（CLO-78）
-- **怎么对账**：SPY 的交易日数（CLO-63 查到 2018-05-01 → 2026-08-07 共 2,078 天）和 NYSE 日历比。按 NYSE 日历这段时间是 2,079 个交易日，差的 1 天要查清楚是哪天：SPY 缺一天会让收益窗口错位
+- **怎么对账**：SPY 有价的日期和 NYSE 日历逐日比（`OPS.RECON_TRADING_CALENDAR`）。CLO-63 那时查到 SPY 比 NYSE 日历少 1 天，CLO-60 查清楚了是 **2025-04-14**：那天 Curated Data 整张表都没有数据，是数据源缺了一天，不是休市。处理办法见 spec 第 4 节
 
 #### `MART.fact_fundamental_pit`（M2）
 

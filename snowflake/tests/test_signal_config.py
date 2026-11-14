@@ -24,8 +24,10 @@ def _literal_json(sql: str) -> dict:
 def test_real_config_round_trips():
     text = (ROOT / "config" / "signals.yaml").read_text(encoding="utf-8")
     sql = signal_config.build_sql(text)
-    assert _literal_json(sql) == yaml.safe_load(text)
-    assert "WHERE version = 2" in sql
+    config = yaml.safe_load(text)
+    assert _literal_json(sql) == config
+    # Read the version from the file so a version bump (e.g. 2 -> 3, PR #33) does not break this test.
+    assert f"WHERE version = {config['version']}" in sql
 
 
 def test_quotes_and_backslashes_are_escaped():

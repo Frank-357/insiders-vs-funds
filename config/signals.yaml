@@ -1,4 +1,4 @@
-# 信号门槛 v2
+# 信号门槛 v3
 # 规则和理由：Linear CLO-24（P0-5）。完整 spec：docs/signal_spec.md，逐条决定在 CLO-70（P9-1）。
 # 代码只从这里读门槛，不要写死。改这里要开 PR（Frank review），并在 CLO-24 下评论：
 # 改了什么、为什么、是看了样本数量之后改的，还是看了收益之后改的。
@@ -6,8 +6,10 @@
 # v1 → v2（11/9，CLO-70）：v1 的门槛数值一个没动，但有几条规则的含义变了，都是看收益之前定的，记在 CLO-24：
 #   D4 高管事件日统一成季度末 + 45 天，迟交的 Form 4 不算；D2 "至少 10 家"按上季度算；D8 2023 年前的 10b5-1 判断更窄。
 #   另外加了股票范围、收益窗口、benchmark。
+# v2 → v3（11/12，CLO-60）：门槛数值一个没动。只改了 returns.trading_calendar（SPY → NYSE），
+#   和 data_model 的 dim_date 一致；两种算法只差 2025-04-14 一天，2025Q3 的结果不变。还没看任何收益。
 
-version: 2
+version: 3
 
 insider_selling:
   min_distinct_people: 3          # 同一季度至少 3 个不同的人（按申报人 CIK 去重）
@@ -50,7 +52,7 @@ backtest:                         # 新增
 
 returns:                          # 新增
   price_variable: post-market_close_adjusted  # 名字有误导，其实是常规时段收盘价（CLO-63）
-  trading_calendar: SPY           # 按 SPY 有价的日期数交易日
+  trading_calendar: NYSE          # 按 NYSE 交易日历数交易日（MART.dim_date），和 SPY 有价的日期核对
   entry: next_trading_day_close   # 事件日后第一个交易日收盘入场，防偷看未来【D3】
   exit_rule: entry_seq_plus_n     # 入场日算第 0 天，trading_day_seq + N 那天出场
   windows_trading_days: [30, 90, 180]
