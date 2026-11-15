@@ -9,8 +9,10 @@
 -- Without the -D values the CLI stops with "SQL rendering error" before running anything.
 --
 -- Same shape as the Week 4 dw-reconcile check: one row per check, MATCH when the two numbers are
--- equal, otherwise DIFF. No tolerance, every number here is a count. A side that has no number
--- (a file missing from RAW, say) is NULL, and the check is DIFF.
+-- equal, otherwise DIFF. No tolerance. The checks below compare counts, but the two value columns
+-- are NUMBER(38,6) so that totals with decimals (Form 4 shares are NUMBER(28,6), CLO-67/68) are
+-- stored as they are instead of being rounded. A side that has no number (a file missing from
+-- RAW, say) is NULL, and the check is DIFF.
 --
 -- Each run appends one batch to OPS.RECON_CHECK. All rows of a batch share one checked_at_utc, so
 -- earlier runs stay for comparison. The queries at the end print the newest batch.
@@ -35,11 +37,14 @@ USE WAREHOUSE TEAM6_WH;
 
 -- =====================================================================
 -- 1. The check table.
+--    IF NOT EXISTS: an existing table is left as it is, so a change to a column here does not
+--    take effect on its own. To change a column, DROP TABLE INSIDERS.OPS.RECON_CHECK first, then
+--    re-run this file (earlier batches are lost).
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS INSIDERS.OPS.RECON_CHECK (
   check_name      VARCHAR       NOT NULL,   -- '<layer> | <what is compared>'
-  source_value    NUMBER(38,0),             -- the upstream number; NULL when there is none
-  warehouse_value NUMBER(38,0),             -- the warehouse's number; NULL when there is none
+  source_value    NUMBER(38,6),             -- the upstream number; NULL when there is none
+  warehouse_value NUMBER(38,6),             -- the warehouse's number; NULL when there is none
   result          VARCHAR(5)    NOT NULL,   -- MATCH or DIFF
   checked_at_utc  TIMESTAMP_NTZ NOT NULL,   -- one value per run
   PRIMARY KEY (check_name, checked_at_utc)
