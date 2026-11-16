@@ -9,7 +9,7 @@ COPY deploy/poller/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # Only what the poller imports; no .env, no data (see .dockerignore at the repo root).
-COPY ingestion/__init__.py ingestion/sec_http.py ingestion/
+COPY ingestion/__init__.py ingestion/sec_http.py ingestion/cloudsql_conn.py ingestion/
 COPY ingestion/form4/__init__.py ingestion/form4/parser.py ingestion/form4/load.py ingestion/form4/poll.py ingestion/form4/
 
 RUN useradd --create-home poller

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -147,23 +146,8 @@ def run(conn, sec, items: list[dict], *, pass_name: str) -> dict:
 # ---------------------------------------------------------------- connection / main
 
 def connect():
-    import pymysql
-
-    pw = os.environ.get("CLOUDSQL_PASSWORD")
-    if not pw:
-        import importlib.util
-        from pathlib import Path
-        p = Path(__file__).resolve().parents[2] / "cloudsql" / "check_connection.py"
-        spec = importlib.util.spec_from_file_location("check_connection", p)
-        cc = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cc)
-        pw = cc.password()
-    kw = dict(user=os.environ.get("CLOUDSQL_USER", "app"), password=pw.strip(),
-              database=os.environ.get("CLOUDSQL_DB", "ops"), charset="utf8mb4", connect_timeout=15, autocommit=False)
-    if os.environ.get("CLOUDSQL_SOCKET"):
-        return pymysql.connect(unix_socket=os.environ["CLOUDSQL_SOCKET"], **kw)
-    return pymysql.connect(host=os.environ.get("CLOUDSQL_HOST", "127.0.0.1"),
-                           port=int(os.environ.get("CLOUDSQL_PORT", "3306")), **kw)
+    from ingestion.cloudsql_conn import connect as _connect
+    return _connect()
 
 
 def _day(s: str) -> date:
