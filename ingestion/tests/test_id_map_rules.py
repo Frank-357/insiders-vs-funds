@@ -223,3 +223,83 @@ def test_cusip_check_digit_and_stripped_zero():
     assert fix_stripped_zero("037833100") == "037833100"
     assert valid_response({"data": []}) and valid_response({"warning": "No identifier found."})
     assert not valid_response({"error": "Too many"}) and not valid_response(None) and not valid_response("x")
+
+
+# ------------------------------------------------------------------ resolve_tickers (Frank, CLO-49 11/12)
+
+def _sel(rows):
+    return pd.DataFrame(rows, columns=["cusip", "cik", "ticker", "figi_ticker", "category"])
+
+
+def test_resolve_tickers_rules():
+    sel = _sel([
+        ("084670702", "0001067983", "BRKB", "BRK-B", "common"),    # Form 4 symbol -> market ticker
+        ("682680103", "0001039684", None, None, "common"),         # ONEOK via exact_name, no FIGI
+        ("438516106", "0000773840", None, None, "unknown"),        # Honeywell, not in OpenFIGI
+        ("02079K305", "0001652044", None, None, "common"),         # multi-class: two common CUSIPs ...
+        ("02079K107", "0001652044", None, None, "common"),         # ... for one CIK -> do not guess
+        ("12345W110", "0000000077", None, None, "warrant_right"),  # warrant: never the common ticker
+        ("99999X101", "0000000088", None, None, "common"),         # its Form 4 ticker is taken
+        ("55555X101", "0000000099", None, None, "common"),         # only in SEC's current list
+        ("77777X101", None, None, "ZZZ", "common"),                # no CIK -> no ticker
+    ])
+    pit = pd.Series({"0001039684": "OKE", "0000773840": "HON", "0001652044": "GOOGL",
+                     "0000000077": "WRNT", "0000000088": "BRK-B"})
+    sec = pd.Series({"0000000099": "SECX"})
+    out = rules.resolve_tickers(sel, pit, sec).set_index("cusip")
+    got = {c: (out.at[c, "ticker"], out.at[c, "ticker_source"]) for c in out.index}
+    assert got["084670702"] == ("BRK-B", "figi_format")
+    assert got["682680103"] == ("OKE", "cik_form4")
+    assert got["438516106"] == ("HON", "cik_form4")
+    assert pd.isna(got["02079K305"][0]) and pd.isna(got["02079K107"][0])
+    assert pd.isna(got["12345W110"][0])
+    assert pd.isna(got["99999X101"][0])          # BRK-B already belongs to 084670702
+    assert got["55555X101"] == ("SECX", "cik_sec")
+    assert pd.isna(got["77777X101"][0])
+
+
+def test_resolved_as_of_ticker_beats_todays_figi_and_funds_keep_exchange_ticker():
+    sel = pd.DataFrame([
+        ("064058100", "0001390777", "BK", "BNY", "common", True, "COM"),       # renamed after the quarter
+        ("00302M106", "0001362481", "AGD", "XAGDX", "etf_fund", True, "COM"),  # CEF: FIGI has the NAV symbol
+        ("00999X101", "0000000055", None, "XYZX", "etf_fund", True, "COM"),     # fund w/o resolved: no FIGI fill
+        ("44444X101", "0000000066", None, "NEWT", "common", True, "COM"),       # stock w/o resolved: FIGI fill
+    ], columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
+    out = rules.resolve_tickers(sel, pd.Series(dtype=str), pd.Series(dtype=str)).set_index("cusip")
+    assert (out.at["064058100", "ticker"], out.at["064058100", "ticker_source"]) == ("BK", "resolved")
+    assert out.at["00302M106", "ticker"] == "AGD"
+    assert pd.isna(out.at["00999X101", "ticker"])
+    assert (out.at["44444X101", "ticker"], out.at["44444X101", "ticker_source"]) == ("NEWT", "figi")
+
+
+def test_as_of_form4_ticker_before_todays_figi_and_warrants_not_filled():
+    sel = pd.DataFrame([
+        ("83001A102", "0001801661", None, "FIRY", "common", True, "COM CL A"),     # Skillz, renamed later
+        ("12345W110", "0000000077", None, "ABCWW", "common", True, "*W EXP 01/01/203"),  # warrant row
+    ], columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
+    out = rules.resolve_tickers(sel, pd.Series({"0001801661": "SKLZ", "0000000077": "ABC"}),
+                                pd.Series(dtype=str)).set_index("cusip")
+    assert (out.at["83001A102", "ticker"], out.at["83001A102", "ticker_source"]) == ("SKLZ", "cik_form4")
+    assert pd.isna(out.at["12345W110", "ticker"])
+
+
+def test_option_rows_do_not_block_or_get_a_ticker():
+    sel = pd.DataFrame([
+        ("438516106", "0000773840", None, None, "unknown", True, "COM"),   # Honeywell common
+        ("438516956", "0000773840", None, None, "unknown", False, "PUT"),  # its PUT row
+    ], columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
+    out = rules.resolve_tickers(sel, pd.Series({"0000773840": "HON"}), pd.Series(dtype=str)).set_index("cusip")
+    assert out.at["438516106", "ticker"] == "HON" and pd.isna(out.at["438516956", "ticker"])
+
+
+def test_resolved_ticker_kept_when_no_figi():
+    out = rules.resolve_tickers(_sel([("11111X101", "0000000011", "ABCD", None, "common")]),
+                                pd.Series(dtype=str), pd.Series(dtype=str))
+    assert out.iloc[0].ticker == "ABCD" and out.iloc[0].ticker_source == "resolved"
+
+
+def test_cik_ticker_from_pit_prefers_active_and_most_used():
+    pit = pd.DataFrame({"ticker": ["OKE", "OKE2", "OLD"], "cik": ["1", "1", "2"],
+                        "issuer_name": ["x"] * 3, "dist_days": [0, 0, 30], "n": [50, 2, 9]}).set_index("ticker")
+    s = rules.cik_ticker_from_pit(pit)
+    assert s["1"] == "OKE" and "2" not in s.index

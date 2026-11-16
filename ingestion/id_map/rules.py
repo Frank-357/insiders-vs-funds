@@ -242,3 +242,75 @@ def unique_map(df, key: str, value: str):
     separately and left unmapped."""
     g = df.dropna(subset=[key, value]).groupby(key)[value].agg(n="nunique", first="first")
     return g.loc[g.n == 1, "first"], sorted(g.index[g.n > 1])
+
+
+# ------------------------------------------------------------------ market ticker per CUSIP
+
+TICKER_FILL_CATEGORIES = {"common", "adr", "unknown"}
+
+
+def resolve_tickers(sel: pd.DataFrame, cik_ticker_pit: pd.Series, cik_ticker_sec: pd.Series) -> pd.DataFrame:
+    """Set `ticker` = the market ticker of *this* security (the price join key) and `ticker_source`.
+
+    `sel` needs: cusip, cik, ticker (the one the CIK was resolved with, may be empty), figi_ticker
+    (OpenFIGI's US-composite ticker, normalized), category; optional check_digit_ok, title_13f.
+
+    1. resolved    the ticker that resolved the CIK (pit_form4 / sec_current / name_prefix) is kept: it is
+                   the ticker *as of the quarter* (OpenFIGI's is today's: BNY Mellon was BK in 2025).
+                   If OpenFIGI has the same symbol with a class separator (`BRKB` vs `BRK-B`), its
+                   form is used (source `figi_format`), since price tables write class shares that way.
+    2. cik_form4   no resolved ticker, common / adr / unknown only (CIK found by cusip6 or exact_name,
+                   e.g. ONEOK): the ticker the issuer used on its Form 4s around the quarter (as-of).
+    3. figi        still none: OpenFIGI's US ticker for this CUSIP (today's symbol; later renames such
+                   as Skillz -> FIRY are why it comes after the as-of Form 4 ticker). Funds are left
+                   alone: OpenFIGI's US line for a closed-end fund is the NAV symbol (XAGDX for AGD).
+    4. cik_sec     still none: the issuer's ticker in SEC's current list.
+    Steps 2 and 4 use the issuer's ticker, so they are skipped when the issuer has more than one stock
+    CUSIP this quarter (share classes: which one has the ticker is unknown) or the ticker already belongs
+    to another CUSIP. Option-style rows (check digit wrong, title PUT / CALL) and warrant / right / unit
+    rows (13F title `*W EXP ...`, `WT`, `RIGHT`, `UNIT`) are never filled and do not count as a class.
+    """
+    out = sel.copy()
+    out["ticker_source"] = None
+    has_cik = out.cik.notna()
+    stock = out.category.isin(TICKER_FILL_CATEGORIES)
+    if "check_digit_ok" in out:
+        stock &= out.check_digit_ok.astype(str).str.lower().isin(["true", "1"])
+    if "title_13f" in out:
+        title = out.title_13f.fillna("").str.upper().str.strip()
+        stock &= ~title.isin(["PUT", "CALL"])
+        stock &= ~title.str.contains(r"\*W\b|\bWTS?\b|WARRANT|\bRIGHTS?\b|\bUNITS?\b", regex=True)
+
+    def bare(s):
+        return s.fillna("").str.replace("-", "", regex=False)
+
+    resolved = has_cik & out.ticker.notna()
+    fmt = resolved & out.figi_ticker.notna() & (bare(out.ticker) == bare(out.figi_ticker))         & (out.ticker != out.figi_ticker)
+    out.loc[resolved, "ticker_source"] = "resolved"
+    out.loc[fmt, "ticker"] = out.loc[fmt, "figi_ticker"]
+    out.loc[fmt, "ticker_source"] = "figi_format"
+
+    eligible = has_cik & stock
+    single = out[eligible].groupby("cik").cusip.transform("size").reindex(out.index) == 1
+    taken = set(out.ticker.dropna())
+
+    def fill_from_cik(source, table):
+        for i in out.index[eligible & single & out.ticker.isna()]:
+            t = table.get(out.at[i, "cik"])
+            if isinstance(t, str) and t and t not in taken:
+                out.at[i, "ticker"], out.at[i, "ticker_source"] = t, source
+                taken.add(t)
+
+    fill_from_cik("cik_form4", cik_ticker_pit)
+    for i in out.index[eligible & out.ticker.isna() & out.figi_ticker.notna()]:
+        out.at[i, "ticker"], out.at[i, "ticker_source"] = out.at[i, "figi_ticker"], "figi"
+        taken.add(out.at[i, "figi_ticker"])
+    fill_from_cik("cik_sec", cik_ticker_sec)
+    return out
+
+
+def cik_ticker_from_pit(pit: pd.DataFrame) -> pd.Series:
+    """cik -> the ticker its Form 4s used at the quarter (dist_days == 0), most filings first."""
+    p = pit.reset_index()
+    p = p[p.dist_days == 0].sort_values("n", ascending=False).drop_duplicates("cik")
+    return p.set_index("cik")["ticker"]
