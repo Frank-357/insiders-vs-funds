@@ -2,3 +2,6 @@
 pymysql>=1.1
 requests>=2.31
 tzdata>=2024.1
+# load_dataset.py (CLO-47): reads the SEC zip from gs://.../raw/form345/, maps it with pandas
+google-cloud-storage>=2.14
+pandas>=2.2

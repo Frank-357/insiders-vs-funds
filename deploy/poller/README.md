@@ -4,6 +4,14 @@
 |---|---|---|---|
 | Cloud Run Job | `form4-poll` | Cloud Scheduler `form4-poll-every-5min`，`*/5 * * * *` | 拉一次 Atom feed（`owner=only`），库里没有的 Form 4 / 4/A 下载、解析、写进 `ops` |
 | Cloud Run Job | `form4-backfill` | `form4-backfill-daily`，每天 07:00 纽约时间 | 读前一天的 daily index，把 feed 漏掉的补上，再跑 `relink_all` |
+| Cloud Run Job | `form4-load-dataset` | 手动，一个季度跑一次 | 把 SEC 的 `<q>_form345.zip`（GCS `raw/form345/`）写进 `ops`，`source='dataset'`（CLO-47）。放在 Cloud Run 上跑，是因为离数据库近：本机经过 Auth Proxy，每条语句都要多走一趟网络 |
+
+手动跑一个季度：
+
+```
+gcloud run jobs execute form4-load-dataset --region=$GCP_REGION --wait \
+  --args=-m,ingestion.form4.load_dataset,--zip,gs://$GCS_BUCKET/raw/form345/2025q3/2025q3_form345.zip
+```
 
 代码在 `ingestion/form4/poll.py`，本地可以直接跑：`python -m ingestion.form4.poll`、`python -m ingestion.form4.poll --backfill 20261113`。
 
