@@ -121,6 +121,10 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
             sel.loc[i, ["cik", "ticker", "cik_name", "method"]] = [
                 hits.cik.iat[0], hits.ticker.iat[0], hits.issuer_name.iat[0], "name_prefix"]
 
+    # Market ticker of each CUSIP (price join key), see rules.resolve_tickers for the order.
+    cik_sec = sect.reset_index().drop_duplicates("cik").set_index("cik")["ticker"]
+    sel = rules.resolve_tickers(sel, rules.cik_ticker_from_pit(pit), cik_sec)
+
     sel["name_sim"] = [round(rules.name_sim(a, b), 3) if pd.notna(b) else None
                        for a, b in zip(sel.name_13f, sel.cik_name)]
     sel["needs_review"] = sel.cik.notna() & (sel.name_sim < rules.REVIEW_BELOW_SIM)
@@ -132,7 +136,7 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
     tag = q + (f"_sample{sample}" if sample else "")
     cols = ["quarter", "cusip", "cusip6", "cik", "ticker", "category", "method", "name_13f", "title_13f",
             "cik_name", "name_sim", "needs_review", "check_digit_ok", "figi_name", "security_type",
-            "composite_figi", "holders", "rows", "value"]
+            "composite_figi", "holders", "rows", "value", "ticker_source"]
     sel[cols].to_csv(OUT / f"id_map_v1_{tag}.csv", index=False)
     sel[sel.needs_review].sort_values("holders", ascending=False)[cols].to_csv(OUT / f"review_{tag}.csv", index=False)
     report = coverage(q, uni, sel, f345, min_holders, sample)
