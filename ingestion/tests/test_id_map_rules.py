@@ -334,3 +334,10 @@ def test_figi_step_skips_a_ticker_already_taken():
                        columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
     out = rules.resolve_tickers(sel, pd.Series(dtype=str), pd.Series(dtype=str)).set_index("cusip")
     assert out.at["B00000001", "ticker"] == "DUP" and pd.isna(out.at["B00000002", "ticker"])
+
+
+def test_invalid_idvalue_is_a_cacheable_not_found_but_other_errors_are_not():
+    from ingestion.id_map.openfigi import definite_not_found, valid_response
+    r = definite_not_found({"error": "Invalid idValue format."})
+    assert valid_response(r) and "data" not in r
+    assert not valid_response(definite_not_found({"error": "Too many requests"}))
