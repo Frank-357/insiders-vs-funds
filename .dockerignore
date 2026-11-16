@@ -1,0 +1,11 @@
+# Keep secrets and data out of the build context (CLO-43, deploy/poller/).
+.env
+.env.*
+!.env.example
+.git
+.venv
+data/
+**/__pycache__
+**/*.pyc
+.streamlit/secrets.toml
+*.json.key
