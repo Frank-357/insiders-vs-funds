@@ -171,7 +171,7 @@ link("M255,600 L436,600", "run", main=True)                                   # 
 link("M200,468 C220,330 330,300 452,300", "plan")                              # SEC -> Cloud Run
 link("M586,300 L812,300", "plan")                                             # Cloud Run -> Cloud SQL
 link("M590,552 C650,470 700,350 814,346", "plan")                             # GCS -> Cloud SQL
-link("M946,300 C1080,300 1110,570 1184,580", "plan")                          # Cloud SQL -> STAGING
+link("M946,300 C1090,300 1160,590 1198,676", "plan")                          # Cloud SQL -> RAW.CLOUDSQL_* (CLO-47)
 link("M604,608 L1070,608 C1130,608 1150,684 1184,688", "run", main=True)      # GCS -> RAW
 link("M600,630 C760,650 900,700 900,834", "plan")                             # GCS -> Databricks
 link("M962,897 C1080,897 1140,730 1210,712", "plan")                          # Databricks -> RAW
