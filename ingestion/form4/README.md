@@ -61,6 +61,14 @@ whose `filing_date` equals the 4/A's original-submission date; only if none matc
 chain to 4/As naming the same original date. `filing_date` or `accepted_at_utc` is required; a timezone-aware
 `accepted_at_utc` is converted to UTC.
 
+**Known window: late-evening and weekend live originals.** EDGAR gives a filing accepted after 22:00 Eastern
+(or on a weekend / holiday) the *next business day* as its filing date, and a 4/A names that date as its
+original submission. A live original only has `accepted_at_utc`, whose New York calendar day is the earlier
+day, so until the data set backfills its `filing_date` the 4/A stays unlinked and **both the original and the
+4/A count as current** in `filing_current` (a live signal can count that filing twice for a while). It corrects
+itself: when the data set row arrives, `filing_date` is filled and the family is re-linked. Reconciliation
+(P8-3) sees these as `orphan_chains` from `relink_all`.
+
 ### Running the tests (`ingestion/tests/test_load_filing.py`)
 
 They need a throw-away MySQL 8 and are **skipped** otherwise, including in the automatic review. The database
