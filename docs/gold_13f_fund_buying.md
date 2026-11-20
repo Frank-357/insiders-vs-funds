@@ -133,6 +133,28 @@ WHERE quarter = '2025Q3' AND holder_growth IS NOT NULL
 2. **`holders` 已经是事件日口径**，不要再按申报日过滤一次。
 3. **一个季度一个发行公司只有一行**，`cusip` 是那个季度的主 CUSIP，和上季度的 `cusip_prev` 可能不是同一只（反向拆股）。
 
+## 8.5 怎么进 Snowflake（CLO-56）
+
+Databricks Free Edition 连不上 Snowflake（CLO-51：account 域名 DNS 失败），所以走 Parquet → GCS → COPY：
+
+```
+spark/04_publish_gold.py                      snowflake/10_gold_publish.sql
+gold.<表>  →  volume 里写 Parquet             RAW.GOLD_13F_*   （COPY，append，保留每次运行）
+           →  Python 客户端上传到                ↓
+              gs://<bucket>/gold/<表>/        STAGING.GOLD_13F_*（只取最新 _run_id）
+              run_id=<时间戳>/
+           →  manifest 写到 gold/_manifests/
+```
+
+四个关键点：
+
+1. **serverless 也不能写 `gs://`**，和读一样。所以 Spark 写进 volume，再用 Python 客户端上传，是 CLO-52 读路径的反向。
+2. **`objectCreator` 不能覆盖**（IAM condition 限死在 `gold/` 前缀），所以每次运行写一个自己的路径 `run_id=<UTC 时间戳>`，不是日期——同一天跑两次不能撞路径。全程不删不改任何对象。
+3. **"可重跑"在 Snowflake 这边兑现**：同一个 RUN_ID 跑两遍，COPY 按它自己的 load metadata 跳过已读文件，加 0 行；换一个 RUN_ID（notebook 又跑了一次），RAW 会多一份（这是 lineage，和 `01_raw_copy.sql` 对重传文件的做法一致），但 STAGING 只取 `MAX(_run_id)`，行数不变。`_run_id` 是时间戳格式，所以 MAX 就是最新。
+4. **不需要新建 storage integration 或新 stage**。`00_setup.sql` 第 4 节的 `STORAGE_ALLOWED_LOCATIONS` 是整个 bucket，第 6 节的 stage URL 也是 bucket 根，`gold/` 本来就在里面。issue 里"待确认"的那条已经确认了。唯一还要确认的是 GCP 那边给 Snowflake 的 service account 的读权限是 bucket 级还是只给了 `staged/`（CLO-28 第 5 步）。
+
+完成标准"行数对得上"是 `10_gold_publish.sql` 第 5 节：拿 GCS 上的 manifest 和 STAGING 的实际行数逐表比，每行都要 MATCH。结果记进 `OPS.GOLD_PUBLISH_LOG`（**不是** `OPS.RECON_CHECK`——那张表的报表按"最新一批"读，插进去会把 07 写的检查全挡住）。
+
 ## 9. 已知限制
 
 - **还没在 Databricks 上真跑过**：上游的 Bronze（CLO-52）也没跑过，workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key。验证过的是规则本身（pytest 覆盖每一条），**没验证过的是**：Spark 的读写、两处 broadcast join、Delta 写、以及完成标准里的"运行时间记录"——那个按定义必须真跑一次才有数。

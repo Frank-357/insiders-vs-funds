@@ -29,6 +29,7 @@
 | 这张表的 grain、主键、列是什么？谁在用？ | `docs/data_model.md` |
 | Databricks 上 13F 是怎么洗的（VALUE 单位、更正版、CUSIP、SH/PRN）？ | `docs/silver_13f_rules.md`；代码在 `spark/jobs/silver_13f.py` |
 | 持有基金数、增长率、80 分位是怎么算的？事件日怎么定？ | `docs/gold_13f_fund_buying.md`；代码在 `spark/jobs/gold_13f.py`。口径依据是 `docs/signal_spec.md` 第 2、3.2、4 节 |
+| Databricks 的 Gold 表怎么进 Snowflake？ | `docs/gold_13f_fund_buying.md` 第 8.5 节；`spark/04_publish_gold.py` → `snowflake/10_gold_publish.sql` |
 | 某个规则、门槛为什么这么定？ | 决定都写在 label 为 `Decision` 的 issue 的评论里：`list_issues(team="CLO", label="Decision")`，再读评论。门槛的值在 `config/signals.yaml`，信号和回测的完整 spec 在 `docs/signal_spec.md`。 |
 | 某个 spike 查出了什么？ | label 为 `Spike` 的 issue 的完成评论。 |
 | 文件放哪？表和列怎么命名？ | `CLAUDE.md` 的"约定"；目录见下面第 3 节。 |
