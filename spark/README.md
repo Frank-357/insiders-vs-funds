@@ -60,6 +60,24 @@ key 不进 repo、不进 notebook、不经过聊天记录（`CLAUDE.md` 的"密�
 - **可重跑**：表按 `_source_period` 分区，每个季度用 `replaceWhere` 原地替换。直接 `mode("overwrite")` 会把其他 30 个季度删掉。
 - **行数对照**是完成标准：拿 `manifests/staged_13f.jsonl` 的 `rows` 字段按（季度，表）逐个比，有一条 DIFF 就抛错。不是比整张表的总行数——那样"一个季度载了两遍、另一个没载"也会显示通过。
 
+### `02_silver_13f.py` · Silver：清洗 13F（CLO-53）
+
+读 Bronze 的 `thirteenf_submission` / `thirteenf_coverpage` / `thirteenf_infotable`，写两张 Silver 表：`<catalog>.silver.thirteenf_filing`（一行 = 一份申报，带更正版规则算出来的角色）和 `<catalog>.silver.thirteenf_holding`（一行 = 一行 INFOTABLE，清洗过）。两张都按 `quarter` 分区。
+
+| widget | 默认 | 说明 |
+|---|---|---|
+| `catalog` / `bronze_schema` / `silver_schema` | `workspace` / `bronze` / `silver` | 读哪里、写哪里 |
+| `periods` | 空 | 逗号分隔的 source period；空 = Bronze 里的全部。**正常跑法是留空**，填了只重建那几个 period，更正版规则可能只看到一个季度的部分申报 |
+| `dry_run` | `false` | `true` 只读 SUBMISSION / COVERPAGE、打印每个季度的申报数和更正版分布就退出，不写表 |
+
+四条清洗规则（VALUE 单位按申报日在 2023-01-03 换算、更正版 base + 追加、CUSIP 9 位大写、SH/PRN 和 put/call）全部写在 [`docs/silver_13f_rules.md`](../docs/silver_13f_rules.md)，逻辑在 `spark/jobs/silver_13f.py`，测试在 `spark/tests/test_silver_13f.py`。
+
+几个会咬人的地方：
+
+- **Silver 不删行**。期权、PRN、被替换的更正版都留着，只打标记，所以行数必须和 Bronze 逐表相等（notebook 最后一段检查这个）。要筛行用 `is_effective` + `is_stock_holding`。
+- **`is_effective` 不是信号口径**。Silver 的更正版规则看的是 Bronze 里的全部申报（`as_of=None`）；"基金在买"要的是事件日当时公开的那些，CLO-54 得自己带事件日再调一次 `resolve_amendments`。
+- **规则都在纯 Python 里，不是 Spark 表达式**。申报只有 40 万行、不同的 CUSIP 只有几十万个，所以这两份小输入在 driver 上算完再 broadcast 回 1.2 亿行的 INFOTABLE。这样规则只有一份实现，本地 pytest 就能覆盖，不会和 Snowflake 的口径悄悄分叉。
+
 本地跑测试（不需要 Spark，也不需要 Databricks）：
 
 ```
