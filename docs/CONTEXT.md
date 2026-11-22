@@ -32,6 +32,7 @@
 | 文件放哪？表和列怎么命名？ | `CLAUDE.md` 的"约定"；目录见下面第 3 节。 |
 | 怎么连 GCP、Cloud SQL、Snowflake？ | `docs/setup.md`；环境值在 Linear CLO-27 的评论里，各自填进 `.env`。 |
 | 数据从哪来、多大、有什么坑？ | `docs/data_sources.md` |
+| 架构图在哪？图上每条线流的是什么？ | `docs/architecture/README.md`（图上编号 1–12 对应它的表） |
 | 课程对某一项是怎么要求的？ | `docs/reference/canvas_requirements.md`（原文，以它为准） |
 
 ### 收工

@@ -1,0 +1,308 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif">
+<defs>
+<radialGradient id="bg" cx="50%" cy="48%" r="75%">
+  <stop offset="0" stop-color="#1c2252"/><stop offset="1" stop-color="#0c0f2a"/></radialGradient>
+<pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+  <circle cx="2" cy="2" r="1.1" fill="#3a4378" opacity="0.55"/></pattern>
+<linearGradient id="maroon" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#a8345c"/><stop offset="1" stop-color="#5e1a33"/></linearGradient>
+<radialGradient id="spot" cx="50%" cy="50%" r="50%">
+  <stop offset="0" stop-color="#3a5bd0" stop-opacity="0.35"/><stop offset="1" stop-color="#3a5bd0" stop-opacity="0"/></radialGradient>
+<radialGradient id="spotPink" cx="50%" cy="50%" r="50%">
+  <stop offset="0" stop-color="#ff4f7e" stop-opacity="0.30"/><stop offset="1" stop-color="#ff4f7e" stop-opacity="0"/></radialGradient>
+<filter id="blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5"/></filter>
+<filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="7" result="b"/>
+  <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arrRun" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto">
+  <path d="M0,0 L10,5 L0,10 z" fill="#ff6b93"/></marker>
+<marker id="arrPlan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto">
+  <path d="M0,0 L10,5 L0,10 z" fill="#7d88a8"/></marker>
+<marker id="arrShare" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto">
+  <path d="M0,0 L10,5 L0,10 z" fill="#5fd0ff"/></marker>
+</defs>
+<rect width="1920" height="1080" fill="url(#bg)"/>
+<rect width="1920" height="1080" fill="url(#dots)"/>
+<text x="60.0" y="80.0" font-size="38" font-weight="700" fill="#ffffff" text-anchor="start" >Insiders Sell, Funds Buy · Pipeline</text>
+<text x="60.0" y="118.0" font-size="19" font-weight="400" fill="#9aa4c0" text-anchor="start" >2025Q3 ran end to end at the check-in: SEC files → Snowflake star schema → 2×2 signals; the app runs locally.</text>
+<rect x="1505.0" y="56" width="69.0" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1539.5" y="72.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">BUILT</text>
+<rect x="1597.0" y="56" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="1664.4" y="72.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">PARTLY BUILT</text>
+<rect x="1754.0" y="56" width="87.8" height="24" rx="12" fill="#232a44" stroke="#9aa3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="1797.9" y="72.5" font-size="12.5" font-weight="700" fill="#9aa3b8" text-anchor="middle" letter-spacing="1">PLANNED</text>
+<line x1="1505" y1="108" x2="1555" y2="108" stroke="#ff6b93" stroke-width="4" stroke-linecap="round"/>
+<text x="1565.0" y="113.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="start" >has run</text>
+<line x1="1650" y1="108" x2="1700" y2="108" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8"/>
+<text x="1710.0" y="113.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="start" >to build by Dec 11</text>
+<rect x="390" y="190" width="685" height="625" rx="24" fill="#c0567a" fill-opacity="0.035" stroke="#c0567a" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="732.5" y="197.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">Google Cloud · us-central1</text>
+<rect x="1140" y="190" width="400" height="800" rx="24" fill="#5aa9e6" fill-opacity="0.035" stroke="#5aa9e6" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="1340.0" y="197.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">Snowflake on GCP · us-central1</text>
+<ellipse cx="1330" cy="600" rx="230" ry="230" fill="url(#spot)"/>
+<ellipse cx="520" cy="610" rx="150" ry="110" fill="url(#spotPink)"/>
+<path d="M255,600 L436,600" fill="none" stroke="#ff4f7e" stroke-width="12" opacity="0.30" stroke-linecap="round" filter="url(#blur)"/>
+<path d="M255,600 L436,600" fill="none" stroke="#ff6b93" stroke-width="4" stroke-linecap="round" marker-end="url(#arrRun)"/>
+<path d="M200,468 C220,330 330,300 452,300" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M586,300 L812,300" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M590,552 C650,470 700,350 814,346" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M946,300 C1090,300 1160,590 1198,676" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M604,608 L1070,608 C1130,608 1150,684 1184,688" fill="none" stroke="#ff4f7e" stroke-width="12" opacity="0.30" stroke-linecap="round" filter="url(#blur)"/>
+<path d="M604,608 L1070,608 C1130,608 1150,684 1184,688" fill="none" stroke="#ff6b93" stroke-width="4" stroke-linecap="round" marker-end="url(#arrRun)"/>
+<path d="M600,630 C760,650 900,700 900,834" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M842,866 C760,860 700,700 592,668" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<path d="M1490,292 L1510,318 L1510,676 L1478,690" fill="none" stroke="#5fd0ff" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" marker-end="url(#arrShare)"/>
+<path d="M1474,468 C1560,460 1600,380 1660,372" fill="none" stroke="#ff4f7e" stroke-width="12" opacity="0.30" stroke-linecap="round" filter="url(#blur)"/>
+<path d="M1474,468 C1560,460 1600,380 1660,372" fill="none" stroke="#ff6b93" stroke-width="4" stroke-linecap="round" marker-end="url(#arrRun)"/>
+<path d="M1468,490 C1580,520 1600,720 1686,722" fill="none" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8" stroke-linecap="round" marker-end="url(#arrPlan)"/>
+<g transform="rotate(-14 71.0 184.0)" opacity="0.45">
+<path d="M60,170 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M76,170 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(9 123.0 219.0)" opacity="0.35">
+<path d="M112,205 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M128,205 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-4 183.0 174.0)" opacity="0.55">
+<path d="M172,160 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M188,160 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(16 243.0 204.0)" opacity="0.4">
+<path d="M232,190 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M248,190 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(6 93.0 269.0)" opacity="0.5">
+<path d="M82,255 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M98,255 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-18 161.0 254.0)" opacity="0.4">
+<path d="M150,240 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M166,240 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(4 223.0 276.0)" opacity="0.3">
+<path d="M212,262 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M228,262 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-8 69.0 336.0)" opacity="0.35">
+<path d="M58,322 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M74,322 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(14 135.0 314.0)" opacity="0.45">
+<path d="M124,300 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M140,300 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-3 51.0 399.0)" opacity="0.3">
+<path d="M40,385 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M56,385 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(10 111.0 386.0)" opacity="0.4">
+<path d="M100,372 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M116,372 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-10 289.0 236.0)" opacity="0.3">
+<path d="M278,222 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M294,222 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-10 147.0 525.0)" opacity="1.0">
+<path d="M110,478 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M167.72,478 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(3 177.0 539.0)" opacity="1.0">
+<path d="M140,492 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M197.72,492 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(12 207.0 553.0)" opacity="1.0">
+<path d="M170,506 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M227.72,506 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+<line x1="181.1" y1="529.5" x2="214.4" y2="529.5" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<line x1="181.1" y1="538.9" x2="214.4" y2="538.9" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<line x1="181.1" y1="548.3" x2="214.4" y2="548.3" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<text x="207.0" y="583.1" font-size="17" font-weight="700" fill="#ffd7e1" text-anchor="middle" >SEC</text>
+</g>
+<text x="170.0" y="645.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >SEC EDGAR</text>
+<text x="170.0" y="671.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Form 3/4/5 · 13F · FSN</text>
+<text x="170.0" y="693.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >bulk zips + live Form 4 feed</text>
+<text x="170.0" y="715.0" font-size="15" font-weight="400" fill="#7f89a8" text-anchor="middle" >public · free</text>
+<path d="M214,808 C300,800 390,720 452,662" fill="none" stroke="#ff6b93" stroke-width="3" stroke-linecap="round" marker-end="url(#arrRun)"/>
+<circle cx="170" cy="808" r="34" fill="#2a2f66" stroke="#e07592" stroke-width="2"/>
+<text x="170.0" y="815.0" font-size="20" font-weight="800" fill="#ffd7e1" text-anchor="middle" >ID</text>
+<text x="170.0" y="870.0" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle" >id_map</text>
+<text x="170.0" y="894.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >CUSIP → CIK → ticker</text>
+<text x="170.0" y="914.0" font-size="13.5" font-weight="400" fill="#7f89a8" text-anchor="middle" >OpenFIGI + SEC filings</text>
+<rect x="90.9" y="928" width="69.0" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="125.4" y="944.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">BUILT</text>
+<text x="169.9" y="945.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >v1 · 2025Q3</text>
+<path d="M442,565 L460,652 Q520,678 580,652 L598,565 Z" fill="url(#maroon)" stroke="#e07592" stroke-width="2"/>
+<path d="M452,610 Q520,632 588,610" fill="none" stroke="#e07592" stroke-width="1.5" opacity="0.5"/>
+<ellipse cx="520" cy="565" rx="78" ry="22" fill="#2b1430" stroke="#e07592" stroke-width="2"/>
+<g fill="#d7e6ff" filter="url(#glow)"><circle cx="500" cy="553" r="15"/><circle cx="523" cy="543" r="20"/><circle cx="546" cy="554" r="14"/><rect x="486" y="552" width="74" height="14" rx="7"/></g>
+<text x="520.0" y="705.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Cloud Storage</text>
+<text x="520.0" y="731.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >raw zips, never changed</text>
+<text x="520.0" y="753.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >+ load-ready gzip TSV</text>
+<rect x="408.5" y="771" width="69.0" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="443.0" y="787.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">BUILT</text>
+<text x="487.5" y="788.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >34.6 GB raw (Nov 13)</text>
+<polygon points="462.0,275.0 520.0,304.0 520.0,356.0 462.0,327.0" fill="#7a2342" stroke="#e07592" stroke-width="1.3" opacity="1.0" stroke-linejoin="round" />
+<polygon points="520.0,304.0 578.0,275.0 578.0,327.0 520.0,356.0" fill="#5c1a33" stroke="#e07592" stroke-width="1.3" opacity="1.0" stroke-linejoin="round" />
+<polygon points="520.0,246.0 578.0,275.0 520.0,304.0 462.0,275.0" fill="#b23a62" stroke="#e07592" stroke-width="1.5" opacity="1.0" stroke-linejoin="round" />
+<ellipse cx="520" cy="275" rx="24" ry="12" fill="#ff8fb0" filter="url(#glow)"/>
+<polygon points="482.0,304.0 500.0,322.0 482.0,328.0" fill="#ff9fbc" stroke="none" stroke-width="1.0" opacity="0.85" stroke-linejoin="round" />
+<text x="520.0" y="400.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Cloud Run</text>
+<text x="520.0" y="425.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Form 4 poller · every 5 min</text>
+<text x="520.0" y="447.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >poller + deploy scripts written</text>
+<rect x="404.4" y="464" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="471.8" y="480.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">PARTLY BUILT</text>
+<text x="549.2" y="481.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >not deployed</text>
+<path d="M820,325 L820,347 A60,17 0 0 0 940,347 L940,325 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="880" cy="325" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="836" cy="344" r="3" fill="#ff8fb0"/>
+<path d="M820,297 L820,319 A60,17 0 0 0 940,319 L940,297 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="880" cy="297" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="836" cy="316" r="3" fill="#ff8fb0"/>
+<path d="M820,269 L820,291 A60,17 0 0 0 940,291 L940,269 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="880" cy="269" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="836" cy="288" r="3" fill="#ff8fb0"/>
+<ellipse cx="880" cy="269" rx="30" ry="8" fill="#ff8fb0" opacity="0.8" filter="url(#glow)"/>
+<text x="880.0" y="400.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Cloud SQL</text>
+<text x="880.0" y="425.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >3NF operational store · Form 4</text>
+<text x="880.0" y="447.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >loader tested on local MySQL</text>
+<rect x="812.6" y="464" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="880.0" y="480.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">PARTLY BUILT</text>
+<polygon points="840.0,922.0 900.0,952.0 900.0,961.0 840.0,931.0" fill="#8a5534" stroke="#e2a679" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="900.0,952.0 960.0,922.0 960.0,931.0 900.0,961.0" fill="#6e4329" stroke="#e2a679" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="900.0,892.0 960.0,922.0 900.0,952.0 840.0,922.0" fill="#b87a4b" stroke="#e2a679" stroke-width="1.3" opacity="0.7" stroke-linejoin="round" />
+<polygon points="840.0,897.0 900.0,927.0 900.0,936.0 840.0,906.0" fill="#7f899c" stroke="#dfe6f2" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="900.0,927.0 960.0,897.0 960.0,906.0 900.0,936.0" fill="#667083" stroke="#dfe6f2" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="900.0,867.0 960.0,897.0 900.0,927.0 840.0,897.0" fill="#aab4c6" stroke="#dfe6f2" stroke-width="1.3" opacity="0.7" stroke-linejoin="round" />
+<polygon points="840.0,872.0 900.0,902.0 900.0,911.0 840.0,881.0" fill="#b08a2e" stroke="#ffe08a" stroke-width="1" opacity="0.75" stroke-linejoin="round" />
+<polygon points="900.0,902.0 960.0,872.0 960.0,881.0 900.0,911.0" fill="#8c6d22" stroke="#ffe08a" stroke-width="1" opacity="0.75" stroke-linejoin="round" />
+<polygon points="900.0,842.0 960.0,872.0 900.0,902.0 840.0,872.0" fill="#e0b84e" stroke="#ffe08a" stroke-width="1.3" opacity="0.75" stroke-linejoin="round" />
+<text x="820.0" y="870.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="end" >Databricks</text>
+<text x="820.0" y="895.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="end" >13F + FSN at scale</text>
+<text x="820.0" y="917.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="end" >Bronze → Silver → Gold</text>
+<rect x="509.6" y="934" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="577.0" y="950.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">PARTLY BUILT</text>
+<text x="654.4" y="951.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >code in review, not run</text>
+<polygon points="1190.0,690.0 1330.0,760.0 1330.0,776.0 1190.0,706.0" fill="#8a5534" stroke="#e2a679" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1330.0,760.0 1470.0,690.0 1470.0,706.0 1330.0,776.0" fill="#6e4329" stroke="#e2a679" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1330.0,620.0 1470.0,690.0 1330.0,760.0 1190.0,690.0" fill="#b87a4b" stroke="#e2a679" stroke-width="1.3" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1190.0,580.0 1330.0,650.0 1330.0,666.0 1190.0,596.0" fill="#7f899c" stroke="#e6ecf7" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1330.0,650.0 1470.0,580.0 1470.0,596.0 1330.0,666.0" fill="#667083" stroke="#e6ecf7" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1330.0,510.0 1470.0,580.0 1330.0,650.0 1190.0,580.0" fill="#aab4c6" stroke="#e6ecf7" stroke-width="1.3" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1190.0,470.0 1330.0,540.0 1330.0,556.0 1190.0,486.0" fill="#b08a2e" stroke="#ffe08a" stroke-width="1" opacity="0.92" stroke-linejoin="round" />
+<polygon points="1330.0,540.0 1470.0,470.0 1470.0,486.0 1330.0,556.0" fill="#8c6d22" stroke="#ffe08a" stroke-width="1" opacity="0.92" stroke-linejoin="round" />
+<polygon points="1330.0,400.0 1470.0,470.0 1330.0,540.0 1190.0,470.0" fill="#e0b84e" stroke="#ffe08a" stroke-width="1.3" opacity="0.92" stroke-linejoin="round" />
+<text x="1330.0" y="688.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">RAW</text>
+<text x="1330.0" y="709.0" font-size="13.5" font-weight="600" fill="#20254a" text-anchor="middle" >rows as loaded</text>
+<text x="1330.0" y="578.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">STAGING</text>
+<text x="1330.0" y="599.0" font-size="13.5" font-weight="600" fill="#20254a" text-anchor="middle" >typed · deduped</text>
+<text x="1330.0" y="468.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">MART</text>
+<text x="1330.0" y="489.0" font-size="13.5" font-weight="600" fill="#20254a" text-anchor="middle" >star schema · 2×2 signals</text>
+<polygon points="1460.0,250.0 1490.0,265.0 1490.0,293.0 1460.0,278.0" fill="#1f4c73" stroke="#5fd0ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<polygon points="1490.0,265.0 1520.0,250.0 1520.0,278.0 1490.0,293.0" fill="#173a59" stroke="#5fd0ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<polygon points="1490.0,235.0 1520.0,250.0 1490.0,265.0 1460.0,250.0" fill="#2f7fb8" stroke="#5fd0ff" stroke-width="1.4" opacity="1.0" stroke-linejoin="round" />
+<ellipse cx="1490" cy="250" rx="13" ry="6.5" fill="#9fe6ff" filter="url(#glow)"/>
+<text x="1448.0" y="252.0" font-size="16" font-weight="700" fill="#ffffff" text-anchor="end" >Marketplace prices</text>
+<text x="1448.0" y="274.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="end" >170M-row share → dated snapshot in RAW</text>
+<line x1="1330" y1="779" x2="1330" y2="799" stroke="#5aa9e6" stroke-width="2" stroke-dasharray="2 4"/>
+<rect x="1165" y="800" width="330" height="80" rx="14" fill="#18224f" stroke="#5aa9e6" stroke-width="1.6"/>
+<text x="1330.0" y="827.0" font-size="16.5" font-weight="700" fill="#ffffff" text-anchor="middle" >OPS · reconciliation</text>
+<text x="1330.0" y="849.0" font-size="13" font-weight="400" fill="#aab3cc" text-anchor="middle" >53 row checks: file → RAW → STAGING → MART</text>
+<text x="1330.0" y="867.0" font-size="13" font-weight="400" fill="#aab3cc" text-anchor="middle" >+ 1 trading-calendar check</text>
+<line x1="1250" y1="917" x2="1250.0" y2="902.0" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250.0" y1="908.3" x2="1246.8" y2="904.7" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250.0" y1="908.3" x2="1253.2" y2="904.7" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250" y1="917" x2="1263.0" y2="909.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1257.5" y1="912.6" x2="1259.0" y2="908.1" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1257.5" y1="912.6" x2="1262.2" y2="913.6" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250" y1="917" x2="1263.0" y2="924.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1257.5" y1="921.4" x2="1262.2" y2="920.4" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1257.5" y1="921.4" x2="1259.0" y2="925.9" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250" y1="917" x2="1250.0" y2="932.0" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250.0" y1="925.7" x2="1253.2" y2="929.3" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250.0" y1="925.7" x2="1246.8" y2="929.3" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250" y1="917" x2="1237.0" y2="924.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1242.5" y1="921.4" x2="1241.0" y2="925.9" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1242.5" y1="921.4" x2="1237.8" y2="920.4" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1250" y1="917" x2="1237.0" y2="909.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1242.5" y1="912.6" x2="1237.8" y2="913.6" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1242.5" y1="912.6" x2="1241.0" y2="908.1" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<text x="1340.0" y="925.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Snowflake</text>
+<rect x="1175.3" y="943" width="69.0" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1209.8" y="959.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">BUILT</text>
+<text x="1254.3" y="960.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >2025Q3 · moving to a new account</text>
+<g transform="translate(1668,312) skewY(-9.5)">
+<rect x="0" y="0" width="144" height="104" rx="6" fill="#20285a" stroke="#7fa6ff" stroke-width="2"/>
+<rect x="0" y="0" width="144" height="15" rx="6" fill="#33408a"/>
+<circle cx="10" cy="7.5" r="3" fill="#ff6b93"/>
+<rect x="12" y="66" width="8" height="26" fill="#e0b84e" opacity="0.9"/>
+<rect x="24" y="52" width="8" height="40" fill="#e0b84e" opacity="0.9"/>
+<rect x="36" y="74" width="8" height="18" fill="#e0b84e" opacity="0.9"/>
+<rect x="48" y="42" width="8" height="50" fill="#e0b84e" opacity="0.9"/>
+<rect x="60" y="58" width="8" height="34" fill="#e0b84e" opacity="0.9"/>
+<polyline points="78,80 92,64 104,72 118,44 132,52" fill="none" stroke="#ff6b93" stroke-width="2.5"/>
+<circle cx="118" cy="30" r="9" fill="none" stroke="#5fd0ff" stroke-width="4" stroke-dasharray="40 17"/>
+</g>
+<polygon points="1730.0,406.0 1752.0,402.0 1756.0,424.0 1726.0,429.0" fill="#33408a" stroke="#7fa6ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<text x="1752.0" y="470.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Streamlit app</text>
+<text x="1752.0" y="495.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >flagged companies (cell A)</text>
+<text x="1752.0" y="517.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >each number next to its SQL</text>
+<rect x="1636.4" y="535" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="1703.8" y="551.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">PARTLY BUILT</text>
+<text x="1781.2" y="552.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >runs locally</text>
+<circle cx="1740" cy="722" r="50" fill="#262b62" stroke="#9a86ff" stroke-width="2" stroke-dasharray="6 5"/>
+<rect x="1711" y="698" width="58" height="38" rx="12" fill="#8f7bff"/>
+<polygon points="1722.0,734.0 1716.0,750.0 1736.0,736.0" fill="#8f7bff" stroke="none" stroke-width="1.0" opacity="1.0" stroke-linejoin="round" />
+<circle cx="1726" cy="717" r="4" fill="#ffffff"/>
+<circle cx="1740" cy="717" r="4" fill="#ffffff"/>
+<circle cx="1754" cy="717" r="4" fill="#ffffff"/>
+<text x="1740.0" y="805.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Claude + MCP</text>
+<text x="1740.0" y="830.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >questions in plain English</text>
+<text x="1740.0" y="852.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >read-only tools over MART</text>
+<rect x="1696.1" y="870" width="87.8" height="24" rx="12" fill="#232a44" stroke="#9aa3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="1740.0" y="886.5" font-size="12.5" font-weight="700" fill="#9aa3b8" text-anchor="middle" letter-spacing="1">PLANNED</text>
+<circle cx="268.5" cy="583.5" r="10.5" fill="#161b42" stroke="#ff6b93" stroke-width="1.6"/>
+<text x="268.5" y="588.0" font-size="12.5" font-weight="800" fill="#ff6b93" text-anchor="middle" >1</text>
+<text x="285.0" y="588.0" font-size="13.5" font-weight="600" fill="#ffb3c8" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">SEC files · batch</text>
+<circle cx="216.5" cy="747.5" r="10.5" fill="#161b42" stroke="#ff6b93" stroke-width="1.6"/>
+<text x="216.5" y="752.0" font-size="12.5" font-weight="800" fill="#ff6b93" text-anchor="middle" >2</text>
+<text x="233.0" y="752.0" font-size="13.5" font-weight="600" fill="#ffb3c8" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">id_map CSV</text>
+<text x="233.0" y="769.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">manual</text>
+<circle cx="242.5" cy="287.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="242.5" y="292.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >3</text>
+<text x="259.0" y="292.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Form 4 feed · near real time</text>
+<text x="259.0" y="309.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">every 5 min</text>
+<circle cx="596.5" cy="283.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="596.5" y="288.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >4</text>
+<text x="613.0" y="288.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">parsed Form 4 · near real time</text>
+<circle cx="650.5" cy="429.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="650.5" y="434.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >5</text>
+<text x="667.0" y="434.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Form 4 history</text>
+<text x="667.0" y="451.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">batch</text>
+<circle cx="968.5" cy="283.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="968.5" y="288.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >6</text>
+<text x="985.0" y="288.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">incremental MERGE</text>
+<circle cx="623.4" cy="590.5" r="10.5" fill="#161b42" stroke="#ff6b93" stroke-width="1.6"/>
+<text x="623.4" y="595.0" font-size="12.5" font-weight="800" fill="#ff6b93" text-anchor="middle" >7</text>
+<text x="639.9" y="595.0" font-size="13.5" font-weight="600" fill="#ffb3c8" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">gzip TSV + CSV, later Gold Parquet · stage + COPY · batch</text>
+<circle cx="922.5" cy="761.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="922.5" y="766.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >8</text>
+<text x="939.0" y="766.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">13F TSV + FSN zips · batch</text>
+<circle cx="540.5" cy="835.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="540.5" y="840.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >9</text>
+<text x="557.0" y="840.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Gold Parquet → gold/</text>
+<text x="557.0" y="857.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">batch</text>
+<circle cx="1554.5" cy="457.5" r="10.5" fill="#161b42" stroke="#ff6b93" stroke-width="1.6"/>
+<text x="1554.5" y="462.0" font-size="12.5" font-weight="800" fill="#ff6b93" text-anchor="middle" >11</text>
+<text x="1571.0" y="462.0" font-size="13.5" font-weight="600" fill="#ffb3c8" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">read-only SQL</text>
+<text x="1571.0" y="479.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">on demand</text>
+<circle cx="1622.5" cy="631.5" r="10.5" fill="#161b42" stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="3 2"/>
+<text x="1622.5" y="636.0" font-size="12.5" font-weight="800" fill="#9aa3b8" text-anchor="middle" >12</text>
+<text x="1639.0" y="636.0" font-size="13.5" font-weight="600" fill="#c9cfe3" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">SQL tools · read-only</text>
+<text x="1639.0" y="653.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">on demand</text>
+<circle cx="1531" cy="346" r="10.5" fill="#161b42" stroke="#5fd0ff" stroke-width="1.6"/>
+<text x="1531.0" y="350.5" font-size="11.5" font-weight="800" fill="#5fd0ff" text-anchor="middle" >10</text>
+<text x="1524.0" y="366.0" font-size="13.5" font-weight="600" fill="#9fe6ff" text-anchor="start" transform="rotate(90 1524 366)" stroke="#161b42" stroke-width="7" paint-order="stroke">Snowflake share → dated snapshot · batch</text>
+<line x1="60" y1="1018" x2="1860" y2="1018" stroke="#2c3463" stroke-width="1"/>
+<text x="60.0" y="1050.0" font-size="15.5" font-weight="400" fill="#7f89a8" text-anchor="start" >ADSP 31011 · Team 6 · v2, Nov 21 · lines 1–12: docs/architecture/README.md</text>
+<text x="1860.0" y="1050.0" font-size="15.5" font-weight="400" fill="#7f89a8" text-anchor="end" >GitHub: one repo · CI on every PR (ruff · pytest · gitleaks)</text>
+</svg>
