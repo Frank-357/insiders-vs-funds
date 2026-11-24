@@ -9,7 +9,12 @@
 #
 #   form4-poll       every 5 min        python -m ingestion.form4.poll                 (feed pass)
 #   form4-backfill   07:00 New York     python -m ingestion.form4.poll --backfill yesterday
-#   form4-load-dataset  by hand         python -m ingestion.form4.load_dataset --zip gs://...   (CLO-47)
+#   form4-load-dataset  by hand         python -m ingestion.form4.load_dataset --quarters ...   (CLO-47, CLO-114)
+#
+# form4-load-dataset only (CLO-114, deploy/poller/README.md has the run order): LOAD_TASKS (default 1: the
+# first run is one quarter), LOAD_MEMORY (default 2Gi, at least 2Gi: a quarter's zip is read into memory),
+# LOAD_TASK_TIMEOUT (default 3h: a task loads every LOAD_TASKS-th quarter of its range one after another).
+# It gets GCS_BUCKET from .env, the bucket that holds raw/form345/ (also granted objectViewer below).
 #
 # Runs as service account form4-poller (no key file): Cloud SQL Client, Secret Accessor on cloudsql-app-pw
 # only, Run Invoker on the two jobs only (Cloud Scheduler uses it to start them). The DB password reaches the
@@ -29,6 +34,14 @@ SA_NAME=form4-poller
 SA="$SA_NAME@$GCP_PROJECT_ID.iam.gserviceaccount.com"
 SECRET=cloudsql-app-pw
 IMAGE="$REGION-docker.pkg.dev/$GCP_PROJECT_ID/$REPO/form4-poller:$(date -u +%Y%m%d-%H%M%S)"
+LOAD_TASKS="${LOAD_TASKS:-1}"
+LOAD_MEMORY="${LOAD_MEMORY:-2Gi}"
+LOAD_TASK_TIMEOUT="${LOAD_TASK_TIMEOUT:-3h}"
+case "$LOAD_MEMORY" in
+  *Gi) [ "${LOAD_MEMORY%Gi}" -ge 2 ] 2>/dev/null ;;
+  *Mi) [ "${LOAD_MEMORY%Mi}" -ge 2048 ] 2>/dev/null ;;
+  *) false ;;
+esac || { echo "LOAD_MEMORY must be at least 2Gi (a quarter's zip is read into memory), got $LOAD_MEMORY" >&2; exit 1; }
 
 echo "== APIs"
 gcloud services enable run.googleapis.com cloudscheduler.googleapis.com artifactregistry.googleapis.com \
@@ -57,14 +70,14 @@ VERSION=$(gcloud secrets versions list "$SECRET" "${P[@]}" --filter="state=ENABL
 echo "== build $IMAGE"
 gcloud builds submit --region="$REGION" --config deploy/poller/cloudbuild.yaml --substitutions=_IMAGE="$IMAGE" "${P[@]}" .
 
-job() {  # name, task timeout, args (comma separated, may be empty)
-  local name=$1 timeout=$2 args=$3 verb=create
+job() {  # name, task timeout, args (comma separated, may be empty), [tasks], [memory], [extra env vars]
+  local name=$1 timeout=$2 args=$3 tasks=${4:-1} memory=${5:-2Gi} extra_env=${6:-} verb=create
   gcloud run jobs describe "$name" --region="$REGION" "${P[@]}" >/dev/null 2>&1 && verb=update
   gcloud run jobs "$verb" "$name" --region="$REGION" "${P[@]}" --image="$IMAGE" \
     --service-account="$SA" --set-cloudsql-instances="$CLOUDSQL_INSTANCE" \
-    --set-env-vars="CLOUDSQL_SOCKET=/cloudsql/$CLOUDSQL_INSTANCE,CLOUDSQL_USER=app,CLOUDSQL_DB=ops,SEC_USER_AGENT=$SEC_USER_AGENT" \
+    --set-env-vars="CLOUDSQL_SOCKET=/cloudsql/$CLOUDSQL_INSTANCE,CLOUDSQL_USER=app,CLOUDSQL_DB=ops,SEC_USER_AGENT=$SEC_USER_AGENT${extra_env:+,$extra_env}" \
     --set-secrets="CLOUDSQL_PASSWORD=$SECRET:$VERSION" \
-    --args="$args" --tasks=1 --max-retries=1 --task-timeout="$timeout" --memory=2Gi --cpu=1
+    --args="$args" --tasks="$tasks" --max-retries=1 --task-timeout="$timeout" --memory="$memory" --cpu=1
   gcloud run jobs add-iam-policy-binding "$name" --region="$REGION" "${P[@]}" \
     --member="serviceAccount:$SA" --role=roles/run.invoker >/dev/null
 }
@@ -72,10 +85,13 @@ job() {  # name, task timeout, args (comma separated, may be empty)
 echo "== jobs"
 job form4-poll 10m "-m,ingestion.form4.poll"
 job form4-backfill 30m "-m,ingestion.form4.poll,--backfill,yesterday"
-# Not scheduled: one execution per data set quarter (an execution's --args replace the job's), e.g.
-#   gcloud run jobs execute form4-load-dataset --region=$REGION --wait \
-#     --args=-m,ingestion.form4.load_dataset,--zip,gs://$GCS_BUCKET/raw/form345/2025q3/2025q3_form345.zip
-job form4-load-dataset 60m "-m,ingestion.form4.load_dataset,--help"
+# Not scheduled. An execution's --args / --tasks / --task-timeout replace the job's (README: 1 quarter, then
+# 2-3 tasks, then 7, then --relink-only), e.g.
+#   gcloud run jobs execute form4-load-dataset --region=$REGION --wait --tasks=1 \
+#     --args=-m,ingestion.form4.load_dataset,--quarters,2017q1
+# No --parallelism: an execution's tasks may all run at once.
+job form4-load-dataset "$LOAD_TASK_TIMEOUT" "-m,ingestion.form4.load_dataset,--help" "$LOAD_TASKS" "$LOAD_MEMORY" \
+  "${GCS_BUCKET:+GCS_BUCKET=$GCS_BUCKET}"
 
 trigger() {  # scheduler name, cron, time zone, job
   local name=$1 cron=$2 tz=$3 target=$4 verb=create

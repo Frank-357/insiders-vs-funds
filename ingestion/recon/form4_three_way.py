@@ -45,7 +45,11 @@ SHARE_TABLES = ["NONDERIV_TRANS", "DERIV_TRANS"]
 
 def file_side(path: str) -> tuple[str, dict[str, Decimal]]:
     """Counts (and shares totals) straight from the SEC zip."""
-    z = zipfile.ZipFile(path)
+    return Path(path).name, file_values(zipfile.ZipFile(path))
+
+
+def file_values(z: zipfile.ZipFile) -> dict[str, Decimal]:
+    """file_side for a zip that is already open (load_dataset --quarters reads it from GCS into memory)."""
     names = {n.upper(): n for n in z.namelist()}
     out: dict[str, Decimal] = {}
     for t in PARTS:
@@ -54,7 +58,7 @@ def file_side(path: str) -> tuple[str, dict[str, Decimal]]:
         out[t] = Decimal(len(df))
         if t in SHARE_TABLES:
             out[f"{t} (shares)"] = sum((Decimal(v) for v in df.TRANS_SHARES.dropna()), Decimal(0))
-    return Path(path).name, out
+    return out
 
 
 def _sql_parts(fq) -> dict[str, str]:

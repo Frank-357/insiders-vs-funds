@@ -1,7 +1,19 @@
-"""CLO-47 prerequisite: load one quarter of SEC's Form 3/4/5 data set (<q>_form345.zip) into Cloud SQL.
+"""CLO-47 prerequisite: load SEC's Form 3/4/5 data sets (<q>_form345.zip) into Cloud SQL.
 
     python -m ingestion.form4.load_dataset --zip path/to/2025q3_form345.zip
     python -m ingestion.form4.load_dataset --zip gs://<bucket>/raw/form345/2025q3/2025q3_form345.zip
+    python -m ingestion.form4.load_dataset --quarters 2017q1:2025q3      # CLO-114, one Cloud Run task's share
+    python -m ingestion.form4.load_dataset --relink-only                  # after every task has finished
+
+--quarters reads gs://$GCS_BUCKET/raw/form345/<q>/<q>_form345.zip. A Cloud Run Job with N tasks runs the
+same command N times; each task loads only its share (task_share: every N-th quarter from
+CLOUD_RUN_TASK_INDEX, so the larger recent quarters are spread over the tasks; without those variables
+it loads them all). Per quarter it then reconciles the zip against Cloud SQL (ingestion/recon/
+form4_three_way.py: the 7 SEC tables' rows and the NONDERIV / DERIV shares totals, CLO-68) and logs
+one JSON line "quarter done". A quarter that fails is logged as ERROR and the task goes on with the
+next one; the exit code is 1 if any quarter failed or did not reconcile. relink_all is not run per
+quarter (it sweeps the whole table, and the other tasks are still writing): run --relink-only once
+when every task is done.
 
 Every accession becomes the same `Form4` object the XML parser produces and goes through
 load.load_filing(source="dataset", filing_date=FILING_DATE), so the rules are the live poller's: one filing
@@ -26,8 +38,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import re
 import sys
 import time
+import traceback
 import zipfile
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -175,6 +190,49 @@ def filings(t: dict[str, pd.DataFrame]):
         yield d, _d(s.get("FILING_DATE"))
 
 
+QUARTER_RE = re.compile(r"(\d{4})q([1-4])")
+
+
+def quarter_range(spec: str) -> list[str]:
+    """'2017q1:2025q3' -> ['2017q1', '2017q2', ..., '2025q3'], both ends included; '2025q3' -> ['2025q3']."""
+    first, _, last = spec.strip().lower().partition(":")
+    ends = []
+    for q in (first, last or first):
+        m = QUARTER_RE.fullmatch(q.strip())
+        if not m:
+            raise ValueError(f"quarter must look like 2017q1, got {q!r} in {spec!r}")
+        ends.append((int(m[1]), int(m[2])))
+    (y, n), end = ends
+    if (y, n) > end:
+        raise ValueError(f"{spec!r}: the first quarter is after the last")
+    out = []
+    while (y, n) <= end:
+        out.append(f"{y}q{n}")
+        y, n = (y, n + 1) if n < 4 else (y + 1, 1)
+    return out
+
+
+def task_share(quarters: list[str], index: int, count: int) -> list[str]:
+    """The quarters task `index` of `count` loads: every count-th one, starting at its index. Every quarter
+    goes to exactly one task; 35 quarters over 7 tasks is 5 each."""
+    if count < 1 or not 0 <= index < count:
+        raise ValueError(f"task index {index} is not in 0..{count - 1}")
+    return quarters[index::count]
+
+
+def task_env(environ=os.environ) -> tuple[int, int]:
+    """(CLOUD_RUN_TASK_INDEX, CLOUD_RUN_TASK_COUNT), or (0, 1) outside a Cloud Run Job."""
+    return int(environ.get("CLOUD_RUN_TASK_INDEX", "0")), int(environ.get("CLOUD_RUN_TASK_COUNT", "1"))
+
+
+def dataset_uri(bucket: str, quarter: str) -> str:
+    return f"gs://{bucket}/raw/form345/{quarter}/{quarter}_form345.zip"
+
+
+def _log(severity: str, message: str, **fields) -> None:
+    print(json.dumps({"severity": severity, "message": message, **fields}, default=str), flush=True)
+
+
 def open_zip(src: str) -> tuple[zipfile.ZipFile, str]:
     if src.startswith("gs://"):
         from google.cloud import storage
@@ -184,39 +242,156 @@ def open_zip(src: str) -> tuple[zipfile.ZipFile, str]:
     return zipfile.ZipFile(src), Path(src).name
 
 
+def load_tables(conn, t: dict[str, pd.DataFrame], name: str, *, limit: int | None = None,
+                keep_going: bool = False) -> tuple[dict, list[str], list[str]]:
+    """Write every filing of one data set (read_zip output). Returns (stats, refused, failed).
+
+    stats: submissions, inserted, skipped (already in the table; skipped_race_1062 of them lost a race to
+    another loader), refused (load_filing's own checks, e.g. no owner CIK), deadlock_retries (MySQL
+    1213 / 1205 retries inside load_filing), deadlock_failed (still failing after load_filing's
+    ATTEMPTS tries). With keep_going=False a filing that still fails after its retries stops the
+    load, as before CLO-114; with keep_going=True it is counted and listed, and the caller fails the
+    quarter. Any other error always stops the load.
+    """
+    import pymysql
+
+    from ingestion.form4.load import ATTEMPTS, RETRY_CODES, load_filing
+
+    stats = {"zip": name, "submissions": len(t["SUBMISSION"]), "inserted": 0, "skipped": 0,
+             "skipped_race_1062": 0, "refused": 0, "deadlock_retries": 0, "deadlock_failed": 0}
+    refused, failed = [], []
+    for i, (d, filing_date) in enumerate(filings(t)):
+        if limit and i >= limit:
+            break
+        try:
+            res = load_filing(conn, d, source="dataset", filing_date=filing_date, source_file=name)
+            stats[res.status] += 1
+            stats["deadlock_retries"] += res.retries
+            stats["skipped_race_1062"] += int(res.lost_race)
+        except ValueError as e:              # load_filing's own checks (missing CIKs, ...)
+            stats["refused"] += 1
+            refused.append(f"{d.accession}: {e}"[:200])
+        except pymysql.err.OperationalError as e:
+            if not (keep_going and e.args and e.args[0] in RETRY_CODES):
+                raise
+            stats["deadlock_failed"] += 1
+            stats["deadlock_retries"] += ATTEMPTS - 1
+            failed.append(f"{d.accession}: {e}"[:200])
+        if (i + 1) % 5000 == 0:
+            _log("INFO", "progress", done=i + 1, **stats)
+    return stats, refused, failed
+
+
+def quarter_recon(conn, z: zipfile.ZipFile, name: str) -> dict:
+    """The CLO-68 file vs Cloud SQL checks for one zip: 7 SEC tables' rows + NONDERIV / DERIV shares."""
+    from ingestion.recon.form4_three_way import checks, db_side, file_values
+
+    rows = checks(name.split("_")[0], file_values(z), db_side(conn, name, lambda table: table), None)
+    diff = [{"check": n, "file": a, "cloudsql": b} for n, a, b, r in rows if r == "DIFF"]
+    return {"checks": len(rows), "diff": len(diff), "diff_items": diff}
+
+
+def load_quarter(quarter: str, bucket: str, *, limit: int | None = None, task: tuple[int, int] = (0, 1)) -> str:
+    """Load and reconcile one quarter; log one line. Returns ok | failed | recon_diff | recon_error."""
+    from ingestion.cloudsql_conn import connect
+
+    t0 = time.time()
+    where = {"quarter": quarter, "task_index": task[0], "task_count": task[1]}
+    try:
+        z, name = open_zip(dataset_uri(bucket, quarter))
+        t = read_zip(z)
+        conn = connect()
+        try:
+            stats, refused, failed = load_tables(conn, t, name, limit=limit, keep_going=True)
+            del t                            # free the data frames before the recon reads the zip again
+            if limit:
+                recon = {"skipped": "--limit"}
+            else:
+                try:
+                    recon = quarter_recon(conn, z, name)
+                except Exception as e:       # the load is done; report the recon problem, do not hide it
+                    traceback.print_exc()
+                    recon = {"error": repr(e)[:500]}
+        finally:
+            conn.close()
+    except Exception as e:
+        traceback.print_exc()
+        _log("ERROR", "quarter failed", **where, error=repr(e)[:500], seconds=round(time.time() - t0, 1))
+        return "failed"
+    if stats["deadlock_failed"]:
+        status = "failed"
+    elif "error" in recon:
+        status = "recon_error"
+    elif recon.get("diff"):
+        status = "recon_diff"
+    else:
+        status = "ok"
+    _log("INFO" if status == "ok" else "ERROR", "quarter done", **where, status=status, **stats,
+         seconds=round(time.time() - t0, 1), recon=recon, refused_examples=refused[:20],
+         deadlock_failed_examples=failed[:20])
+    return status
+
+
+def run_quarters(spec: str, bucket: str, *, limit: int | None = None, environ=os.environ) -> int:
+    t0 = time.time()
+    task = task_env(environ)
+    mine = task_share(quarter_range(spec), *task)
+    _log("INFO", "task start", task_index=task[0], task_count=task[1], quarters=mine)
+    status = {q: load_quarter(q, bucket, limit=limit, task=task) for q in mine}
+    bad = {q: s for q, s in status.items() if s != "ok"}
+    _log("ERROR" if bad else "INFO", "task done", task_index=task[0], task_count=task[1], quarters=mine,
+         ok=len(mine) - len(bad), not_ok=bad, seconds=round(time.time() - t0, 1))
+    return 1 if bad else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--zip", required=True, help="local path or gs:// URI of <q>_form345.zip")
-    ap.add_argument("--limit", type=int, help="first N filings only (smoke test)")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--zip", help="local path or gs:// URI of <q>_form345.zip")
+    src.add_argument("--quarters", help="range like 2017q1:2025q3 (or one quarter) from gs://$GCS_BUCKET/raw/form345/; "
+                                        "a Cloud Run task loads its share (CLOUD_RUN_TASK_INDEX / _COUNT)")
+    src.add_argument("--relink-only", action="store_true",
+                     help="only run relink_all and print orphan_chains / forks (after every --quarters task)")
+    ap.add_argument("--limit", type=int, help="first N filings only (smoke test; --quarters then skips the recon)")
     a = ap.parse_args(argv)
+    if a.quarters:
+        try:
+            quarter_range(a.quarters)
+        except ValueError as e:
+            ap.error(str(e))
 
     from ingestion.cloudsql_conn import connect
-    from ingestion.form4.load import load_filing, relink_all
+    from ingestion.form4.load import relink_all
+
+    if a.relink_only:
+        t0 = time.time()
+        conn = connect()
+        try:
+            health = relink_all(conn)
+        finally:
+            conn.close()
+        _log("ERROR" if health["forks"] else "INFO", "relink done", **health, seconds=round(time.time() - t0, 1))
+        return 1 if health["forks"] else 0
+
+    if a.quarters:
+        bucket = os.environ.get("GCS_BUCKET", "").strip()
+        if not bucket:
+            _log("ERROR", "GCS_BUCKET is not set (the bucket that holds raw/form345/)")
+            return 2
+        return run_quarters(a.quarters, bucket, limit=a.limit)
 
     t0 = time.time()
     z, name = open_zip(a.zip)
     t = read_zip(z)
     conn = connect()
-    stats = {"zip": name, "submissions": len(t["SUBMISSION"]), "inserted": 0, "skipped": 0, "refused": 0}
-    refused = []
     try:
-        for i, (d, filing_date) in enumerate(filings(t)):
-            if a.limit and i >= a.limit:
-                break
-            try:
-                res = load_filing(conn, d, source="dataset", filing_date=filing_date, source_file=name)
-                stats[res.status] += 1
-            except ValueError as e:              # load_filing's own checks (missing CIKs, ...)
-                stats["refused"] += 1
-                refused.append(f"{d.accession}: {e}"[:200])
-            if (i + 1) % 5000 == 0:
-                print(json.dumps({"severity": "INFO", "message": "progress", "done": i + 1, **stats}), flush=True)
+        stats, refused, _ = load_tables(conn, t, name, limit=a.limit)
         stats["relink"] = relink_all(conn)
     finally:
         conn.close()
     stats["seconds"] = round(time.time() - t0, 1)
     stats["refused_examples"] = refused[:20]
-    print(json.dumps({"severity": "INFO", "message": "dataset load done", **stats}, default=str), flush=True)
+    _log("INFO", "dataset load done", **stats)
     return 0
 
 
