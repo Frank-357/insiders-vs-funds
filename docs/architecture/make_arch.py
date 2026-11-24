@@ -200,7 +200,7 @@ text(1710, 113, "to build by Dec 11", 15, "#aab3cc")
 
 # ---------------------------------------------------------------- regions
 region(390, 190, 685, 625, "Google Cloud · us-central1", "#c0567a")
-region(1140, 190, 400, 800, "Snowflake on GCP · us-central1", "#5aa9e6")
+region(1140, 190, 400, 800, "Snowflake on AWS · us-east-2", "#5aa9e6")
 add('<ellipse cx="1330" cy="600" rx="230" ry="230" fill="url(#spot)"/>')
 add('<ellipse cx="520" cy="610" rx="150" ry="110" fill="url(#spotPink)"/>')
 
@@ -251,7 +251,7 @@ add('<g fill="#d7e6ff" filter="url(#glow)"><circle cx="500" cy="553" r="15"/><ci
 text(520, 705, "Cloud Storage", 23, "#ffffff", "700", "middle")
 text(520, 731, "raw zips, never changed", 15, "#aab3cc", "400", "middle")
 text(520, 753, "+ load-ready gzip TSV", 15, "#aab3cc", "400", "middle")
-chip(520, 787, "BUILT", "34.6 GB raw (Nov 13)")
+chip(520, 787, "BUILT", "50.4 GB raw (Nov 24)")
 
 # ---------------------------------------------------------------- Cloud Run (poller)
 cx, cy, w, h, t = 520, 275, 58, 29, 52
