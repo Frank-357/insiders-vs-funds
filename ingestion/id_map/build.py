@@ -124,6 +124,10 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
     # Market ticker of each CUSIP (price join key), see rules.resolve_tickers for the order.
     cik_sec = sect.reset_index().drop_duplicates("cik").set_index("cik")["ticker"]
     sel = rules.resolve_tickers(sel, rules.cik_ticker_from_pit(pit), cik_sec)
+    # Hand-checked corrections last (CLO-50): ingestion/id_map/overrides.csv
+    ov_path = Path(__file__).with_name("overrides.csv")
+    overrides = pd.read_csv(ov_path, dtype=str) if ov_path.exists() else None
+    sel = rules.apply_overrides(sel, overrides, q)
 
     sel["name_sim"] = [round(rules.name_sim(a, b), 3) if pd.notna(b) else None
                        for a, b in zip(sel.name_13f, sel.cik_name)]
