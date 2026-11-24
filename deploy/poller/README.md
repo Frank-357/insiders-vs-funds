@@ -75,7 +75,14 @@ bash deploy/poller/deploy.sh
 
    把已经写过的季度再跑一遍也没问题，只会全部跳过。
 
-4. **所有任务都跑完以后，跑一次 `relink_all`**，把 `relink done` 那行的 `orphan_chains` / `forks` 贴到 CLO-114。`forks` 应该是 0，不是 0 时程序以 exit 1 结束。`orphan_chains` 不会是 0：原件在 2017Q1 之前的 4/A 会留在这里，2025Q3 单季就是 267，这是预期的。
+4. **所有任务都跑完以后，跑一次 `relink_all`**。跑之前先确认每个季度都成功了。失败的任务 Cloud Run 会自动重跑一次（`--max-retries=1`）；重跑之后，如果某个季度的 `quarter done` 仍是 `status=failed`、`deadlock_failed` 不是 0，或者这个季度只有一行 `quarter failed`，就先单独重跑这几个季度（每个任务最后一行 `task done` 的 `not_ok` 会列出没成功的季度）。看到它们的 `deadlock_failed` 是 0、对账也对上了（`status=ok`）以后，再跑 `--relink-only`。`--quarters` 只接受一个季度或一段连续的季度（`2019q2`、`2019q2:2019q4`），不接受逗号分隔的列表，不连续的几个季度就分开跑，比如：
+
+   ```
+   gcloud run jobs execute form4-load-dataset --region=$GCP_REGION --wait --tasks=1 \
+     --args=-m,ingestion.form4.load_dataset,--quarters,2019q2
+   ```
+
+   `relink_all` 跑完以后，把 `relink done` 那行的 `orphan_chains` / `forks` 贴到 CLO-114。`forks` 应该是 0，不是 0 时程序以 exit 1 结束。`orphan_chains` 不会是 0：原件在 2017Q1 之前的 4/A 会留在这里，2025Q3 单季就是 267，这是预期的。
 
    ```
    gcloud run jobs execute form4-load-dataset --region=$GCP_REGION --wait --tasks=1 \
