@@ -1,15 +1,22 @@
-r"""Draw the Team 6 check-in architecture diagram (dark isometric style) as SVG.
+r"""Draw the Team 6 architecture diagram (dark isometric style) as SVG.
 
-Linear CLO-92. Standard library only. Run from the repo root.
+Linear CLO-92 (the diagram) and CLO-113 (what each line carries). Standard library only.
+Run from the repo root.
+
+This draws v2 (11/21): every line has a number 1-12 and a short label; the full line
+table (data, format, batch or real time, frequency, which program) is in
+docs/architecture/README.md and uses the same numbers. The check-in version
+(architecture_checkin.svg / .png) is kept as it was shown on 11/18; it is this script
+at commit 8b5071e.
 
 SVG:
-    python3 docs/architecture/make_arch.py docs/architecture/architecture_checkin.svg
+    python3 docs/architecture/make_arch.py docs/architecture/architecture_v2.svg
 
 PNG (3840x2160) is a headless Chrome screenshot of that SVG at 2x:
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
         --force-device-scale-factor=2 --window-size=1920,1080 \
-        --screenshot="$PWD/docs/architecture/architecture_checkin.png" \
-        "file://$PWD/docs/architecture/architecture_checkin.svg"
+        --screenshot="$PWD/docs/architecture/architecture_v2.png" \
+        "file://$PWD/docs/architecture/architecture_v2.svg"
 """
 import html
 import math
@@ -85,6 +92,37 @@ def link(d, kind, main=False):
             f'stroke-linecap="round" marker-end="url(#arrShare)"/>')
 
 
+LINE_COLORS = {"run": "#ff6b93", "plan": "#9aa3b8", "share": "#5fd0ff"}
+LABEL_COLORS = {"run": "#ffb3c8", "plan": "#c9cfe3", "share": "#9fe6ff"}
+
+
+def tag(x, y, n, label, kind, sub=None, anchor="start"):
+    """Number badge for line n, then its short label (and an optional second line).
+
+    The number is the row in the line table in docs/architecture/README.md.
+    """
+    size = 13.5
+    width = len(label) * size * 0.52
+    r = 10.5
+    if anchor == "start":
+        bx = x + r
+        tx = x + 2 * r + 6
+    elif anchor == "end":
+        bx = x - width - 6 - r
+        tx = x - width
+    else:  # middle: badge left of the centred label
+        bx = x - width / 2 - 6 - r
+        tx = x - width / 2
+    col = LINE_COLORS[kind]
+    dash = ' stroke-dasharray="3 2"' if kind == "plan" else ""
+    add(f'<circle cx="{bx:.1f}" cy="{y - 4.5:.1f}" r="{r}" fill="{BG_HALO}" stroke="{col}" '
+        f'stroke-width="1.6"{dash}/>')
+    text(bx, y, str(n), 12.5, col, "800", "middle")
+    halo_text(tx, y, label, size, LABEL_COLORS[kind], "600", "start")
+    if sub:
+        halo_text(tx, y + 17, sub, 12.5, "#aab3cc", "400", "start")
+
+
 def region(x, y, w, h, label, col):
     add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="24" fill="{col}" fill-opacity="0.035" '
         f'stroke="{col}" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>')
@@ -149,16 +187,16 @@ add(f'<rect width="{W}" height="{H}" fill="url(#bg)"/>')
 add(f'<rect width="{W}" height="{H}" fill="url(#dots)"/>')
 
 # ---------------------------------------------------------------- title + legend
-text(60, 80, "Insiders Sell, Funds Buy · Pipeline at the check-in", 38, "#ffffff", "700")
-text(60, 118, "2025Q3 runs end to end today: SEC files → Snowflake star schema → 2×2 signals → app.  "
-     "Solid = running · dashed = to build by Dec 11.", 19, "#9aa4c0")
+text(60, 80, "Insiders Sell, Funds Buy · Pipeline", 38, "#ffffff", "700")
+text(60, 118, "2025Q3 ran end to end at the check-in: SEC files → Snowflake star schema → 2×2 signals; "
+     "the app runs locally.", 19, "#9aa4c0")
 chip(1505, 72, "BUILT", anchor="start")
 chip(1597, 72, "PARTLY BUILT", anchor="start")
 chip(1754, 72, "PLANNED", anchor="start")
 add('<line x1="1505" y1="108" x2="1555" y2="108" stroke="#ff6b93" stroke-width="4" stroke-linecap="round"/>')
-text(1565, 113, "running today", 15, "#aab3cc")
-add('<line x1="1685" y1="108" x2="1735" y2="108" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8"/>')
-text(1745, 113, "to build", 15, "#aab3cc")
+text(1565, 113, "has run", 15, "#aab3cc")
+add('<line x1="1650" y1="108" x2="1700" y2="108" stroke="#7d88a8" stroke-width="2.5" stroke-dasharray="10 8"/>')
+text(1710, 113, "to build by Dec 11", 15, "#aab3cc")
 
 # ---------------------------------------------------------------- regions
 region(390, 190, 685, 625, "Google Cloud · us-central1", "#c0567a")
@@ -174,7 +212,9 @@ link("M590,552 C650,470 700,350 814,346", "plan")                             # 
 link("M946,300 C1090,300 1160,590 1198,676", "plan")                          # Cloud SQL -> RAW.CLOUDSQL_* (CLO-47)
 link("M604,608 L1070,608 C1130,608 1150,684 1184,688", "run", main=True)      # GCS -> RAW
 link("M600,630 C760,650 900,700 900,834", "plan")                             # GCS -> Databricks
-link("M962,897 C1080,897 1140,730 1210,712", "plan")                          # Databricks -> RAW
+# Gold goes back to GCS gold/ as Parquet and reaches RAW through the same stage + COPY
+# (line 7): Databricks Free Edition cannot reach Snowflake (CLO-51, CLO-56).
+link("M842,866 C760,860 700,700 592,668", "plan")                             # Databricks -> GCS gold/
 link("M1490,292 L1510,318 L1510,676 L1478,690", "share")                       # Marketplace -> RAW.PRICE_SNAPSHOT
 link("M1474,468 C1560,460 1600,380 1660,372", "run", main=True)               # MART -> Streamlit
 link("M1468,490 C1580,520 1600,720 1686,722", "plan")                         # MART -> MCP
@@ -192,13 +232,15 @@ text(170, 671, "Form 3/4/5 · 13F · FSN", 15, "#aab3cc", "400", "middle")
 text(170, 693, "bulk zips + live Form 4 feed", 15, "#aab3cc", "400", "middle")
 text(170, 715, "public · free", 15, "#7f89a8", "400", "middle")
 
-# ---------------------------------------------------------------- id_map (OpenFIGI)
+# ---------------------------------------------------------------- id_map
+# Tickers come from OpenFIGI and SEC's own data (ingestion/id_map/rules.py, ticker_source).
 link("M214,808 C300,800 390,720 452,662", "run")
 add('<circle cx="170" cy="808" r="34" fill="#2a2f66" stroke="#e07592" stroke-width="2"/>')
 text(170, 815, "ID", 20, "#ffd7e1", "800", "middle")
-text(170, 870, "id_map (OpenFIGI)", 19, "#ffffff", "700", "middle")
+text(170, 870, "id_map", 19, "#ffffff", "700", "middle")
 text(170, 894, "CUSIP → CIK → ticker", 15, "#aab3cc", "400", "middle")
-chip(170, 926, "BUILT", "v1 · 2025Q3")
+text(170, 914, "OpenFIGI + SEC filings", 13.5, "#7f89a8", "400", "middle")
+chip(170, 944, "BUILT", "v1 · 2025Q3")
 
 # ---------------------------------------------------------------- Cloud Storage (bucket)
 add('<path d="M442,565 L460,652 Q520,678 580,652 L598,565 Z" fill="url(#maroon)" stroke="#e07592" stroke-width="2"/>')
@@ -209,7 +251,7 @@ add('<g fill="#d7e6ff" filter="url(#glow)"><circle cx="500" cy="553" r="15"/><ci
 text(520, 705, "Cloud Storage", 23, "#ffffff", "700", "middle")
 text(520, 731, "raw zips, never changed", 15, "#aab3cc", "400", "middle")
 text(520, 753, "+ load-ready gzip TSV", 15, "#aab3cc", "400", "middle")
-chip(520, 787, "BUILT", "34.6 GB raw")
+chip(520, 787, "BUILT", "34.6 GB raw (Nov 13)")
 
 # ---------------------------------------------------------------- Cloud Run (poller)
 cx, cy, w, h, t = 520, 275, 58, 29, 52
@@ -220,8 +262,8 @@ add('<ellipse cx="520" cy="275" rx="24" ry="12" fill="#ff8fb0" filter="url(#glow
 poly([(482, 304), (500, 322), (482, 328)], "#ff9fbc", op=0.85)
 text(520, 400, "Cloud Run", 23, "#ffffff", "700", "middle")
 text(520, 425, "Form 4 poller · every 5 min", 15, "#aab3cc", "400", "middle")
-text(520, 447, "parser + loader written", 15, "#aab3cc", "400", "middle")
-chip(520, 480, "PARTLY BUILT", "job not built")
+text(520, 447, "poller + deploy scripts written", 15, "#aab3cc", "400", "middle")
+chip(520, 480, "PARTLY BUILT", "not deployed")
 
 # ---------------------------------------------------------------- Cloud SQL (cylinder)
 for dcy in (325, 297, 269):
@@ -242,7 +284,7 @@ plate(900, 872, 60, 9, "#e0b84e", "#b08a2e", "#8c6d22", "#ffe08a", 0.75)
 text(820, 870, "Databricks", 23, "#ffffff", "700", "end")
 text(820, 895, "13F + FSN at scale", 15, "#aab3cc", "400", "end")
 text(820, 917, "Bronze → Silver → Gold", 15, "#aab3cc", "400", "end")
-chip(820, 950, "PLANNED", "workspace ready", anchor="end")
+chip(820, 950, "PARTLY BUILT", "code in review, not run", anchor="end")
 
 # ---------------------------------------------------------------- Snowflake stack
 plate(1330, 690, 140, 16, "#b87a4b", "#8a5534", "#6e4329", "#e2a679", 0.9)
@@ -252,23 +294,23 @@ for (y, name, sub) in [(690, "RAW", "rows as loaded"), (580, "STAGING", "typed �
                        (470, "MART", "star schema · 2×2 signals")]:
     text(1330, y - 2, name, 21, "#151935", "800", "middle", 'letter-spacing="1.5"')
     text(1330, y + 19, sub, 13.5, "#20254a", "600", "middle")
-# Marketplace prices (zero-copy share)
+# Marketplace prices: a Snowflake share; RAW.PRICE_SNAPSHOT copies the rows a run needs, with snapshot_date
 mx, my, mw, mh, mt = 1490, 250, 30, 15, 28
 poly([(mx - mw, my), (mx, my + mh), (mx, my + mh + mt), (mx - mw, my + mt)], "#1f4c73", "#5fd0ff", 1.2)
 poly([(mx, my + mh), (mx + mw, my), (mx + mw, my + mt), (mx, my + mh + mt)], "#173a59", "#5fd0ff", 1.2)
 poly([(mx, my - mh), (mx + mw, my), (mx, my + mh), (mx - mw, my)], "#2f7fb8", "#5fd0ff", 1.4)
 add(f'<ellipse cx="{mx}" cy="{my}" rx="13" ry="6.5" fill="#9fe6ff" filter="url(#glow)"/>')
 text(1448, 252, "Marketplace prices", 16, "#ffffff", "700", "end")
-text(1448, 274, "170M price rows → RAW snapshot", 14.5, "#aab3cc", "400", "end")
-text(1524, 340, "zero-copy share", 13.5, "#9fe6ff", "500", "start", 'transform="rotate(90 1524 340)" stroke="#161b42" stroke-width="7" paint-order="stroke"')
-# OPS reconciliation
+text(1448, 274, "170M-row share → dated snapshot in RAW", 14.5, "#aab3cc", "400", "end")
+# OPS reconciliation (CLO-66: 23 + 24 + 6 row checks, plus 1 NYSE calendar vs SPY check)
 add('<line x1="1330" y1="779" x2="1330" y2="799" stroke="#5aa9e6" stroke-width="2" stroke-dasharray="2 4"/>')
-add('<rect x="1180" y="800" width="300" height="72" rx="14" fill="#18224f" stroke="#5aa9e6" stroke-width="1.6"/>')
-text(1330, 829, "OPS · reconciliation", 16.5, "#ffffff", "700", "middle")
-text(1330, 853, "54 checks: file → RAW → STAGING → MART", 13.5, "#aab3cc", "400", "middle")
-snowflake(1250, 913, 15, "#7cc8ff")
-text(1340, 921, "Snowflake", 23, "#ffffff", "700", "middle")
-chip(1330, 955, "BUILT", "one quarter (2025Q3)")
+add('<rect x="1165" y="800" width="330" height="80" rx="14" fill="#18224f" stroke="#5aa9e6" stroke-width="1.6"/>')
+text(1330, 827, "OPS · reconciliation", 16.5, "#ffffff", "700", "middle")
+text(1330, 849, "53 row checks: file → RAW → STAGING → MART", 13, "#aab3cc", "400", "middle")
+text(1330, 867, "+ 1 trading-calendar check", 13, "#aab3cc", "400", "middle")
+snowflake(1250, 917, 15, "#7cc8ff")
+text(1340, 925, "Snowflake", 23, "#ffffff", "700", "middle")
+chip(1330, 959, "BUILT", "2025Q3 · moving to a new account")
 
 # ---------------------------------------------------------------- Streamlit (monitor)
 add('<g transform="translate(1668,312) skewY(-9.5)">')
@@ -281,11 +323,10 @@ add('<polyline points="78,80 92,64 104,72 118,44 132,52" fill="none" stroke="#ff
 add('<circle cx="118" cy="30" r="9" fill="none" stroke="#5fd0ff" stroke-width="4" stroke-dasharray="40 17"/>')
 add('</g>')
 poly([(1730, 406), (1752, 402), (1756, 424), (1726, 429)], "#33408a", "#7fa6ff", 1.2)
-text(1740, 470, "Streamlit app", 23, "#ffffff", "700", "middle")
-text(1740, 495, "flagged companies (cell A)", 15, "#aab3cc", "400", "middle")
-text(1740, 517, "each number next to its SQL", 15, "#aab3cc", "400", "middle")
-chip(1740, 551, "PARTLY BUILT", "runs locally")
-halo_text(1592, 449, "read-only role", 13.5, "#ffb3c8")
+text(1752, 470, "Streamlit app", 23, "#ffffff", "700", "middle")
+text(1752, 495, "flagged companies (cell A)", 15, "#aab3cc", "400", "middle")
+text(1752, 517, "each number next to its SQL", 15, "#aab3cc", "400", "middle")
+chip(1752, 551, "PARTLY BUILT", "runs locally")
 
 # ---------------------------------------------------------------- Claude + MCP
 add('<circle cx="1740" cy="722" r="50" fill="#262b62" stroke="#9a86ff" stroke-width="2" stroke-dasharray="6 5"/>')
@@ -298,21 +339,30 @@ text(1740, 830, "questions in plain English", 15, "#aab3cc", "400", "middle")
 text(1740, 852, "read-only tools over MART", 15, "#aab3cc", "400", "middle")
 chip(1740, 886, "PLANNED")
 
-# ---------------------------------------------------------------- link labels
-halo_text(345, 588, "quarterly zips", 13.5, "#ffb3c8")
-halo_text(318, 772, "id_map file", 13.5, "#ffb3c8")
-halo_text(288, 300, "live Form 4 feed", 13.5)
-halo_text(700, 288, "parsed filings", 13.5)
-halo_text(700, 440, "Form 4 history", 13.5)
-halo_text(1010, 288, "incremental sync", 13.5)
-halo_text(840, 595, "external stage + COPY · running today", 14.5, "#ffb3c8", "600")
-halo_text(905, 760, "13F + FSN files", 13.5, anchor="start")
-halo_text(1050, 884, "Gold tables", 13.5)
-halo_text(1602, 652, "read-only queries", 13.5, anchor="start")
+# ---------------------------------------------------------------- line labels
+# Numbers = rows of the line table in docs/architecture/README.md (data, format,
+# batch or real time, frequency, which program writes it). Keep the two in step.
+tag(258, 588, 1, "SEC files · batch", "run")
+tag(206, 752, 2, "id_map CSV", "run", sub="manual")
+tag(232, 292, 3, "Form 4 feed · near real time", "plan", sub="every 5 min")
+tag(586, 288, 4, "parsed Form 4 · near real time", "plan")
+tag(640, 434, 5, "Form 4 history", "plan", sub="batch")
+tag(958, 288, 6, "incremental MERGE", "plan")
+tag(840, 595, 7, "gzip TSV + CSV, later Gold Parquet · stage + COPY · batch", "run", anchor="middle")
+tag(912, 766, 8, "13F TSV + FSN zips · batch", "plan")
+tag(530, 840, 9, "Gold Parquet → gold/", "plan", sub="batch")
+tag(1544, 462, 11, "read-only SQL", "run", sub="on demand")
+tag(1612, 636, 12, "SQL tools · read-only", "plan", sub="on demand")
+# 10 runs down the right edge of the Snowflake box, so its label is turned 90 degrees.
+add(f'<circle cx="1531" cy="346" r="10.5" fill="{BG_HALO}" stroke="{LINE_COLORS["share"]}" stroke-width="1.6"/>')
+text(1531, 350.5, "10", 11.5, LINE_COLORS["share"], "800", "middle")
+text(1524, 366, "Snowflake share → dated snapshot · batch", 13.5, LABEL_COLORS["share"], "600", "start",
+     f'transform="rotate(90 1524 366)" stroke="{BG_HALO}" stroke-width="7" paint-order="stroke"')
 
 # ---------------------------------------------------------------- footer
 add('<line x1="60" y1="1018" x2="1860" y2="1018" stroke="#2c3463" stroke-width="1"/>')
-text(60, 1050, "ADSP 31011 · Team 6 · Insiders Sell, Funds Buy · check-in, Nov 18", 15.5, "#7f89a8")
+text(60, 1050, "ADSP 31011 · Team 6 · v2, Nov 21 · lines 1–12: docs/architecture/README.md",
+     15.5, "#7f89a8")
 text(1860, 1050, "GitHub: one repo · CI on every PR (ruff · pytest · gitleaks)", 15.5, "#7f89a8", "400", "end")
 
 add("</svg>")
