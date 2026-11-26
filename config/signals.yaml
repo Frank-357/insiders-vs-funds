@@ -46,10 +46,11 @@ universe:                         # 新增
   include_unknown_if_mapped: true # 新增：OpenFIGI 查不到（unknown）但对上了 CIK、类别名不像优先股 / 债券 / 权证 / 基金的也算，防幸存者偏差
   require_form345_lookback_quarters: 4  # 事件日前 4 个季度内至少有 1 份 Form 3 / 4 / 5
   require_cusip_check_digit: true # 排除校验位不对的 CUSIP【D9】
-  multi_class:                                   # 同一 CIK 多个股票类别时【D10，v4 改，CLO-54】
+  multi_class:                                   # 同一发行公司 CIK（每季用当季有效的 id_map）多个股票类别时【D10，v4 改，CLO-54】
     holders: combine_distinct_funds              # 持有数：所有合格普通股合起来，按基金 CIK 去重
-    price_security: prior_quarter_most_held      # 回测取价：上季持有机构数最多的那只
+    price_security: prior_quarter_most_held      # 回测取价：上季能对上 ticker 的合格普通股里，持有机构数最多的那只
     tie_break: [prior_quarter_value_usd, cusip]  # 平局：上季持有总市值大的，再按 CUSIP 字母序
+    tie_break_order: [desc, asc]                 # 和 tie_break 一一对应：市值从大到小，CUSIP 升序
     no_entry_price: next_candidate               # 选中的那只入场日没价就换下一只，都没价就不进回测
     robustness: most_held_cusip                  # v3 的旧规则（单只股票的持有数），只做稳健性检验（CLO-73）
   require_entry_price: true       # 只要求入场日有价，不要求整个窗口有价（防幸存者偏差）
