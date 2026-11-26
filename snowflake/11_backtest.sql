@@ -14,6 +14,8 @@
 --     docs/gold_13f_fund_buying.md):
 --       STAGING.GOLD_13F_FUND_BUYING      holders / holders_prev per (quarter, issuer CIK). v4: all of
 --                                         the company's eligible common shares, distinct fund CIKs.
+--                                         Its holders_rule column names the rule Gold counted with; it
+--                                         must equal universe.multi_class.holders, else the run stops.
 --       STAGING.GOLD_13F_HOLDERS_BY_CUSIP holders per (quarter, CUSIP): picks the price security.
 --     Gold applies three universe rules (security class, check digit, prior holders) with its own
 --     constants; here they are applied again from OPS.SIGNAL_CONFIG, together with the two Gold cannot
@@ -29,7 +31,8 @@
 --     gets a NULL return, not 0 (CLO-71 review).
 -- Every threshold comes from OPS.SIGNAL_CONFIG (latest version); the rule names this SQL implements
 -- are checked against it first, so a config with a different rule stops the run instead of being
--- silently ignored.
+-- silently ignored. The same goes for Gold: a GOLD_13F_FUND_BUYING without holders_rule, or with a
+-- holders_rule other than universe.multi_class.holders, stops the run (sections 0 and 2).
 --
 -- Inputs that must be complete before this is meaningful (Linear CLO-72):
 --   Gold 13F for 2017Q4-2025Q3 (CLO-54 v4 / CLO-56), MART Form 4 history from 2017Q2 (CLO-114 /
@@ -70,6 +73,7 @@ SELECT config_version,
        c:universe:require_form345_lookback_quarters::INT    AS form345_lookback_quarters,
        c:universe:require_cusip_check_digit::BOOLEAN        AS require_cusip_check_digit,
        c:universe:require_entry_price::BOOLEAN              AS require_entry_price,
+       c:universe:multi_class:holders::VARCHAR              AS multi_class_holders,
        c:returns:windows_trading_days                       AS windows_trading_days,
        c:returns:exit_price_lookback_days::INT              AS exit_price_lookback_days,
        c:benchmark:ticker::VARCHAR                          AS benchmark_ticker
@@ -109,6 +113,23 @@ BEGIN
     RAISE other_rule;
   END IF;
   RETURN 'config ok';
+END;
+$$;
+
+-- Gold must say how it counted holders. holders_rule (CLO-54 / PR #52, carried by CLO-56) is the
+-- universe.multi_class.holders value Gold implements. Without it a v3 Gold (one primary CUSIP per
+-- company) would be read as v4 with no error. Here: the column exists. Section 2: every row the
+-- backtest reads has the config's value.
+EXECUTE IMMEDIATE $$
+DECLARE
+  no_holders_rule EXCEPTION (-20104, 'STAGING.GOLD_13F_FUND_BUYING has no holders_rule column, so nothing shows that its holders follow universe.multi_class.holders. Expected holders_rule = combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: no such column. Gold must write it (CLO-54, PR #52) and 10_gold_publish.sql must carry it (CLO-56).');
+BEGIN
+  IF (NOT EXISTS (SELECT 1 FROM INSIDERS.INFORMATION_SCHEMA.COLUMNS
+                  WHERE table_schema = 'STAGING' AND table_name = 'GOLD_13F_FUND_BUYING'
+                    AND column_name = 'HOLDERS_RULE')) THEN
+    RAISE no_holders_rule;
+  END IF;
+  RETURN 'Gold has holders_rule';
 END;
 $$;
 
@@ -156,7 +177,7 @@ SELECT quarter, prev_quarter, q_end, event_date, entry_date, last_exit_date, for
 -- =====================================================================
 CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_CO AS
 SELECT g.quarter, g.cik AS issuer_cik, g.holders::INT AS holders, g.holders_prev::INT AS holders_prev,
-       g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth
+       g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth, g.holders_rule::VARCHAR AS holders_rule
 FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING g
 WHERE g.cik IS NOT NULL
   AND g.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
@@ -192,6 +213,26 @@ BEGIN
     RAISE missing_gold;
   END IF;
   RETURN 'Gold covers every quarter';
+END;
+$$;
+
+-- Gold's holders must be counted by universe.multi_class.holders (D10 v4: all eligible common classes,
+-- distinct fund CIKs) in every row read above. Listed first (the values seen), then enforced.
+SELECT g.holders_rule AS gold_holders_rule, p.multi_class_holders AS config_holders_rule,
+       COUNT(*) AS gold_company_rows, MIN(g.quarter) AS min_quarter, MAX(g.quarter) AS max_quarter
+FROM BT_GOLD_CO g CROSS JOIN BT_P p
+GROUP BY g.holders_rule, p.multi_class_holders
+ORDER BY g.holders_rule;
+
+EXECUTE IMMEDIATE $$
+DECLARE
+  other_holders_rule EXCEPTION (-20105, 'STAGING.GOLD_13F_FUND_BUYING.holders_rule is not universe.multi_class.holders in every row of a backtest quarter or the quarter before it. Expected combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: gold_holders_rule in the query above (NULL also fails). Gold counted holders another way, e.g. v3 one primary CUSIP per company. Rebuild Gold with the v4 rule (CLO-54, PR #52) and publish again (CLO-56).');
+BEGIN
+  IF (EXISTS (SELECT 1 FROM BT_GOLD_CO g CROSS JOIN BT_P p
+              WHERE g.holders_rule IS NULL OR g.holders_rule <> p.multi_class_holders)) THEN
+    RAISE other_holders_rule;
+  END IF;
+  RETURN 'Gold holders_rule matches universe.multi_class.holders';
 END;
 $$;
 

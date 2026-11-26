@@ -2,8 +2,9 @@
 
 The SQL cannot run offline, so these pin what can be read from the text: every config value it
 reads exists in config/signals.yaml, the rule names it asserts are the ones the config has, no
-threshold is written into the SQL, the Gold columns it reads are the documented ones, and the
-report file writes no MART table.
+threshold is written into the SQL, the Gold columns it reads are the documented ones, Gold's
+holders_rule is checked against the config before Gold is used, and the report file writes no MART
+table.
 """
 import re
 from pathlib import Path
@@ -18,11 +19,14 @@ REPORT = (ROOT / "snowflake" / "12_backtest_report.sql").read_text(encoding="utf
 CONFIG = yaml.safe_load((ROOT / "config" / "signals.yaml").read_text(encoding="utf-8"))
 
 # docs/gold_13f_fund_buying.md section 6 (CLO-54 / CLO-56). If Gold changes its columns, update here.
+# holders_rule is agreed with CLO-54 but not in that doc yet: the universe.multi_class.holders value
+# Gold counted holders with (11_backtest.sql stops when it is missing or differs from the config).
 GOLD_COLUMNS = {
     "GOLD_13F_FUND_BUYING": {
         "quarter", "cik", "cusip", "ticker", "category", "title_of_class", "holders", "prev_quarter",
         "cusip_prev", "holders_prev", "holder_growth", "holder_growth_p80_lakehouse",
         "in_universe_lakehouse", "is_fund_buying_lakehouse", "holding_rows", "value_usd", "needs_review",
+        "holders_rule",
     },
     "GOLD_13F_HOLDERS_BY_CUSIP": {
         "quarter", "cusip", "holders", "holding_rows", "value_usd", "cusip_check_digit_ok",
@@ -98,6 +102,26 @@ def test_gold_columns_read_are_documented():
         used = {c.lower() for c in re.findall(rf"\b{alias}\.([a-z_0-9]+)", stmts[0])}
         assert used, table
         assert used <= GOLD_COLUMNS[table], f"{table}: not in docs/gold_13f_fund_buying.md: {used - GOLD_COLUMNS[table]}"
+
+
+def test_gold_holders_rule_is_checked_against_the_config_before_gold_is_used():
+    code = _code(BACKTEST)
+    # the config value is read, and it is the one this SQL also asserts as a rule name
+    assert re.search(r"c:universe:multi_class:holders::VARCHAR\s+AS multi_class_holders", code)
+    # 1. the column exists, checked before the first statement that reads it
+    exists = code.index("column_name = 'HOLDERS_RULE'")
+    assert "table_name = 'GOLD_13F_FUND_BUYING'" in code[exists - 200:exists]
+    assert exists < code.index("RAISE no_holders_rule") < code.index("STAGING.GOLD_13F_FUND_BUYING g")
+    # 2. every Gold row read (backtest quarters and the quarter before) has the config's value; NULL fails
+    assert "g.holders_rule::VARCHAR AS holders_rule" in code
+    assert re.search(r"g\.holders_rule IS NULL OR g\.holders_rule <> p\.multi_class_holders", code)
+    gate = code.index("RAISE other_holders_rule")
+    assert code.index("RAISE missing_gold") < gate < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+    # the messages name what was expected, where the values seen are, and who fixes it
+    for name in ("no_holders_rule", "other_holders_rule"):
+        message = re.search(rf"{name}\s+EXCEPTION \(-\d+, '([^']*)'\)", BACKTEST).group(1)
+        assert CONFIG["universe"]["multi_class"]["holders"] in message
+        assert "seen:" in message and "CLO-54" in message and "PR #52" in message
 
 
 def _permanent_tables(sql: str):
