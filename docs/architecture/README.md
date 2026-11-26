@@ -23,6 +23,7 @@ PNG 用 docstring 里的 Chrome headless 命令，按 2 倍截 SVG。
 - 框的状态：BUILT 是已经建好，PARTLY BUILT 是建了一部分，PLANNED 是还没建。每个框为什么标成这样，依据写在 Linear CLO-92 的评论里。
 - 线：粉色实线是已经跑通过（2025Q3 那一次），灰色虚线是 12/11 前要建的，蓝色点线是 Snowflake share。
 - 线旁边的短标注写的是"流的是什么 · 批量还是实时"。格式、频率和由哪个程序产出，看下面的表。
+- Cloud Storage 框里的 `50.4 GB raw (Nov 24)`：bucket 里 `raw/` 下所有对象的大小加起来，50,354,775,055 字节，11/24 用 ADC 和 `google-cloud-storage` 逐个对象加总。连 `staged/` 等前缀在内，整个 bucket 是 54.28 GB。check-in 版的 34.6 GB（11/13）是同一种量法，和 `docs/data_sources.md` 的 34,634,432,286 字节一致；多出来的 15,720,342,769 字节全部是 11/14 以后每天的 companyfacts 和 ticker 快照（`raw/daily/`，33 个文件）。
 
 ## 每条线是什么
 
@@ -45,4 +46,5 @@ PNG 用 docstring 里的 Chrome headless 命令，按 2 倍截 SVG。
 
 - **9 不直接连 Snowflake。** Databricks Free Edition 连不上 Snowflake（account 域名解析失败，CLO-51），所以 Gold 先写成 Parquet 放进 GCS 的 `gold/`，再由 Snowflake 用 7 那个 stage COPY 进来。
 - **6 写进 RAW 而不是 STAGING。** `snowflake/02_staging.sql` 每次运行都会重建 STAGING，MERGE 进 STAGING 的行会被冲掉。
+- **6 和 7 是跨云。** GCS、Cloud SQL 在 GCP us-central1，Snowflake 账号在 AWS us-east-2（CLO-65）。数据从 GCP 出到 AWS 要付出口流量费，按要进 Snowflake 的量，Frank 估计一两美元，从 GCP 额度里扣（CLO-65，11/23）。
 - **10 是 share 加快照。** 共享表本身不复制数据，但复权价会被追溯修改，所以要把一次运行用到的那段存一份进 RAW，结果才能重现（`docs/data_model.md` 的"存快照"那条）。
