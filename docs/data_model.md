@@ -266,7 +266,7 @@ erDiagram
 - **grain**：**一家公司 × 一个季度**。所有候选的公司季度都在，不只是被标记的，2×2 四个组才比得了
 - **主键**：`(issuer_cik, quarter)`
 - **主要列**：
-  - 股票范围：`primary_cusip`（回测取价用的那只：上季度合格普通股里能对上 ticker、上季持有机构最多的那只，规则 B，spec 第 2 节 D10 v4；持有数不按它数）、`ticker`、`in_universe`、`exclude_reason`（不在范围里的原因，比如 `adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`、`bad_check_digit`、`no_entry_price`）
+  - 股票范围：`primary_cusip`（回测取价用的那只：上季度合格普通股里能对上 ticker、上季持有机构最多的那只，规则 B，spec 第 2 节 D10 v4；持有数不按它数）、`ticker`、`in_universe`、`exclude_reason`（不在范围里的原因，比如 `adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`、`bad_check_digit`（D9 v4：校验位不对只排除那只 CUSIP，公司本身不排除；只有上季度去掉这些 CUSIP 后没有合格普通股剩下，公司才带这个原因）、`no_entry_price`）
   - 高管：`n_insider_sellers`、`insider_signal_date`（凑满第 3 个人的那份申报日，只作参考）、`is_insider_selling`
   - 基金：`n_holders`、`n_holders_prev`（都从 `fact_fund_holding` 数：这家公司所有合格普通股合起来，按 `fund_cik` 去重，D10 v4 规则 A；每个季度用那个季度有效的 id_map 归到发行公司 CIK，再按 CIK 配对）、`holder_growth_pct`（小数，0.15 = +15%）、`holder_growth_pctile`、`is_fund_buying`（增长率严格大于本季度 universe 的 `PERCENTILE_CONT(0.80)`）
   - `event_date`（= 季度末 + 45 天，非交易日顺延，所有股票一样）、`cell`（`sell_buy` / `sell_nobuy` / `nosell_buy` / `nosell_nobuy`）、`config_version`、`passes_health_screen`（M2，可以为空）
