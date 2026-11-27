@@ -24,7 +24,7 @@ Databricks 上 13F Gold 层的规则书。Silver（CLO-53）的清洗结果进�
 | 表 | 一行是什么 | 分区 |
 |---|---|---|
 | `thirteenf_holders_by_cusip` | 一个（季度, CUSIP）：事件日当天有多少家基金持有 | `quarter` |
-| `thirteenf_fund_buying` | 一个（季度, 发行公司 CIK）：主 CUSIP、持有数、增长率、80 分位 | `quarter` |
+| `thirteenf_fund_buying` | 一个（季度, 发行公司 CIK）：持有数（所有股票类别合起来）、增长率、80 分位 | `quarter` |
 | `run_log` | 一次运行的一个阶段：秒数、行数 | 无（append） |
 
 一个季度要同时具备 Silver 持仓**和** id_map 文件才会被构建。id_map 是手工一个季度一个季度建的，通常是短板，缺的季度 notebook 会打警告跳过，不会写一张只 join 了一半的表。
@@ -83,13 +83,29 @@ notebook 第 2 段会打印"Silver 不设截止日时有多少份有效申报、
 
 这条规则有两份实现：Python 的 `title_looks_non_common()` 给测试用，Spark 的 `rlike` 正则给逐行判断用。`test_the_regex_and_the_python_rule_agree` 拿一组真实样子的 title 同时跑两边，要求每一个都一致。
 
-## 5. 主 CUSIP、增长率、分位
+## 5. 一家公司的持有数（D10 规则 A）、增长率、分位
 
-**主 CUSIP（D10）**：同一个（季度, 发行公司 CIK）下有多个 CUSIP（GOOG / GOOGL）时，取持有基金数最多的那只；并列按 CUSIP 字母序，保证两次运行、以及湖仓两边挑的是同一只。
+**持有数按公司合起来算（D10，v4）**：同一个（季度, 发行公司 CIK）下有多个合格普通股 CUSIP（GOOG / GOOGL）时，持有数 = 持有**其中任何一只**的 13F 机构数，**按 `fund_cik` 去重**——两只都持有的只算一家。
 
-> **一处 spec 内部不一致，等 Frank 定。** 第 2 节 D10 写的是"取**上季度**持有机构数最多的那只"，3.2 节写的是"本季和上季**各用自己那个季度**的主 CUSIP"。这里按 3.2 实现，因为 3.2 就是定义这个计算的那一段，而且自洽（一个季度的主 CUSIP 不依赖一个可能不存在的季度）。按 D10 实现的话，一家公司在它第一个季度没有主 CUSIP。已在 CLO-54 的评论里提出来。
+```sql
+-- 概念上等价于（注意不是把每只 CUSIP 的 holders 相加）：
+SELECT h.quarter, m.cik, COUNT(DISTINCT h.fund_cik) AS holders
+FROM silver.thirteenf_holding h
+JOIN <当季 id_map 里合格的 (cusip -> cik)> m ON m.quarter = h.quarter AND m.cusip = h.cusip
+WHERE h.is_stock_holding AND h.cusip_format_ok
+  AND h.accession_number IN (<事件日当天有效的那些申报>)
+GROUP BY h.quarter, m.cik
+```
+
+- **"合格"**沿用第 4 节那套，不新增条件：类别是 `common`，或者 `unknown` 且对上了 CIK、类别名不像优先股 / 债券 / 权证 / 基金（D1）；加上 **CUSIP 校验位对（D9）**。校验位不对只把**那只 CUSIP**排除在持有数之外，公司本身不排除——v3 的做法是主 CUSIP 校验位不对就整家公司出局。
+- **每个季度用那个季度的 id_map**：`holders_df` 本来就是一季一张 id_map join 出来的，所以上季的持有是按上季的映射归到公司的。Snowflake 的 `06_signal_quarter.sql:88` 目前两个季度共用本季的映射（check-in 的简化），这一点记在 PR #55 上。
+- **为什么改**（11/23 CLO-54 决定）：信号问的是基金看不看好**这家公司**。只看一只会丢掉其他类别的持有者；按本季持有数挑那只等于看了结果再挑，增长率偏高；公司新增类别时（Google 2014 年拆出 C 类）数字会突然跳。规则名写在 `config/signals.yaml` 的 `universe.multi_class.holders`，Gold 把它原样写进每行的 `holders_rule` 列。
+
+**Gold 不挑取价的那只股票（规则 B）**。那需要入场日的股价，在 Snowflake，所以回测自己挑（CLO-72 / PR #56）。`cusip` / `ticker` / `category` / `title_of_class` 四列只是给人看的标签：取本季持有数最多的那只合格 CUSIP，并列按 CUSIP 字母序。**两张表里没有任何数字是从这四列算出来的**，所以用本季的数挑它不构成偷看未来。
 
 **增长率**：`holders / holders_prev - 1`，存小数（0.15 就是 +15%）。两个季度**按 CIK 配对，不按 CUSIP 配对**——公司做反向拆股会换 CUSIP，按 CUSIP 配会读成 −100%，被错分到"基金没买"。上季度不存在或为 0 时是 NULL，不是 0、也不是无穷大。
+
+**上一季必须在这一批里**。增长率、"上季 ≥ 10 家"这条门槛、以及 `in_universe_lakehouse` 三样都要读上季度的持有数。所以 notebook 读入和 join 的是 `BUILD_QUARTERS`（要写的季度 + 它们各自的上一季），只**写** `QUARTERS`。上一季在 Silver 里没有、或者没有 id_map 的季度，这一轮直接不写并打警告——否则这三列全是 NULL，而 `replaceWhere` 会拿这份 NULL 覆盖掉本来好好的分区。
 
 **80 分位**：每个季度在 `in_universe_lakehouse = true` 且增长率非空的行里算 `percentile(holder_growth, 0.8)`，**严格大于**才算"在买"。
 
@@ -105,7 +121,16 @@ notebook 第 2 段会打印"Silver 不设截止日时有多少份有效申报、
 
 `thirteenf_fund_buying`（grain：一个季度一个发行公司 CIK）：
 
-`quarter` · `cik` · `cusip`（本季主 CUSIP）· `ticker` · `category` · `title_of_class` · `holders` · `prev_quarter` · `cusip_prev` · `holders_prev` · `holder_growth` · `holder_growth_p80_lakehouse` · `in_universe_lakehouse` · `is_fund_buying_lakehouse` · `holding_rows` · `value_usd` · `needs_review`
+`quarter` · `cik` · `cusip`（标签，不是算持有数用的那只）· `ticker` · `category` · `title_of_class` · `holders` · **`holders_rule`** · **`n_cusips`** · `prev_quarter` · `cusip_prev` · `holders_prev` · `holder_growth` · `holder_growth_p80_lakehouse` · `in_universe_lakehouse` · `is_fund_buying_lakehouse` · `holding_rows` · `value_usd` · `needs_review`
+
+v4 新增的两列：
+
+| 列 | 意思 |
+|---|---|
+| `holders_rule` | `holders` 是按哪条规则数的，取自 `config/signals.yaml` 的 `universe.multi_class.holders`（现在是 `combine_distinct_funds`）。每行都有。下游靠它判断这张表是不是 v4 口径，不用猜 config 版本号；PR #56 的回测读到缺这一列或值不对就停（-20104 / -20105）。 |
+| `n_cusips` | 这家公司这个季度有几只合格普通股 CUSIP 被合进了 `holders`。多数是 1；大于 1 就是 D10 真正起作用的那些公司。 |
+
+`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。
 
 `run_log`（grain：一次运行的一个阶段）：
 
@@ -131,7 +156,8 @@ WHERE quarter = '2025Q3' AND holder_growth IS NOT NULL
 
 1. **不要直接用 `is_fund_buying_lakehouse`**。在 Snowflake 里加上 Form 4 和股价两个条件，重新算每个季度的 `PERCENTILE_CONT(0.8)`，再判"严格大于"。
 2. **`holders` 已经是事件日口径**，不要再按申报日过滤一次。
-3. **一个季度一个发行公司只有一行**，`cusip` 是那个季度的主 CUSIP，和上季度的 `cusip_prev` 可能不是同一只（反向拆股）。
+3. **一个季度一个发行公司只有一行**。`holders` 是这家公司所有合格普通股合起来、按基金去重的数（D10 规则 A），**不是** `cusip` 那一只的数——`cusip` 只是个标签。要挑回测取价的那只（规则 B），在 Snowflake 用 `thirteenf_holders_by_cusip` 按上季度自己挑。
+4. **先看 `holders_rule`**。不等于 `signals.yaml` 的 `universe.multi_class.holders` 就不要用这张表，说明 Gold 是按别的规则数的（比如 v3 的单只股票口径）。PR #56 第 0 节已经这样挡了。
 
 ## 8.5 怎么进 Snowflake（CLO-56）
 
@@ -159,4 +185,5 @@ gold.<表>  →  volume 里写 Parquet             RAW.GOLD_13F_*   （COPY，ap
 
 - **还没在 Databricks 上真跑过**：上游的 Bronze（CLO-52）也没跑过，workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key。验证过的是规则本身（pytest 覆盖每一条），**没验证过的是**：Spark 的读写、两处 broadcast join、Delta 写、以及完成标准里的"运行时间记录"——那个按定义必须真跑一次才有数。
 - **id_map 只有建过的季度有**。CLO-49 目前建了少数几个季度，31 个回测季度要全量跑一遍 `fetch` + `build` 再上传，那是 CLO-49 的 follow-up，不在这条里。
-- **D10 的口径分歧**见第 5 节，按 3.2 实现，等 Frank 定。
+- **要先有 `signals.yaml` v4**。Gold 现在从 `config/signals.yaml` 读 `universe.multi_class.holders`、`fund_buying.min_holders` 和 `growth_percentile`，读不到 v4 的 `multi_class` 结构就直接报错，不会退回 v3 的数法。v4 的 yaml 在 PR #55，**那个合并之前这个 notebook 跑不了**，这是故意的：按 v3 的配置产出 v4 的表、再盖上 v4 的版本号，正是 PR #56 要挡的那种错。
+- **和 Snowflake 的 `n_holders` 应该逐行相等**。v4 下两边"合格"只依赖类别（D1）、`include_unknown_if_mapped` 和校验位（D9），这三条 Databricks 全判得了，另外两条 universe 条件只决定公司进不进 universe、不改持有数。v3 下两边各自挑主 CUSIP，所以只能比量级。CLO-67 / CLO-68 对账可以按相等来比——前提是 `06_signal_quarter.sql:88` 那个"两季共用本季 id_map"的简化先修掉，否则 `holders_prev` 会对不上（记在 PR #55）。

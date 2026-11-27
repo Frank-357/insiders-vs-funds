@@ -579,7 +579,8 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           f"中位数 {growth.g_p50.iloc[-1]:+.1%}；全样本里 80 分位的中位水平是 {growth.g_p80.median():+.1%}。",
           "  这就是「基金在买」那一侧的门槛要落在什么量级上。",
           "  **但这组数不能直接当信号的分位数用**：这里是按 CUSIP 配对、覆盖当季全部 CUSIP（含债券、ETF、ADR）；"
-          "spec 3.2 的信号是按 **CIK** 配对（CUSIP 换了也接得上）、各季取主 CUSIP、而且只在第 2 节的 universe 里排。"
+          "spec 3.2 的信号是按 **CIK** 配对（CUSIP 换了也接得上）、持有数把一家公司的各类合格普通股"
+          "合起来按基金 CIK 去重（D10 v4，CLO-54）、而且只在第 2 节的 universe 里排。"
           "量级可以参考，门槛要用 CLO-54 在 universe 里重算。", "",
           "## 4. CUSIP 覆盖率", "",
           f"- 股票持仓行 {int(cov_all.stock_rows):,} 行里，CUSIP 为空 {cov_all.cusip_blank / cov_all.stock_rows:.3%}，"

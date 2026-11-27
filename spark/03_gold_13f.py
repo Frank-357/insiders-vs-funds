@@ -115,10 +115,20 @@ missing_in_silver = sorted(set(WANTED or []) - set(silver_quarters))
 if missing_in_silver:
     raise KeyError("Silver has no quarter {}".format(", ".join(missing_in_silver)))
 
-QUARTERS, NO_ID_MAP = [], []
-for quarter in candidates:
-    blob = bucket.get_blob(gold.id_map_blob(quarter))
-    (QUARTERS if blob is not None else NO_ID_MAP).append(quarter)
+# Growth, the ">= 10 holders last quarter" floor and in_universe_lakehouse all
+# read last quarter's holder count, so the inputs have to cover one quarter
+# more than we write -- including when `quarters` names a single quarter.
+# BUILD_QUARTERS is what gets read and joined, QUARTERS is what gets written.
+in_silver = set(silver_quarters)
+needed = sorted(set(candidates) | {gold.previous_quarter(q) for q in candidates})
+HAS_ID_MAP = {
+    quarter: bucket.get_blob(gold.id_map_blob(quarter)) is not None
+    for quarter in needed
+    if quarter in in_silver
+}
+
+QUARTERS = [q for q in candidates if HAS_ID_MAP.get(q)]
+NO_ID_MAP = [q for q in candidates if not HAS_ID_MAP.get(q)]
 
 if NO_ID_MAP:
     print(
@@ -131,7 +141,46 @@ if NO_ID_MAP:
 if not QUARTERS:
     raise AssertionError("no quarter has both Silver holdings and an id_map CSV")
 
-EVENT_DATES = gold.event_dates(QUARTERS)
+# A quarter whose predecessor cannot be counted would get NULL growth, NULL
+# universe flag and -- with `quarters` set -- replaceWhere would write that
+# over a partition that was fine (Tianrun's review of PR #52, 11/22). Leave
+# the quarter out of this run instead, and say so.
+HISTORY_STARTS_AT = silver_quarters[0]
+NO_PREVIOUS = gold.missing_previous_quarters(
+    QUARTERS, [q for q in HAS_ID_MAP if HAS_ID_MAP[q]], HISTORY_STARTS_AT
+)
+if NO_PREVIOUS:
+    print(
+        "\nWARNING: not writing {} quarter(s) whose previous quarter has no\n"
+        "Silver data or no id_map: {}\n"
+        "Their growth and universe flag would be NULL, and a partial write would\n"
+        "replace a good partition with that. Build the id_map for {} and re-run.".format(
+            len(NO_PREVIOUS),
+            ", ".join(NO_PREVIOUS),
+            ", ".join(sorted({gold.previous_quarter(q) for q in NO_PREVIOUS})),
+        )
+    )
+    QUARTERS = [q for q in QUARTERS if q not in set(NO_PREVIOUS)]
+if not QUARTERS:
+    raise AssertionError(
+        "every candidate quarter is missing the quarter before it; build those "
+        "id_maps first (CLO-49 follow-up)"
+    )
+
+BUILD_QUARTERS = sorted(
+    {q for q in QUARTERS} | {gold.previous_quarter(q) for q in QUARTERS if HAS_ID_MAP.get(gold.previous_quarter(q))}
+)
+print("building {} quarter(s), writing {}".format(len(BUILD_QUARTERS), len(QUARTERS)))
+
+# The rules come from config/signals.yaml, never from constants in the code
+# (CLAUDE.md). A config this job does not implement stops the run here, before
+# anything is written -- see parse_signal_rules.
+RULES = gold.load_signal_rules()
+print("signals.yaml v{}: holders={}, min_holders={}, growth_percentile={}".format(
+    RULES.version, RULES.holders_rule, RULES.min_prior_holders, RULES.growth_percentile
+))
+
+EVENT_DATES = gold.event_dates(BUILD_QUARTERS)
 display(
     spark.createDataFrame(
         [
@@ -141,14 +190,19 @@ display(
                 "event_date": str(EVENT_DATES[q]),
                 "rolled": str(EVENT_DATES[q] != gold.quarter_end(q) + timedelta(days=gold.DEADLINE_DAYS)),
                 "id_map": gold.id_map_blob(q),
+                "written": str(q in set(QUARTERS)),
             }
-            for q in QUARTERS
+            for q in BUILD_QUARTERS
         ]
     )
 )
 
 if DRY_RUN:
-    dbutils.notebook.exit("dry run: {} quarter(s) would be built".format(len(QUARTERS)))
+    dbutils.notebook.exit(
+        "dry run: {} quarter(s) would be built, {} written".format(
+            len(BUILD_QUARTERS), len(QUARTERS)
+        )
+    )
 
 # COMMAND ----------
 
@@ -183,8 +237,8 @@ print("Silver counted {} effective filing(s) with no cutoff; the event day drops
 spark.sql("CREATE SCHEMA IF NOT EXISTS {}.{}".format(CATALOG, GOLD_SCHEMA))
 spark.sql("CREATE VOLUME IF NOT EXISTS {}.{}.{}".format(CATALOG, GOLD_SCHEMA, VOLUME))
 
-with timer("download id_map", note="{} quarter(s)".format(len(QUARTERS))) as stage:
-    for quarter in QUARTERS:
+with timer("download id_map", note="{} quarter(s)".format(len(BUILD_QUARTERS))) as stage:
+    for quarter in BUILD_QUARTERS:
         target = gold.id_map_volume_file(VOLUME_ROOT, quarter)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         blob = bucket.get_blob(gold.id_map_blob(quarter))
@@ -193,7 +247,7 @@ with timer("download id_map", note="{} quarter(s)".format(len(QUARTERS))) as sta
         blob.download_to_filename(target)
 
 id_map_df = None
-for quarter in QUARTERS:
+for quarter in BUILD_QUARTERS:
     one = gold.read_id_map(spark, gold.id_map_volume_file(VOLUME_ROOT, quarter), quarter)
     id_map_df = one if id_map_df is None else id_map_df.unionByName(one)
 id_map_df = id_map_df.cache()
@@ -201,35 +255,60 @@ print("id_map rows:", format(id_map_df.count(), ","))
 
 # COMMAND ----------
 
-holding_df = holding_all.where(holding_all["quarter"].isin(QUARTERS))
+holding_df = holding_all.where(holding_all["quarter"].isin(BUILD_QUARTERS))
+
+with timer("stock holdings", note="SH only, effective on the event day") as stage:
+    stock_df = gold.stock_holdings_df(spark, holding_df, accessions).cache()
+    stage.rows = stock_df.count()
 
 with timer("holders by cusip", note="countDistinct(fund_cik), id_map broadcast") as stage:
-    holders_df = gold.build_holders_df(spark, holding_df, accessions, id_map_df).cache()
+    holders_df = gold.build_holders_df(spark, stock_df, id_map_df).cache()
     stage.rows = holders_df.count()
 print("{} (quarter, CUSIP) row(s)".format(format(holders_df.count(), ",")))
 
 with timer("write holders", note="partitioned by quarter") as stage:
-    gold.write_gold(spark, holders_df, HOLDERS_TABLE, QUARTERS if WANTED else None)
+    gold.write_gold(spark, holders_df, HOLDERS_TABLE, BUILD_QUARTERS if WANTED else None)
     stage.rows = spark.table(HOLDERS_TABLE).count()
 
 # COMMAND ----------
 
-# MAGIC %md ## 4. Primary CUSIP per issuer, growth, 80th percentile
+# MAGIC %md ## 4. Holders per company (D10 rule A), growth, 80th percentile
+# MAGIC
+# MAGIC The company's holders are the distinct funds over **all** of its eligible
+# MAGIC common-stock CUSIPs, so a fund holding GOOG and GOOGL counts once
+# MAGIC (`signals.yaml` `universe.multi_class.holders`, CLO-54). Gold does not pick
+# MAGIC the security the backtest prices; that is rule B, in Snowflake (PR #56).
 
 # COMMAND ----------
 
+from pyspark.sql import functions as _F  # noqa: E402
+
+with timer("holders by company", note="rule A: distinct funds over all classes") as stage:
+    company_df = gold.build_company_holders_df(spark, stock_df, holders_df).cache()
+    stage.rows = company_df.count()
+label_df = gold.company_label_df(holders_df).cache()
+
 with timer("fund buying", note="matched on cik, exact percentile") as stage:
-    buying_df = gold.build_fund_buying_df(spark, holders_df, QUARTERS).cache()
+    buying_df = gold.build_fund_buying_df(
+        spark, company_df, label_df, QUARTERS, RULES, HISTORY_STARTS_AT
+    ).cache()
     stage.rows = buying_df.count()
 
 with timer("write fund buying", note="partitioned by quarter") as stage:
     gold.write_gold(spark, buying_df, BUYING_TABLE, QUARTERS if WANTED else None)
     stage.rows = spark.table(BUYING_TABLE).count()
 
+# count() over a boolean column raises in Spark; cast first. (Tianrun's review
+# of PR #52, 11/22: the old agg dict used "sum" on is_fund_buying_lakehouse and
+# the run log could not be written because the notebook died here.)
 display(
     buying_df.groupBy("quarter")
     .agg(
-        {"cik": "count", "holder_growth_p80_lakehouse": "max", "is_fund_buying_lakehouse": "sum"}
+        _F.count("cik").alias("companies"),
+        _F.sum(_F.col("n_cusips")).alias("eligible_cusips"),
+        _F.max("holder_growth_p80_lakehouse").alias("growth_p80_lakehouse"),
+        _F.sum(_F.col("in_universe_lakehouse").cast("int")).alias("in_universe_lakehouse"),
+        _F.sum(_F.col("is_fund_buying_lakehouse").cast("int")).alias("is_fund_buying_lakehouse"),
     )
     .orderBy("quarter")
 )

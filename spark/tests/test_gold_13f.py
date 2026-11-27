@@ -1,28 +1,32 @@
 """Tests for spark/jobs/gold_13f.py (CLO-54).
 
 No Spark. These cover the arithmetic the signal rests on: which day counts as
-"public by now", which CUSIP stands for an issuer, how growth is matched
-across quarters, and where the 80th percentile lands. Every one of those is a
-place where a quiet mistake would move stocks between the 2x2 cells and never
-raise an error.
+"public by now", how a company's holders are counted across its share classes
+(D10 rule A), how growth is matched across quarters, and where the 80th
+percentile lands. Every one of those is a place where a quiet mistake would
+move stocks between the 2x2 cells and never raise an error.
 """
 
 from datetime import date, timedelta
 
 import pytest
+import yaml
 
 from jobs.gold_13f import (
     CATEGORY_ADR,
     CATEGORY_COMMON,
     CATEGORY_UNKNOWN,
     DEADLINE_DAYS,
-    FUND_BUYING_PERCENTILE,
-    MIN_PRIOR_HOLDERS,
+    HOLDERS_RULE_COMBINE_DISTINCT_FUNDS,
+    SIGNALS_YAML,
     UNIVERSE_CONDITIONS_NOT_APPLIED,
     FundBuyingRow,
     HolderRow,
     RunStage,
+    SignalRules,
     Timer,
+    combine_distinct_funds,
+    company_in_universe_lakehouse,
     event_date,
     event_dates,
     format_run_log,
@@ -30,19 +34,53 @@ from jobs.gold_13f import (
     holder_growth,
     id_map_blob,
     id_map_volume_file,
-    in_universe_lakehouse,
     is_fund_buying,
+    label_security,
+    load_signal_rules,
+    missing_previous_quarters,
     non_common_title_regex,
+    parse_signal_rules,
     percentile_cont,
-    pick_primary_cusip,
     previous_quarter,
     qualified_name,
     quarter_end,
     replace_where_quarters,
+    security_eligible,
     security_in_universe,
     thresholds_by_quarter,
     title_looks_non_common,
 )
+
+MIN_PRIOR_HOLDERS = 10  # D2 in config/signals.yaml; see the config tests below
+GROWTH_PERCENTILE = 0.80
+
+
+def rules(
+    holders_rule=HOLDERS_RULE_COMBINE_DISTINCT_FUNDS,
+    min_prior_holders=MIN_PRIOR_HOLDERS,
+    growth_percentile=GROWTH_PERCENTILE,
+):
+    return SignalRules(
+        version=4,
+        holders_rule=holders_rule,
+        min_prior_holders=min_prior_holders,
+        growth_percentile=growth_percentile,
+    )
+
+
+def config_v4(**overrides):
+    """A signals.yaml the way v4 writes the parts Gold reads."""
+    config = {
+        "version": 4,
+        "fund_buying": {
+            "min_holders": MIN_PRIOR_HOLDERS,
+            "min_holders_basis": "prior_quarter",
+            "growth_percentile": GROWTH_PERCENTILE,
+        },
+        "universe": {"multi_class": {"holders": HOLDERS_RULE_COMBINE_DISTINCT_FUNDS}},
+    }
+    config.update(overrides)
+    return config
 
 # The seven quarters spec section 4 lists as rolling, over 2017Q4-2025Q3.
 ROLLED_QUARTERS = {"2020Q3", "2020Q4", "2021Q1", "2021Q2", "2021Q3", "2022Q1", "2022Q2"}
@@ -217,14 +255,25 @@ def test_category_matching_is_case_insensitive():
 
 
 def test_in_universe_needs_ten_holders_last_quarter():
-    args = (CATEGORY_COMMON, "0000320193", "COM", True)
-    assert in_universe_lakehouse(*args, MIN_PRIOR_HOLDERS) is True
-    assert in_universe_lakehouse(*args, MIN_PRIOR_HOLDERS - 1) is False
-    assert in_universe_lakehouse(*args, None) is False  # no previous quarter
+    assert company_in_universe_lakehouse(True, MIN_PRIOR_HOLDERS, MIN_PRIOR_HOLDERS) is True
+    assert company_in_universe_lakehouse(True, MIN_PRIOR_HOLDERS - 1, MIN_PRIOR_HOLDERS) is False
+    assert company_in_universe_lakehouse(True, None, MIN_PRIOR_HOLDERS) is False
 
 
-def test_in_universe_needs_a_good_check_digit():
-    assert in_universe_lakehouse(CATEGORY_COMMON, "0000320193", "COM", False, 50) is False
+def test_a_company_with_no_eligible_security_is_out():
+    assert company_in_universe_lakehouse(False, 500, MIN_PRIOR_HOLDERS) is False
+
+
+def test_a_bad_check_digit_drops_the_cusip_not_the_company():
+    # D9 v4 (CLO-54 rule A): the CUSIP stops counting, the company stays in on
+    # its other share classes. Under v3 a bad check digit on the primary CUSIP
+    # took the whole company out.
+    assert security_eligible(CATEGORY_COMMON, "0000320193", "COM", False) is False
+    assert security_eligible(CATEGORY_COMMON, "0000320193", "COM", True) is True
+
+    good = holder("2025Q3", "AAAAAAAA1", 30, cik="0000111111")
+    bad = holder("2025Q3", "BBBBBBBB2", 5, cik="0000111111", check_digit_ok=False)
+    assert combine_distinct_funds([good, bad]) == 30
 
 
 def test_the_two_conditions_the_lakehouse_cannot_apply_are_named():
@@ -298,32 +347,153 @@ def test_fund_buying_is_false_when_either_side_is_missing():
     assert is_fund_buying(0.9, None) is False
 
 
-def test_the_threshold_is_the_eightieth_percentile():
-    assert FUND_BUYING_PERCENTILE == 0.80
+# --- the rules come from config/signals.yaml -----------------------------
 
 
-# --- primary CUSIP and the quarter-on-quarter match ----------------------
+def test_the_v4_config_gives_the_rule_and_the_thresholds():
+    parsed = parse_signal_rules(config_v4())
+    assert parsed.holders_rule == HOLDERS_RULE_COMBINE_DISTINCT_FUNDS
+    assert parsed.min_prior_holders == MIN_PRIOR_HOLDERS
+    assert parsed.growth_percentile == GROWTH_PERCENTILE
 
 
-def holder(quarter, cusip, holders, cik="0000320193", **kw):
+def test_a_v3_config_is_refused_rather_than_counted_the_old_way():
+    # v3 wrote `multi_class: most_held_cusip`, a string. Building Gold from it
+    # with the v4 code would stamp v3 numbers as v4 -- the exact failure PR #56
+    # raises -20105 for downstream. Stop here instead.
+    config = config_v4()
+    config["universe"]["multi_class"] = "most_held_cusip"
+    with pytest.raises(ValueError, match="multi_class"):
+        parse_signal_rules(config)
+
+
+def test_a_holder_rule_this_job_does_not_implement_is_refused():
+    config = config_v4()
+    config["universe"]["multi_class"]["holders"] = "some_future_rule"
+    with pytest.raises(ValueError, match="only implements"):
+        parse_signal_rules(config)
+
+
+def test_the_holder_floor_must_still_be_the_previous_quarter():
+    config = config_v4()
+    config["fund_buying"]["min_holders_basis"] = "this_quarter"
+    with pytest.raises(ValueError, match="min_holders_basis"):
+        parse_signal_rules(config)
+
+
+@pytest.mark.parametrize("key", ["min_holders", "growth_percentile"])
+def test_a_missing_threshold_is_refused(key):
+    config = config_v4()
+    del config["fund_buying"][key]
+    with pytest.raises(ValueError, match=key):
+        parse_signal_rules(config)
+
+
+def test_the_repo_config_still_carries_the_thresholds_gold_expects():
+    # Not a copy of the numbers in the code -- the code reads them now. This is
+    # here so that changing a threshold in signals.yaml without saying so in
+    # CLO-24 shows up as a failing test rather than as a different Gold table.
+    with open(str(SIGNALS_YAML), "r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    assert config["fund_buying"]["min_holders"] == MIN_PRIOR_HOLDERS
+    assert config["fund_buying"]["growth_percentile"] == GROWTH_PERCENTILE
+    assert config["fund_buying"]["min_holders_basis"] == "prior_quarter"
+
+
+def test_the_repo_config_is_readable_once_the_v4_yaml_lands():
+    with open(str(SIGNALS_YAML), "r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    if not isinstance((config.get("universe") or {}).get("multi_class"), dict):
+        pytest.skip("config/signals.yaml is still v3; the v4 shape lands with PR #55")
+    assert load_signal_rules().holders_rule == HOLDERS_RULE_COMBINE_DISTINCT_FUNDS
+
+
+# --- D10 rule A: the company's holders, and the quarter-on-quarter match --
+
+
+def holder(quarter, cusip, holders, cik="0000320193", funds=None, **kw):
+    """One (quarter, CUSIP) row, with `holders` distinct funds behind it.
+
+    The fund CIKs are made up from the CUSIP, so two share classes have
+    disjoint holders unless a test passes `funds` to make them overlap. That
+    is the case rule A exists for.
+    """
     kw.setdefault("category", CATEGORY_COMMON)
     kw.setdefault("title_of_class", "COM")
     kw.setdefault("ticker", "AAPL")
-    return HolderRow(quarter=quarter, cusip=cusip, holders=holders, cik=cik, **kw)
+    if funds is None:
+        funds = tuple("{}-{:05d}".format(cusip, i) for i in range(holders))
+    return HolderRow(
+        quarter=quarter, cusip=cusip, holders=holders, cik=cik, fund_ciks=tuple(funds), **kw
+    )
 
 
-def test_primary_cusip_is_the_one_most_funds_hold():
+def test_a_companys_share_classes_are_counted_together():
+    # GOOGL and GOOG, held by different funds: the company has both sets.
     rows = [holder("2025Q3", "02079K305", 300), holder("2025Q3", "02079K107", 900)]
-    assert pick_primary_cusip(rows).cusip == "02079K107"
+    assert combine_distinct_funds(rows) == 1200
 
 
-def test_primary_cusip_breaks_ties_on_the_cusip_so_two_runs_agree():
+def test_a_fund_holding_two_share_classes_counts_once():
+    # The whole point of rule A. Summing the per-CUSIP counts would say 150.
+    shared = tuple("F{:05d}".format(i) for i in range(100))
+    rows = [
+        holder("2025Q3", "02079K305", 100, funds=shared),
+        holder("2025Q3", "02079K107", 50, funds=shared[:50]),
+    ]
+    assert combine_distinct_funds(rows) == 100
+
+
+def test_an_ineligible_class_does_not_add_holders():
+    # id_map says `common` or it does not; for `unknown` the title decides
+    # (D1). Either way the preferred line must not reach the company's count,
+    # or rule A would quietly fold preferred holders into the signal.
+    common = holder("2025Q3", "AAAAAAAA1", 40, cik="0000111111")
+    preferred = holder(
+        "2025Q3",
+        "BBBBBBBB2",
+        25,
+        cik="0000111111",
+        category=CATEGORY_UNKNOWN,
+        title_of_class="PREFERRED SER A",
+    )
+    adr = holder("2025Q3", "CCCCCCCC3", 70, cik="0000111111", category=CATEGORY_ADR)
+    assert combine_distinct_funds([common, preferred, adr]) == 40
+
+
+def test_combining_nothing_is_zero():
+    assert combine_distinct_funds([]) == 0
+
+
+def test_the_label_is_the_eligible_cusip_most_funds_hold():
+    rows = [holder("2025Q3", "02079K305", 300), holder("2025Q3", "02079K107", 900)]
+    assert label_security(rows).cusip == "02079K107"
+
+
+def test_the_label_breaks_ties_on_the_cusip_so_two_runs_agree():
     rows = [holder("2025Q3", "BBBBBBBB1", 100), holder("2025Q3", "AAAAAAAA1", 100)]
-    assert pick_primary_cusip(rows).cusip == "AAAAAAAA1"
+    assert label_security(rows).cusip == "AAAAAAAA1"
 
 
-def test_primary_cusip_of_nothing_is_none():
-    assert pick_primary_cusip([]) is None
+def test_the_label_never_names_an_ineligible_cusip():
+    # It is only a label, but a preferred-stock CUSIP in the `cusip` column
+    # would read as if the signal had been computed on preferred stock.
+    rows = [
+        holder("2025Q3", "AAAAAAAA1", 10, cik="0000111111"),
+        holder(
+            "2025Q3",
+            "BBBBBBBB2",
+            900,
+            cik="0000111111",
+            category=CATEGORY_UNKNOWN,
+            title_of_class="PFD SER B",
+        ),
+    ]
+    assert label_security(rows).cusip == "AAAAAAAA1"
+
+
+def test_the_label_of_nothing_is_none():
+    assert label_security([]) is None
 
 
 def test_quarters_are_matched_by_issuer_not_by_cusip():
@@ -334,7 +504,8 @@ def test_quarters_are_matched_by_issuer_not_by_cusip():
         {
             "2025Q2": [holder("2025Q2", "OLDCUSIP1", 100, cik="0000111111")],
             "2025Q3": [holder("2025Q3", "NEWCUSIP2", 110, cik="0000111111")],
-        }
+        },
+        rules(),
     )
     q3 = next(row for row in rows if row.quarter == "2025Q3")
     assert q3.holders_prev == 100
@@ -342,7 +513,11 @@ def test_quarters_are_matched_by_issuer_not_by_cusip():
     assert q3.cusip == "NEWCUSIP2"  # this quarter's own primary
 
 
-def test_each_quarter_uses_its_own_primary_cusip():
+def test_both_quarters_count_every_share_class():
+    # v3 read the holders off one primary CUSIP per quarter, so this company
+    # went 80 -> 95 (+19%). Counting the company, it goes 130 -> 155 (+19% too
+    # here, but the level is right and a class appearing or vanishing no longer
+    # moves it).
     rows = fund_buying_rows(
         {
             "2025Q2": [
@@ -353,16 +528,48 @@ def test_each_quarter_uses_its_own_primary_cusip():
                 holder("2025Q3", "AAAAAAAA1", 95, cik="0000111111"),
                 holder("2025Q3", "BBBBBBBB2", 60, cik="0000111111"),
             ],
-        }
+        },
+        rules(),
     )
     by_quarter = {row.quarter: row for row in rows}
-    assert by_quarter["2025Q2"].cusip == "BBBBBBBB2" and by_quarter["2025Q2"].holders == 80
-    assert by_quarter["2025Q3"].cusip == "AAAAAAAA1" and by_quarter["2025Q3"].holders == 95
-    assert by_quarter["2025Q3"].holders_prev == 80
+    assert by_quarter["2025Q2"].holders == 130
+    assert by_quarter["2025Q3"].holders == 155
+    assert by_quarter["2025Q3"].holders_prev == 130
+    assert by_quarter["2025Q3"].n_cusips == 2
+    # the label is this quarter's most-held eligible CUSIP, and nothing else
+    assert by_quarter["2025Q3"].cusip == "AAAAAAAA1"
+
+
+def test_a_new_share_class_does_not_jump_the_holder_count():
+    # Google split out the C shares in 2014. Under v3 the primary CUSIP could
+    # switch to the new class and the count would step for no real reason.
+    shared = tuple("F{:05d}".format(i) for i in range(100))
+    rows = fund_buying_rows(
+        {
+            "2025Q2": [holder("2025Q2", "AAAAAAAA1", 100, cik="0000111111", funds=shared)],
+            "2025Q3": [
+                holder("2025Q3", "AAAAAAAA1", 100, cik="0000111111", funds=shared),
+                holder("2025Q3", "BBBBBBBB2", 90, cik="0000111111", funds=shared[:90]),
+            ],
+        },
+        rules(),
+    )
+    q3 = next(row for row in rows if row.quarter == "2025Q3")
+    assert q3.holders == 100  # the same funds, now holding two classes
+    assert q3.holder_growth == 0.0
+
+
+def test_every_row_says_which_rule_counted_it():
+    # PR #56 stops the backtest when this column is missing or is not the rule
+    # in signals.yaml (-20104 / -20105), so it has to be on every row.
+    rows = fund_buying_rows(
+        {"2025Q3": [holder("2025Q3", "AAAAAAAA1", 42, cik="0000111111")]}, rules()
+    )
+    assert [row.holders_rule for row in rows] == [HOLDERS_RULE_COMBINE_DISTINCT_FUNDS]
 
 
 def test_the_first_quarter_has_no_previous_and_no_growth():
-    rows = fund_buying_rows({"2025Q3": [holder("2025Q3", "AAAAAAAA1", 42)]})
+    rows = fund_buying_rows({"2025Q3": [holder("2025Q3", "AAAAAAAA1", 42)]}, rules())
     assert rows[0].holders_prev is None
     assert rows[0].holder_growth is None
     assert rows[0].in_universe_lakehouse is False  # D2 needs a previous quarter
@@ -371,7 +578,29 @@ def test_the_first_quarter_has_no_previous_and_no_growth():
 def test_a_holding_with_no_issuer_cik_is_dropped_from_the_issuer_table():
     # It stays in the per-CUSIP table; it just cannot take part in a per-issuer
     # growth rate, because there is nothing to match the quarters on.
-    rows = fund_buying_rows({"2025Q3": [holder("2025Q3", "AAAAAAAA1", 42, cik=None)]})
+    rows = fund_buying_rows({"2025Q3": [holder("2025Q3", "AAAAAAAA1", 42, cik=None)]}, rules())
+    assert rows == []
+
+
+def test_a_company_with_nothing_eligible_gets_no_row():
+    # Only preferred stock this quarter: not a candidate company. Spark's
+    # build_company_holders_df drops it the same way, by only counting over
+    # the eligible CUSIPs.
+    rows = fund_buying_rows(
+        {
+            "2025Q3": [
+                holder(
+                    "2025Q3",
+                    "BBBBBBBB2",
+                    40,
+                    cik="0000111111",
+                    category=CATEGORY_UNKNOWN,
+                    title_of_class="PREFERRED SER A",
+                )
+            ]
+        },
+        rules(),
+    )
     assert rows == []
 
 
@@ -380,7 +609,8 @@ def test_rows_come_back_in_a_stable_order():
         {
             "2025Q3": [holder("2025Q3", "AAAAAAAA1", 1, cik="0000000002")],
             "2025Q2": [holder("2025Q2", "AAAAAAAA1", 1, cik="0000000001")],
-        }
+        },
+        rules(),
     )
     assert [(row.quarter, row.cik) for row in rows] == [
         ("2025Q2", "0000000001"),
@@ -407,7 +637,7 @@ def buying(quarter, cik, growth, in_universe=True):
 def test_the_threshold_is_computed_per_quarter():
     rows = [buying("2025Q2", str(i), float(i)) for i in range(1, 6)]
     rows += [buying("2025Q3", str(i), float(i) * 10) for i in range(1, 6)]
-    thresholds = thresholds_by_quarter(rows)
+    thresholds = thresholds_by_quarter(rows, GROWTH_PERCENTILE)
     assert thresholds["2025Q2"] == pytest.approx(4.2)
     assert thresholds["2025Q3"] == pytest.approx(42.0)
 
@@ -415,11 +645,46 @@ def test_the_threshold_is_computed_per_quarter():
 def test_rows_outside_the_universe_do_not_move_the_threshold():
     ranked = [buying("2025Q3", str(i), float(i)) for i in range(1, 6)]
     noise = [buying("2025Q3", "x{}".format(i), 1000.0, in_universe=False) for i in range(20)]
-    assert thresholds_by_quarter(ranked + noise)["2025Q3"] == pytest.approx(4.2)
+    assert thresholds_by_quarter(ranked + noise, GROWTH_PERCENTILE)["2025Q3"] == pytest.approx(
+        4.2
+    )
 
 
 def test_a_quarter_with_no_growth_values_has_no_threshold():
-    assert thresholds_by_quarter([buying("2025Q3", "1", None)]) == {}
+    assert thresholds_by_quarter([buying("2025Q3", "1", None)], GROWTH_PERCENTILE) == {}
+
+
+# --- the previous quarter has to be in the batch -------------------------
+
+
+def test_nothing_is_missing_when_each_quarter_has_its_predecessor():
+    assert missing_previous_quarters(["2025Q3"], ["2025Q2", "2025Q3"]) == []
+
+
+def test_rebuilding_one_quarter_alone_is_caught():
+    # The case from Tianrun's review: rebuild 2025Q3 on its own and growth, the
+    # holder floor and in_universe_lakehouse are all NULL, which replaceWhere
+    # would then write over a good partition.
+    assert missing_previous_quarters(["2025Q3"], ["2025Q3"]) == ["2025Q3"]
+
+
+def test_a_quarter_whose_predecessor_has_no_id_map_is_caught():
+    # QUARTERS skips quarters with no id_map, so the previous quarter can be
+    # absent even in a full run.
+    assert missing_previous_quarters(
+        ["2025Q1", "2025Q3"], ["2025Q1", "2025Q3", "2024Q4"]
+    ) == ["2025Q3"]
+
+
+def test_the_year_wrap_is_the_previous_quarter_not_the_previous_number():
+    assert missing_previous_quarters(["2025Q1"], ["2024Q4", "2025Q1"]) == []
+
+
+def test_the_first_quarter_of_the_data_is_allowed_to_have_no_predecessor():
+    assert missing_previous_quarters(["2013Q1"], ["2013Q1"], history_starts_at="2013Q1") == []
+    assert missing_previous_quarters(["2013Q2"], ["2013Q2"], history_starts_at="2013Q1") == [
+        "2013Q2"
+    ]
 
 
 # --- table layout ---------------------------------------------------------
