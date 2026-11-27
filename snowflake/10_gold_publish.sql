@@ -41,7 +41,7 @@ USE SCHEMA INSIDERS.RAW;
 
 LIST @INSIDERS.RAW.GCS_RAW/gold/_manifests/run_id=<% RUN_ID %>/;
 
-CREATE OR REPLACE TEMPORARY VIEW GOLD_MANIFEST AS
+CREATE OR REPLACE TEMPORARY VIEW INSIDERS.RAW.GOLD_MANIFEST AS
 SELECT $1::STRING  AS RUN_ID,
        $2::STRING  AS TABLE_NAME,
        $3::NUMBER  AS ROWS_EXPECTED,
@@ -51,7 +51,12 @@ SELECT $1::STRING  AS RUN_ID,
 FROM @INSIDERS.RAW.GCS_RAW/gold/_manifests/run_id=<% RUN_ID %>/
      (FILE_FORMAT => 'INSIDERS.RAW.ID_MAP_CSV');   -- comma, quoted, SKIP_HEADER = 1
 
-SELECT * FROM GOLD_MANIFEST;   -- expect one row per published table
+SELECT * FROM INSIDERS.RAW.GOLD_MANIFEST;   -- expect one row per published table
+
+-- Always written out as INSIDERS.RAW.GOLD_MANIFEST below. A temporary view
+-- lives in the schema that was current when it was created, and sections 3-6
+-- switch to STAGING and OPS, so the bare name would not resolve there
+-- (Tianrun's review of PR #53, 11/22).
 
 
 -- =====================================================================
@@ -90,6 +95,8 @@ CREATE TABLE IF NOT EXISTS GOLD_13F_FUND_BUYING (
   CATEGORY                      STRING,
   TITLE_OF_CLASS                STRING,
   HOLDERS                       NUMBER,
+  HOLDERS_RULE                  STRING,
+  N_CUSIPS                      NUMBER,
   PREV_QUARTER                  STRING,
   CUSIP_PREV                    STRING,
   HOLDERS_PREV                  NUMBER,
@@ -106,6 +113,15 @@ CREATE TABLE IF NOT EXISTS GOLD_13F_FUND_BUYING (
   _FILE_LAST_MODIFIED           TIMESTAMP_NTZ,
   _LOADED_AT                    TIMESTAMP_NTZ
 );
+
+-- D10 v4 (CLO-54) added HOLDERS_RULE and N_CUSIPS to Gold. CREATE IF NOT EXISTS
+-- above leaves an already-loaded table alone, so an account that ran this file
+-- before v4 would still have the old shape -- and MATCH_BY_COLUMN_NAME fails on
+-- a column the file has and the table does not. ADD COLUMN IF NOT EXISTS is the
+-- part that actually migrates it; the rows loaded before v4 keep NULL, which is
+-- honest: they were counted the other way.
+ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS HOLDERS_RULE STRING;
+ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS N_CUSIPS NUMBER;
 
 -- PATTERN pins the load to this run's directory. Without it a COPY from gold/
 -- would also pick up every earlier run's files -- which COPY would skip as
@@ -175,6 +191,23 @@ SELECT 'STAGING.GOLD_13F_FUND_BUYING',
        IFF(COUNT(*) = COUNT(DISTINCT QUARTER || '|' || CIK), 'MATCH', 'DIFF')
 FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING;
 
+-- Which rule counted these holders (D10 v4, CLO-54). Expect exactly one row,
+-- combine_distinct_funds -- the value Gold copied out of
+-- config/signals.yaml universe.multi_class.holders.
+--   * Two rows: the Delta table itself is mixed. Gold writes a quarter at a
+--     time with replaceWhere, so quarters rebuilt before the config changed
+--     still carry the old rule. Rebuild the odd quarters in Databricks.
+--   * NULL: the publish run predates the column.
+-- Either way 11_backtest.sql stops on it (-20104 / -20105); this query is here
+-- so the reason is visible at load time rather than three files later.
+SELECT HOLDERS_RULE,
+       COUNT(*) AS ROWS_LOADED,
+       MIN(QUARTER) AS FIRST_QUARTER,
+       MAX(QUARTER) AS LAST_QUARTER
+FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING
+GROUP BY HOLDERS_RULE
+ORDER BY ROWS_LOADED DESC;
+
 
 -- =====================================================================
 -- 5. The done criterion: STAGING rows = what Databricks said it published.
@@ -199,7 +232,7 @@ SELECT m.TABLE_NAME,
        l.ROWS_LOADED,
        l.ROWS_LOADED - m.ROWS_EXPECTED AS DIFF,
        IFF(l.ROWS_LOADED = m.ROWS_EXPECTED AND l.RUN_ID = m.RUN_ID, 'MATCH', 'DIFF') AS STATUS
-FROM GOLD_MANIFEST m
+FROM INSIDERS.RAW.GOLD_MANIFEST m
 FULL OUTER JOIN LOADED l ON l.TABLE_NAME = m.TABLE_NAME
 ORDER BY m.TABLE_NAME;
 
@@ -240,7 +273,7 @@ SELECT m.RUN_ID,
        l.ROWS_LOADED,
        IFF(l.ROWS_LOADED = m.ROWS_EXPECTED, 'MATCH', 'DIFF'),
        CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
-FROM GOLD_MANIFEST m
+FROM INSIDERS.RAW.GOLD_MANIFEST m
 JOIN LOADED l ON l.TABLE_NAME = m.TABLE_NAME;
 
 SELECT * FROM GOLD_PUBLISH_LOG ORDER BY checked_at_utc DESC, table_name LIMIT 10;
