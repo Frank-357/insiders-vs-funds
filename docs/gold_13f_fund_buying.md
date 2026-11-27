@@ -152,7 +152,7 @@ FROM <catalog>.gold.thirteenf_fund_buying
 WHERE quarter = '2025Q3' AND holder_growth IS NOT NULL
 ```
 
-三件必须记住的事：
+四件必须记住的事：
 
 1. **不要直接用 `is_fund_buying_lakehouse`**。在 Snowflake 里加上 Form 4 和股价两个条件，重新算每个季度的 `PERCENTILE_CONT(0.8)`，再判"严格大于"。
 2. **`holders` 已经是事件日口径**，不要再按申报日过滤一次。
