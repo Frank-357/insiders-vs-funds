@@ -17,7 +17,11 @@
 
 **Silver 不删行**：期权、PRN、被替换掉的更正版、13F-NT 全都留着，只是打上标记。所以行数必须和 Bronze 逐表相等，这是 notebook 最后一段的检查。要筛行是下游的事，用 `is_effective` 和 `is_stock_holding` 两个列。
 
-**分区为什么是 `quarter` 而不是 `_source_period`**：更正版规则按（机构, 季度）分组，而一个季度的申报会落在好几个数据集文件里（53 个季度里有 52 个这样，CLO-76），所以同一个季度必须一次性看全。正常跑法是不填 `periods`、整表重建。填了 `periods` 只重建选中的那几个 source period，涉及的季度可能只看到一部分申报、挑错 base——notebook 会打一条警告，只在开发时用。
+**分区为什么是 `quarter` 而不是 `_source_period`**：更正版规则按（机构, 季度）分组，而一个季度的申报会落在好几个数据集文件里（53 个季度里有 52 个这样，CLO-76），所以同一个季度必须一次性看全。正常跑法是不填 `periods`、整表重建。
+
+**填了 `periods` 是什么意思**：它只用来*点名要重建哪些季度*（选中的那些文件里的申报碰到的季度），**不会缩小读取范围**。这些季度照样从整个 Bronze 重建，因为 `replaceWhere quarter IN (...)` 是整季替换，写进去的必须是这个季度的全部行。
+
+> 11/21 Tianrun 在 PR #51 上指出的 bug：之前填了 `periods` 时，只把选中文件里的申报写回去，于是 `01sep2025-30nov2025` 里那几份 2025Q2 的迟交申报会把整个 2025Q2 替换掉，从 `01jun2025-31aug2025` 来的行全被删了。行数检查两边都按选中的 period 算，按构造必然相等，所以照样显示 MATCH，看不出来。现在两边都按重建的季度算。
 
 ## 1. VALUE 的单位：2023-01-03 按申报日切
 
@@ -68,7 +72,23 @@ SEC 把 13F 的 `VALUE` 从**千美元**改成了**美元**。
 
 > **Silver 写表时用的是 `as_of=None`，也就是 Bronze 里有的全部申报。** 这不是信号要的口径。spec 3.2 的"基金在买"只能看事件日（季度末 + 45 天，遇周末顺延）当时已经公开的申报，而事件日要用交易日历算，Silver 这层没有。所以 **CLO-54（Gold）必须自己带事件日再调一次 `resolve_amendments`**，不能直接拿 Silver 的 `is_effective` 当信号口径，否则迟交的更正版会漏进来、变成偷看未来。
 
-**给 fact 表的 `is_amendment`**：Snowflake 那边是 `BOOLOR_AGG`，等价于 Silver 的 `holding_is_amendment`（= base 本身是 RESTATEMENT，或者有 `ADDITIVE` 合进来）。这一列在同一个（机构, 季度）的所有行上取值相同。
+**给 fact 表的 `is_amendment`**：两列，别混。
+
+| 列 | 粒度 | 什么时候 TRUE |
+|---|---|---|
+| `holding_is_amendment` | 一个（机构, 季度）一个值 | base 本身是 RESTATEMENT，**或者**这个季度有任何 `ADDITIVE` 合进来 |
+| `row_is_amendment` | 一行一个值 | 这一行所属的申报是 `ADDITIVE`，**或者** base 本身是 RESTATEMENT |
+
+**和仓库对得上的是 `row_is_amendment`，不是 `holding_is_amendment`。** `snowflake/05_mart.sql:300-327` 的 `BOOLOR_AGG` 按（机构, CUSIP, 季度）聚合，而且只看 SH、不带 put/call 的行；`used` CTE 里 base 的行取 `base_is_restatement`、`ADDITIVE` 的行取 TRUE——正好是 `row_is_amendment`。
+
+举个例子（11/21 Tianrun 在 PR #51 上提的）：原件 A 报了 Y，后来交的 `NEW HOLDINGS` B 报了 X。仓库里（F, Y）= FALSE、（F, X）= TRUE；Silver 的 `holding_is_amendment` 在 Y 和 X 的行上都是 TRUE，因为它回答的是"这个季度被改过没有"，是另一个问题。要逐行对账（CLO-67）用：
+
+```sql
+SELECT fund_cik, cusip, quarter, BOOLOR_AGG(row_is_amendment) AS is_amendment
+FROM <catalog>.silver.thirteenf_holding
+WHERE is_effective AND is_stock_holding
+GROUP BY fund_cik, cusip, quarter
+```
 
 **测试**：`test_a_restatement_replaces_the_original`、`test_new_holdings_filed_before_the_restatement_is_not_added_again`、`test_same_day_filings_are_ordered_by_accession_number`、`test_only_new_holdings_and_nothing_else_makes_the_earliest_one_the_base`、`test_a_lone_orphan_new_holdings_is_counted_once_not_twice`、`test_an_amendment_with_a_blank_or_unknown_type_is_neither_base_nor_addition`、`test_as_of_hides_filings_that_were_not_public_yet` 等。
 
@@ -110,11 +130,11 @@ SEC 把 13F 的 `VALUE` 从**千美元**改成了**美元**。
 
 `thirteenf_filing`（grain：一份申报，主键 `accession_number`）：
 
-`accession_number` · `fund_cik`（补零 10 位）· `filing_date` · `period_of_report` · `quarter`（`2025Q3`）· `submission_type` · `report_type` · `is_holdings_report` · `is_amendment` · `amendment_type` · `amendment_no` · `is_restatement` · `is_new_holdings` · `filing_manager_name` · `value_multiplier`（1 或 1000）· `value_unit_as_filed` · `resolved_role` · `is_effective` · `base_accession` · `base_filing_date` · `base_is_restatement` · `is_orphan_base` · `holding_is_amendment` · `_source_period`
+`accession_number` · `fund_cik`（补零 10 位）· `filing_date` · `period_of_report` · `quarter`（`2025Q3`）· `submission_type` · `report_type` · `is_holdings_report` · `is_amendment` · `amendment_type` · `amendment_no` · `is_restatement` · `is_new_holdings` · `filing_manager_name` · `value_multiplier`（1 或 1000）· `value_unit_as_filed` · `resolved_role` · `is_effective` · `base_accession` · `base_filing_date` · `base_is_restatement` · `is_orphan_base` · `holding_is_amendment` · `row_is_amendment` · `_source_period`
 
 `thirteenf_holding`（grain：一行 INFOTABLE 原始行；**不是**一只证券一行，同一份申报同一只 CUSIP 可以有多行，不同投资经理 / 不同投资权限）：
 
-`accession_number` · `fund_cik` · `quarter` · `period_of_report` · `filing_date` · `cusip` · `cusip_as_filed` · `cusip_fixed_leading_zero` · `cusip_format_ok` · `cusip_check_digit_ok` · `name_of_issuer` · `title_of_class` · `figi` · `value_usd` · `value_as_filed` · `value_unit_as_filed` · `amount_as_filed` · `amount_type` · `shares` · `principal_usd` · `put_call` · `is_option` · `is_stock_holding` · `investment_discretion` · `other_manager` · `voting_auth_sole` · `voting_auth_shared` · `voting_auth_none` · `resolved_role` · `is_effective` · `base_accession` · `holding_is_amendment` · `_source_period`
+`accession_number` · `fund_cik` · `quarter` · `period_of_report` · `filing_date` · `cusip` · `cusip_as_filed` · `cusip_fixed_leading_zero` · `cusip_format_ok` · `cusip_check_digit_ok` · `name_of_issuer` · `title_of_class` · `figi` · `value_usd` · `value_as_filed` · `value_unit_as_filed` · `amount_as_filed` · `amount_type` · `shares` · `principal_usd` · `put_call` · `is_option` · `is_stock_holding` · `investment_discretion` · `other_manager` · `voting_auth_sole` · `voting_auth_shared` · `voting_auth_none` · `resolved_role` · `is_effective` · `base_accession` · `holding_is_amendment` · `row_is_amendment` · `_source_period`
 
 ## 6. 下游（CLO-54 Gold）怎么用
 
@@ -131,9 +151,11 @@ GROUP BY fund_cik, cusip
 1. **`is_effective` 不是信号口径。** Silver 用的是 `as_of=None`。做"基金在买"的时候要自己算事件日（季度末 + 45 天、遇周末或假日顺延，spec 第 4 节），把 `silver.thirteenf_filing` 读进来、调 `resolve_amendments(filings, as_of={季度: 事件日})` 重算一遍，再按重算的结果筛 `thirteenf_holding`。
 2. **持有机构数按 `fund_cik` 去重**，不是数行数：同一只 CUSIP 下一家机构可以有多行。
 3. **按 `PERIODOFREPORT`（也就是 `quarter`）分季度**，不是按 `_source_period`。`_source_period` 是文件的申报窗口，一个季度跨好几个文件。
+4. **`resolve_amendments` 传 `{季度: 事件日}` 时，映射里必须有每一个要解析的季度。** 缺了会直接报 `KeyError`，不会当成"这个季度没有截止日"。Gold 回头读上一季的时候最容易漏（11/21 Tianrun 在 PR #51 上提的）。
 
 ## 7. 已知限制
 
 - **还没在 Databricks 上真跑过**：CLO-52 的 Bronze 也还没跑（workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key）。这里验证过的是规则本身（pytest 覆盖每一条），没验证过的是 Spark 的读、两次 broadcast join 和 Delta 写。
-- **部分重建（填了 `periods`）可能挑错 base**，原因见第 0 节。正常跑法是整表重建。
+- **部分重建（填了 `periods`）省的是写，不是读。** 它点名的季度照样从整个 Bronze 重建——更正版规则必须看全一个季度，而且整季替换要求写进去的是全部行（见第 0 节）。所以它比整表重建快不了太多。
+- **`cache()` 在 serverless 上不一定有。** 按 Databricks 的 serverless limitations 文档，要环境版本 5 以上、而且开了 DataFrame caching 的 Public Preview；Free Edition 只有 serverless。notebook 走 `silver.cache_if_supported()`，没有就退回不缓存、打一行提示，不会因此跑挂。真跑过一次之后把结论记在 CLO-53 下。
 - `value_usd` 只保证单位正确，不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。

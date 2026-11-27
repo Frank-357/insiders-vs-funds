@@ -26,7 +26,9 @@
 dbutils.widgets.text("catalog", "workspace", "Catalog")
 dbutils.widgets.text("bronze_schema", "bronze", "Bronze schema")
 dbutils.widgets.text("silver_schema", "silver", "Silver schema")
-dbutils.widgets.text("periods", "", "Source periods, comma separated (blank = all of Bronze)")
+dbutils.widgets.text(
+    "periods", "", "Source periods just loaded, comma separated (blank = rebuild everything)"
+)
 dbutils.widgets.dropdown("dry_run", "false", ["false", "true"], "Dry run")
 
 # COMMAND ----------
@@ -63,10 +65,12 @@ print("periods :", ", ".join(PERIODS) if PERIODS else "(all of Bronze)")
 
 if PERIODS:
     print(
-        "\nWARNING: a partial run resolves the amendment rules inside the selected\n"
-        "source periods only. A quarter whose filings are spread over several data\n"
-        "set files (52 quarters are, CLO-76) can then pick the wrong base. The normal\n"
-        "run leaves `periods` blank and rebuilds everything."
+        "\nNOTE: `periods` names the data set files you just loaded. It does NOT\n"
+        "narrow the input: every quarter those files touch is rebuilt from the whole\n"
+        "of Bronze. It has to be -- one quarter's filings are spread over several\n"
+        "data set files (52 quarters are, CLO-76), the amendment rules need all of\n"
+        "them to pick the base, and a quarter is replaced whole on write. So this\n"
+        "saves the write, not the read."
     )
 
 # COMMAND ----------
@@ -84,13 +88,43 @@ for table in ("SUBMISSION", "COVERPAGE", "INFOTABLE"):
     if not spark.catalog.tableExists(name):
         raise AssertionError("{} is missing; run spark/01_bronze_13f.py first".format(name))
 
-filings = silver.read_filings(spark, CATALOG, BRONZE_SCHEMA, PERIODS)
+# Always every period: the amendment rules are resolved over the whole of
+# Bronze whatever `periods` says (see quarters_for_periods).
+filings = silver.read_filings(spark, CATALOG, BRONZE_SCHEMA, None)
 resolutions = silver.resolve_amendments(filings, as_of=None)
-filing_df = silver.build_filing_df(spark, filings, resolutions).cache()
 
-rows = silver.filing_rows(filings, resolutions)
-quarters = sorted({row["quarter"] for row in rows if row["quarter"]})
-print("{} filing(s) over {} quarter(s): {}".format(len(rows), len(quarters), ", ".join(quarters)))
+all_rows = silver.filing_rows(filings, resolutions)
+all_quarters = sorted({row["quarter"] for row in all_rows if row["quarter"]})
+print(
+    "Bronze holds {} filing(s) over {} quarter(s): {}".format(
+        len(all_rows), len(all_quarters), ", ".join(all_quarters)
+    )
+)
+
+# None on a full run; on a partial one, the quarters the chosen files touch.
+# Those quarters are rebuilt from all of the filings above, not from the
+# chosen files only -- see silver.quarters_for_periods.
+REBUILD_QUARTERS = silver.quarters_for_periods(all_rows, PERIODS)
+
+filing_df = silver.cache_if_supported(
+    silver.build_filing_df(spark, filings, resolutions), "filings"
+)
+rows = all_rows
+
+if REBUILD_QUARTERS is not None:
+    if not REBUILD_QUARTERS:
+        raise AssertionError(
+            "no filing in Bronze came from {}; check the period names against "
+            "`_source_period`".format(", ".join(PERIODS))
+        )
+    rows = [row for row in all_rows if row["quarter"] in set(REBUILD_QUARTERS)]
+    filing_df = filing_df.where(filing_df["quarter"].isin(REBUILD_QUARTERS))
+    print(
+        "writing {} of them, in {} quarter(s): {}".format(
+            len(rows), len(REBUILD_QUARTERS), ", ".join(REBUILD_QUARTERS)
+        )
+    )
+
 display(spark.createDataFrame(silver.summarize_filings(rows)))
 
 # COMMAND ----------
@@ -110,17 +144,25 @@ if DRY_RUN:
 
 spark.sql("CREATE SCHEMA IF NOT EXISTS {}.{}".format(CATALOG, SILVER_SCHEMA))
 
-silver.write_silver(spark, filing_df, FILING_TABLE, quarters if PERIODS else None)
+silver.write_silver(spark, filing_df, FILING_TABLE, REBUILD_QUARTERS)
 print("wrote {:<40} {:>12} rows".format(FILING_TABLE, format(spark.table(FILING_TABLE).count(), ",")))
 
 # COMMAND ----------
 
-infotable = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "INFOTABLE", PERIODS)
+# All of Bronze here too: a quarter being rebuilt takes its INFOTABLE rows
+# from whichever data set files happen to hold them.
+infotable = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "INFOTABLE", None)
 cusip_df = silver.build_cusip_df(spark, infotable)
 print("{} distinct CUSIP value(s) cleaned".format(cusip_df.count()))
 
+# build_holding_df joins to filing_df on the left, so that an INFOTABLE row
+# whose ACCESSION_NUMBER matches no filing still comes through (with a NULL
+# quarter). Narrowing filing_df therefore does not narrow this -- the quarter
+# filter below is what does.
 holding_df = silver.build_holding_df(spark, infotable, filing_df, cusip_df)
-silver.write_silver(spark, holding_df, HOLDING_TABLE, quarters if PERIODS else None)
+if REBUILD_QUARTERS is not None:
+    holding_df = holding_df.where(holding_df["quarter"].isin(REBUILD_QUARTERS))
+silver.write_silver(spark, holding_df, HOLDING_TABLE, REBUILD_QUARTERS)
 print("wrote {:<40} {:>12} rows".format(HOLDING_TABLE, format(spark.table(HOLDING_TABLE).count(), ",")))
 
 # COMMAND ----------
@@ -131,15 +173,24 @@ print("wrote {:<40} {:>12} rows".format(HOLDING_TABLE, format(spark.table(HOLDIN
 
 # COMMAND ----------
 
-bronze_submission = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "SUBMISSION", PERIODS).count()
-bronze_infotable = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "INFOTABLE", PERIODS).count()
-
 silver_filing = spark.table(FILING_TABLE)
 silver_holding = spark.table(HOLDING_TABLE)
-if PERIODS:
-    predicate = silver.replace_where_quarters(quarters)
+
+if REBUILD_QUARTERS is None:
+    # A full rebuild keeps every Bronze row, including the INFOTABLE rows whose
+    # ACCESSION_NUMBER matches no filing (quarter NULL), so the counts are the
+    # plain Bronze counts.
+    bronze_submission = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "SUBMISSION", None).count()
+    bronze_infotable = silver.read_bronze(spark, CATALOG, BRONZE_SCHEMA, "INFOTABLE", None).count()
+else:
+    # A partial rebuild wrote these quarters only, so both sides have to be the
+    # same quarters -- comparing the chosen periods on both sides is what hid
+    # the deletion bug this run no longer has (PR #51 review).
+    predicate = silver.replace_where_quarters(REBUILD_QUARTERS)
     silver_filing = silver_filing.where(predicate)
     silver_holding = silver_holding.where(predicate)
+    bronze_submission = len(rows)
+    bronze_infotable = silver.count_infotable_rows_for(infotable, filing_df)
 
 checks = silver.check_rows([
     (silver.SILVER_FILING_TABLE, bronze_submission, silver_filing.count()),

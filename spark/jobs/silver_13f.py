@@ -304,6 +304,37 @@ def cusip_lookup(values: Iterable[Any]) -> List[CusipRow]:
 
 
 # --- Rule 4: SH / PRN and put / call --------------------------------------
+#
+# These six functions (plus value_to_usd, rule 1) are the rule as the tests see
+# it, and they are NOT what
+# runs on Databricks: ``build_holding_df`` writes the same rule as Spark column
+# expressions, because a Python UDF over a hundred million rows is not an
+# option (Tianrun's review of PR #51, 11/21 -- the tests passing says nothing
+# about the code that runs).
+#
+# The two are kept honest three ways, none of which is a proof:
+#   * both sides go through the constants below, never through the literals
+#     'SH' / 'PRN' -- SPARK_RULE_PAIRS names each pair and a test checks it;
+#   * the expressions are deliberately one-to-one, in the same order;
+#   * CLO-67 reconciles the finished numbers against the warehouse.
+# Actually running the Spark side in CI needs pyspark and a JVM in the test
+# job, which is a decision for the team, not for this PR.
+
+
+# Python rule -> the Spark expression in build_holding_df that must match it.
+SPARK_RULE_PAIRS: Mapping[str, str] = {
+    "normalize_amount_type": 'F.upper(blank_to_null(F.col("SSHPRNAMTTYPE")))',
+    "normalize_put_call": 'F.upper(blank_to_null(F.col("PUTCALL")))',
+    "is_option": "put_call.isNotNull()",
+    "is_stock_holding": (
+        "(amount_type == F.lit(AMOUNT_TYPE_SHARES)) & put_call.isNull()"
+    ),
+    "shares_of": "F.when(amount_type == F.lit(AMOUNT_TYPE_SHARES), amount_as_filed)",
+    "principal_of": "F.when(amount_type == F.lit(AMOUNT_TYPE_PRINCIPAL), amount_as_filed)",
+    "value_to_usd": (
+        'value_as_filed * F.coalesce(F.col("value_multiplier"), F.lit(1))'
+    ),
+}
 
 
 def normalize_amount_type(value: Any) -> Optional[str]:
@@ -478,16 +509,54 @@ class Resolution:
         """True when this filing's INFOTABLE rows belong in the holding."""
         return self.role in EFFECTIVE_ROLES
 
+    @property
+    def row_is_amendment(self) -> bool:
+        """``is_amendment`` for *this filing's own rows*, the warehouse's value.
+
+        ``snowflake/05_mart.sql`` builds its ``used`` CTE from the base (with
+        ``base_is_restatement``) plus the ADDITIVE filings (with ``TRUE``), then
+        takes ``BOOLOR_AGG`` per (fund, CUSIP, quarter) over stock rows only
+        (``:300-327``). So a CUSIP that only the base reported is FALSE there
+        while ``holding_is_amendment`` -- which is one value for the whole
+        (fund, quarter) -- is TRUE as soon as anything was added.
+
+        Keeping both: ``holding_is_amendment`` answers "was this quarter
+        amended at all", this one reproduces MART row for row, which is what
+        CLO-67 reconciles against (Tianrun's review of PR #51, 11/21).
+        """
+        return self.base_is_restatement or self.role == ROLE_ADDITIVE
+
 
 AsOf = Union[None, date, Mapping[Optional[str], date]]
 
 
 def _cutoff_for(as_of: AsOf, quarter: Optional[str]) -> Optional[date]:
+    """The point-in-time cutoff for one filing's quarter.
+
+    A mapping that does not mention the quarter is an error, not "no cutoff":
+    a caller that forgets a quarter would otherwise get that quarter resolved
+    over every filing Bronze holds, including ones filed years later, and the
+    result looks like an ordinary answer (Tianrun's review of PR #51, 11/21 --
+    the case he had in mind is Gold reaching back to the previous quarter).
+
+    ``quarter is None`` is the one exception: the filing's PERIODOFREPORT could
+    not be parsed, so there is no quarter to look up. Those filings are in a
+    group of their own and no quarter-filtered read ever sees them.
+    """
     if as_of is None:
         return None
     if isinstance(as_of, date):
         return as_of
-    return as_of.get(quarter)
+    if quarter is None:
+        return None
+    if quarter not in as_of:
+        raise KeyError(
+            "as_of has no cutoff for {}. Pass one for every quarter being "
+            "resolved -- a quarter left out would silently be resolved over "
+            "every filing, not the ones public on its event day. Have: "
+            "{}.".format(quarter, ", ".join(sorted(str(q) for q in as_of)) or "nothing")
+        )
+    return as_of[quarter]
 
 
 def _resolve_group(filings: Sequence[Filing]) -> List[Resolution]:
@@ -619,6 +688,7 @@ FILING_COLUMNS: Tuple[str, ...] = (
     "base_is_restatement",
     "is_orphan_base",
     "holding_is_amendment",
+    "row_is_amendment",
     "_source_period",
 )
 
@@ -655,6 +725,7 @@ HOLDING_COLUMNS: Tuple[str, ...] = (
     "is_effective",
     "base_accession",
     "holding_is_amendment",
+    "row_is_amendment",
     "_source_period",
 )
 
@@ -687,6 +758,57 @@ def replace_where_quarters(quarters: Sequence[str]) -> str:
         raise ValueError("not a quarter label: {}".format(", ".join(map(str, bad))))
     values = ", ".join("'{}'".format(q) for q in sorted(set(quarters)))
     return "quarter IN ({})".format(values)
+
+
+def quarters_for_periods(
+    rows: Sequence[Mapping[str, Any]], periods: Optional[Sequence[str]]
+) -> Optional[List[str]]:
+    """Which quarters a partial run has to rebuild, given the periods it loaded.
+
+    ``None`` means "all of them": the caller passed no periods, which is the
+    normal full rebuild.
+
+    A partial run cannot simply write the filings from the chosen periods.
+    Silver is partitioned by ``quarter`` and rewritten with ``replaceWhere
+    quarter IN (...)``, so writing only those filings would *delete* the rest
+    of each quarter -- the late filings and amendments for 2025Q2 that arrive
+    in the 01sep2025-30nov2025 file would replace 2025Q2 entirely, dropping
+    every row that came from 01jun2025-31aug2025. The row-count check would
+    not notice, because it compared the same chosen periods on both sides
+    (Tianrun's review of PR #51, 11/21).
+
+    So the periods only *name the quarters*. Those quarters are then rebuilt
+    from the whole of Bronze, which is also what makes the amendment rules
+    right: one quarter's filings are spread over several data set files (52
+    quarters are, CLO-76), and the base has to be picked with all of them in
+    view.
+    """
+    if not periods:
+        return None
+    wanted = set(periods)
+    quarters = {
+        row["quarter"]
+        for row in rows
+        if row.get("_source_period") in wanted and row.get("quarter")
+    }
+    return sorted(quarters)
+
+
+def cache_if_supported(df, note: str = ""):
+    """``df.cache()`` where the runtime has it, the plain DataFrame where not.
+
+    Databricks serverless only supports DataFrame caching from environment
+    version 5 on, with a Public Preview turned on, and Free Edition is
+    serverless only -- so a bare ``.cache()`` can kill the run on the very
+    workspace this notebook is written for (Tianrun's review of PR #51,
+    11/21). Nothing here depends on caching for correctness; it only saves
+    recomputing a DataFrame built on the driver.
+    """
+    try:
+        return df.cache()
+    except Exception as error:  # noqa: BLE001 -- the point is to keep going
+        print("cache() not available{}: {}".format(" for " + note if note else "", error))
+        return df
 
 
 def filing_rows(
@@ -723,6 +845,7 @@ def filing_rows(
                 "base_is_restatement": resolution.base_is_restatement,
                 "is_orphan_base": resolution.is_orphan_base,
                 "holding_is_amendment": resolution.holding_is_amendment,
+                "row_is_amendment": resolution.row_is_amendment,
                 "_source_period": filing.source_period,
             }
         )
@@ -801,6 +924,73 @@ COVERPAGE_FIELDS: Tuple[str, ...] = (
     "FILINGMANAGER_NAME",
 )
 
+# INFOTABLE is the one Bronze table Silver joins other columns onto, so its
+# column names are listed here and the test suite checks that nothing a join
+# brings in collides with one. Spark folds case by default
+# (``spark.sql.caseSensitive = false``, and serverless will not let us change
+# it), so Bronze's ``CUSIP`` and the lookup's ``cusip`` are the same name to
+# Spark and every later reference to either is ambiguous -- the whole write
+# fails (Tianrun's review of PR #51, 11/21).
+INFOTABLE_FIELDS: Tuple[str, ...] = (
+    "ACCESSION_NUMBER",
+    "NAMEOFISSUER",
+    "TITLEOFCLASS",
+    "CUSIP",
+    "FIGI",
+    "VALUE",
+    "SSHPRNAMT",
+    "SSHPRNAMTTYPE",
+    "PUTCALL",
+    "INVESTMENTDISCRETION",
+    "OTHERMANAGER",
+    "VOTING_AUTH_SOLE",
+    "VOTING_AUTH_SHARED",
+    "VOTING_AUTH_NONE",
+)
+
+# Renamed out of the way before the joins. Underscore-prefixed like Bronze's
+# own load columns, which is the repo's mark for "internal, not a Silver
+# column".
+INFOTABLE_RENAMES: Mapping[str, str] = {"CUSIP": "_cusip_bronze"}
+
+# What the two broadcast joins add. Listed here rather than written inline in
+# build_holding_df so that infotable_name_clashes() below can check them.
+FILING_SIDE_FIELDS: Tuple[str, ...] = (
+    "fund_cik",
+    "quarter",
+    "period_of_report",
+    "filing_date",
+    "value_multiplier",
+    "value_unit_as_filed",
+    "resolved_role",
+    "is_effective",
+    "base_accession",
+    "holding_is_amendment",
+    "row_is_amendment",
+)
+CUSIP_SIDE_FIELDS: Tuple[str, ...] = (
+    "cusip_as_filed",
+    "cusip",
+    "cusip_fixed_leading_zero",
+    "cusip_format_ok",
+    "cusip_check_digit_ok",
+)
+
+
+def infotable_name_clashes() -> List[str]:
+    """Column names a join would make ambiguous, case-folded like Spark does.
+
+    Empty is the only acceptable answer; ``spark/tests/test_silver_13f.py``
+    asserts it, and ``build_holding_df`` refuses to run otherwise. The join
+    keys (``_acc``, ``_cusip_key``) are aliases, not members of either list,
+    so they cannot show up here.
+    """
+    bronze = {
+        INFOTABLE_RENAMES.get(name, name).lower() for name in INFOTABLE_FIELDS
+    }
+    joined = [name.lower() for name in FILING_SIDE_FIELDS + CUSIP_SIDE_FIELDS]
+    return sorted({name for name in joined if name in bronze})
+
 
 def read_bronze(spark, catalog: str, schema: str, table: str, periods: Optional[Sequence[str]] = None):
     """One Bronze table, optionally narrowed to some ``_source_period`` values."""
@@ -872,6 +1062,7 @@ def filing_schema():
         "base_is_restatement",
         "is_orphan_base",
         "holding_is_amendment",
+        "row_is_amendment",
     )
     by_name = {name: StructField(name, StringType(), True) for name in string_fields}
     by_name.update({name: StructField(name, DateType(), True) for name in date_fields})
@@ -922,29 +1113,29 @@ def build_holding_df(spark, infotable, filing_df, cusip_df):
         """Bronze has '' where the warehouse has NULL (it reads every column as text)."""
         return F.when(F.trim(column) == F.lit(""), None).otherwise(F.trim(column))
 
+    clashes = infotable_name_clashes()
+    if clashes:  # pragma: no cover -- the test suite fails first
+        raise AssertionError(
+            "these column names exist on both sides of the join and Spark folds "
+            "case, so every reference to them would be ambiguous: {}. Rename "
+            "them in INFOTABLE_RENAMES.".format(", ".join(clashes))
+        )
+
     filing_side = filing_df.select(
-        F.col("accession_number").alias("_acc"),
-        "fund_cik",
-        "quarter",
-        "period_of_report",
-        "filing_date",
-        "value_multiplier",
-        "value_unit_as_filed",
-        "resolved_role",
-        "is_effective",
-        "base_accession",
-        "holding_is_amendment",
+        F.col("accession_number").alias("_acc"), *FILING_SIDE_FIELDS
     )
     cusip_side = cusip_df.select(
-        F.col("cusip_as_filed").alias("_cusip_key"),
-        "cusip_as_filed",
-        "cusip",
-        "cusip_fixed_leading_zero",
-        "cusip_format_ok",
-        "cusip_check_digit_ok",
+        F.col("cusip_as_filed").alias("_cusip_key"), *CUSIP_SIDE_FIELDS
     )
 
-    rows = infotable.withColumn("_cusip_as_filed", F.upper(blank_to_null(F.col("CUSIP"))))
+    # Bronze's CUSIP moves out of the way before anything is joined on: the
+    # lookup brings in a lower-case `cusip`, and to Spark that is the same name.
+    rows = infotable
+    for sec_name, internal in INFOTABLE_RENAMES.items():
+        rows = rows.withColumnRenamed(sec_name, internal)
+    rows = rows.withColumn(
+        "_cusip_as_filed", F.upper(blank_to_null(F.col(INFOTABLE_RENAMES["CUSIP"])))
+    )
     rows = rows.join(F.broadcast(filing_side), F.col("ACCESSION_NUMBER") == F.col("_acc"), "left")
     rows = rows.join(
         F.broadcast(cusip_side), F.col("_cusip_as_filed").eqNullSafe(F.col("_cusip_key")), "left"
@@ -990,17 +1181,38 @@ def build_holding_df(spark, infotable, filing_df, cusip_df):
         F.coalesce(F.col("is_effective"), F.lit(False)).alias("is_effective"),
         F.col("base_accession"),
         F.coalesce(F.col("holding_is_amendment"), F.lit(False)).alias("holding_is_amendment"),
+        F.coalesce(F.col("row_is_amendment"), F.lit(False)).alias("row_is_amendment"),
         F.col("_source_period"),
     )
+
+
+def count_infotable_rows_for(infotable, filing_df) -> int:
+    """Bronze INFOTABLE rows belonging to the filings in ``filing_df``.
+
+    The expected side of the row-count check on a partial run. The plain
+    Bronze count cannot be used there: it covers every quarter, while the run
+    wrote only some. Narrowing Bronze by ``_source_period`` instead is what
+    the check used to do, and it is exactly the comparison that could not see
+    a partial run deleting the rest of a quarter -- both sides were built from
+    the same periods, so they agreed by construction (Tianrun's review of
+    PR #51, 11/21).
+    """
+    from pyspark.sql import functions as F
+
+    keys = filing_df.select(F.col("accession_number").alias("_acc")).distinct()
+    return infotable.join(
+        F.broadcast(keys), F.col("ACCESSION_NUMBER") == F.col("_acc"), "inner"
+    ).count()
 
 
 def write_silver(spark, df, full_name: str, quarters: Optional[Sequence[str]] = None) -> None:
     """Write a Silver table, partitioned by ``quarter``.
 
     ``quarters=None`` is the normal run: a full rebuild from whatever Bronze
-    holds. Pass the quarters only for a partial rebuild, and read the warning in
-    ``docs/silver_13f_rules.md`` first -- a quarter rebuilt from part of its
-    filings can pick the wrong base.
+    holds. Passing quarters replaces those quarters whole, so the caller must
+    hand over every row of them -- see ``quarters_for_periods``, which is how
+    the notebook turns "I just loaded this data set file" into a safe set of
+    quarters. Writing part of a quarter here deletes the rest of it.
     """
     writer = df.write.format("delta").partitionBy("quarter")
     if quarters and spark.catalog.tableExists(full_name):
