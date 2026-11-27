@@ -6,7 +6,7 @@
 -- writes Gold as Parquet to gs://<GCS_BUCKET>/gold/<table>/run_id=<RUN_ID>/ and this file
 -- loads it from the stage that already exists.
 --
--- Run (needs LOADER for section 2, TRANSFORMER for sections 3-5; TRANSFORMER inherits LOADER).
+-- Run (needs LOADER for section 2, TRANSFORMER for sections 3-6; TRANSFORMER inherits LOADER).
 -- RUN_ID is printed by the notebook's last cell:
 --   snow sql -c <connection_name> -f snowflake/10_gold_publish.sql -D "RUN_ID=20261120T215500Z"
 --
@@ -14,9 +14,10 @@
 -- 00_setup.sql section 4 already allows the WHOLE bucket
 --   (STORAGE_ALLOWED_LOCATIONS = ('gcs://<GCS_BUCKET>/'))
 -- and section 6's stage is the bucket root (URL = 'gcs://<GCS_BUCKET>/'), so gold/ is
--- inside both. The only thing still to confirm on the GCP side is that Snowflake's
--- STORAGE_GCP_SERVICE_ACCOUNT was granted read at the bucket level and not only on
--- staged/ (CLO-28 step 5). If LIST in section 1 returns nothing, that is why.
+-- inside both. The GCP side is settled too (Tianrun's review of PR #53, 11/27): the
+-- custom role snowflakeGcsReader is bound at the bucket, not on staged/, and carries no
+-- IAM condition, so Snowflake can read gold/. An empty LIST in section 1 now means only
+-- that the notebook has not published yet.
 --
 -- Re-runnable, in both senses:
 --   * Same RUN_ID twice -> COPY keeps load metadata per table and skips files it has
@@ -62,8 +63,10 @@ SELECT * FROM INSIDERS.RAW.GOLD_MANIFEST;   -- expect one row per published tabl
 -- =====================================================================
 -- 2. RAW: the Parquet as it is, plus which run and which file it came from.
 --    Column names and types follow spark/jobs/gold_13f.py; MATCH_BY_COLUMN_NAME
---    maps them by name, so the order here does not matter and a column added in
---    Databricks only needs adding here.
+--    maps them by name, so the order here does not matter. It maps only the names
+--    that exist on both sides: a column the Parquet has and the table does not is
+--    dropped without an error, so adding a column in Databricks means adding it
+--    here AND, for a table that already exists, to the ALTER list below.
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS GOLD_13F_HOLDERS_BY_CUSIP (
   QUARTER                 STRING,
@@ -116,10 +119,14 @@ CREATE TABLE IF NOT EXISTS GOLD_13F_FUND_BUYING (
 
 -- D10 v4 (CLO-54) added HOLDERS_RULE and N_CUSIPS to Gold. CREATE IF NOT EXISTS
 -- above leaves an already-loaded table alone, so an account that ran this file
--- before v4 would still have the old shape -- and MATCH_BY_COLUMN_NAME fails on
--- a column the file has and the table does not. ADD COLUMN IF NOT EXISTS is the
--- part that actually migrates it; the rows loaded before v4 keep NULL, which is
--- honest: they were counted the other way.
+-- before v4 would still have the old shape -- and a COPY into that old shape does
+-- NOT fail. Tianrun loaded a Parquet carrying both new columns into a copy of the
+-- pre-v4 table on 11/27 and got LOADED, 3 rows, 0 errors, with the extra columns
+-- silently dropped (his review of PR #53; Frank said the same on CLO-54 step 5).
+-- So these two statements are the whole migration, and nothing before the
+-- backtest's -20104 would notice if they were left out.
+-- The rows loaded before v4 keep NULL, which is honest: they were counted the
+-- other way.
 ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS HOLDERS_RULE STRING;
 ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS N_CUSIPS NUMBER;
 

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from jobs.gold_13f import FUND_BUYING_COLUMNS, HOLDERS_BY_CUSIP_COLUMNS
 from jobs.publish_gold import (
     MANIFEST_COLUMNS,
     PUBLISH_COLUMNS,
@@ -356,3 +357,83 @@ def test_the_sql_does_not_append_to_the_shared_recon_table():
     text = sql_text()
     assert "INSERT INTO INSIDERS.OPS.RECON_CHECK" not in text
     assert "GOLD_PUBLISH_LOG" in text
+
+
+# --- the RAW DDL and Gold's output columns must not drift ---------------
+#
+# COPY matches by name and drops a column the file has and the table does not
+# WITHOUT raising (Tianrun tested it on 11/27 for PR #53: LOADED, 3 rows, 0
+# errors). So nothing at load time would say that a column added in Databricks
+# never reached Snowflake -- the first complaint would come from the backtest's
+# -20104, a release later. These tests are that complaint, at commit time.
+
+RAW_TABLE_FOR = {
+    "thirteenf_holders_by_cusip": "GOLD_13F_HOLDERS_BY_CUSIP",
+    "thirteenf_fund_buying": "GOLD_13F_FUND_BUYING",
+}
+
+GOLD_COLUMNS_FOR = {
+    "thirteenf_holders_by_cusip": HOLDERS_BY_CUSIP_COLUMNS,
+    "thirteenf_fund_buying": FUND_BUYING_COLUMNS,
+}
+
+# Not in the Parquet: COPY fills these from INCLUDE_METADATA.
+METADATA_COLUMNS = ("_source_file", "_file_last_modified", "_loaded_at")
+
+
+def ddl_columns(raw_table):
+    """The column names of one CREATE TABLE in 10_gold_publish.sql, lowercased."""
+    text = sql_text()
+    head = "CREATE TABLE IF NOT EXISTS {} (".format(raw_table)
+    assert head in text, "{} is never created".format(raw_table)
+    start = text.index(head) + len(head)
+    body = text[start : text.index(");", start)]
+    names = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith("--"):
+            continue
+        names.append(line.split()[0].lower())
+    return names
+
+
+@pytest.mark.parametrize("table", PUBLISHED_TABLES)
+def test_the_raw_table_declares_every_column_gold_writes(table):
+    declared = set(ddl_columns(RAW_TABLE_FOR[table]))
+    written = set(GOLD_COLUMNS_FOR[table]) | set(PUBLISH_COLUMNS)
+    missing = sorted(written - declared)
+    assert not missing, (
+        "{} writes {} but {} does not declare it, so COPY would drop it in "
+        "silence".format(table, ", ".join(missing), RAW_TABLE_FOR[table])
+    )
+
+
+@pytest.mark.parametrize("table", PUBLISHED_TABLES)
+def test_the_raw_table_declares_nothing_gold_does_not_write(table):
+    declared = set(ddl_columns(RAW_TABLE_FOR[table]))
+    written = set(GOLD_COLUMNS_FOR[table]) | set(PUBLISH_COLUMNS) | set(METADATA_COLUMNS)
+    extra = sorted(declared - written)
+    assert not extra, (
+        "{} declares {}, which nothing writes -- it would be NULL on every "
+        "row".format(RAW_TABLE_FOR[table], ", ".join(extra))
+    )
+
+
+@pytest.mark.parametrize("table", PUBLISHED_TABLES)
+def test_the_metadata_columns_the_copy_fills_are_declared(table):
+    declared = set(ddl_columns(RAW_TABLE_FOR[table]))
+    assert set(METADATA_COLUMNS) <= declared
+
+
+def test_the_columns_added_after_v3_are_also_added_by_alter():
+    # CREATE IF NOT EXISTS is a no-op on a table that already exists, and these
+    # RAW tables are deliberately never recreated (recreating makes Snowflake
+    # forget which files it loaded). So a column that v3's table did not have
+    # has to appear in an ALTER too, or an account that loaded before v4 keeps
+    # the old shape and quietly drops the column.
+    text = sql_text()
+    for column in ("HOLDERS_RULE", "N_CUSIPS"):
+        statement = (
+            "ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS {}".format(column)
+        )
+        assert statement in text, "{} is in the CREATE but never ALTERed in".format(column)
