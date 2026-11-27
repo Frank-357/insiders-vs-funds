@@ -12,8 +12,18 @@ Silver -> Gold in three steps:
    prices are tickers. ``id_map`` (CLO-49, one CSV per quarter on GCS) is the
    bridge: CUSIP -> CIK -> ticker, point in time, one file per quarter.
 3. **Holder counts, growth, percentile.** Distinct filer CIKs per (quarter,
-   CUSIP), then one primary CUSIP per issuer (D10), then quarter-on-quarter
-   growth matched by issuer CIK, then the 80th percentile of that growth.
+   CUSIP) for the by-CUSIP table. For the signal, distinct filer CIKs per
+   (quarter, issuer): every eligible common-stock CUSIP the company has that
+   quarter counted together and deduplicated on the fund CIK, so a fund that
+   holds both GOOG and GOOGL counts once (D10 rule A, ``signals.yaml`` v4,
+   CLO-54). Then quarter-on-quarter growth matched by issuer CIK, then the
+   80th percentile of that growth.
+
+   Gold does **not** choose a price security (D10 rule B). That needs the
+   entry-day price, which lives in Snowflake, so the backtest does it there
+   (CLO-72, PR #56). The ``cusip`` / ``ticker`` / ``category`` /
+   ``title_of_class`` columns on the issuer table are a label for reading the
+   table; no number is computed from them.
 
 What Gold cannot do, and why its percentile is not the signal
 -------------------------------------------------------------
@@ -45,6 +55,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
 from typing import (
     Any,
     Dict,
@@ -152,9 +163,95 @@ def id_map_volume_file(volume_root: str, quarter: str) -> str:
     return "{}/{}/{}".format(volume_root.rstrip("/"), quarter, ID_MAP_CSV.format(quarter))
 
 
-# --- Universe, as far as the lakehouse can tell (spec section 2) ----------
+# --- Rules, read from config/signals.yaml --------------------------------
+#
+# CLAUDE.md: thresholds and rules are read from config/signals.yaml, never
+# written into the code. Snowflake does the same through OPS.SIGNAL_CONFIG
+# (snowflake/03_signal_config.py), so both sides move together when the yaml
+# changes and the version is bumped.
 
-MIN_PRIOR_HOLDERS = 10  # D2: at least this many holders LAST quarter
+SIGNALS_YAML = Path(__file__).resolve().parents[2] / "config" / "signals.yaml"
+
+# The one D10 holder rule this job implements (signals.yaml v4, CLO-54): all of
+# a company's eligible common stock counted together, deduplicated on the fund
+# CIK. Gold writes the name into every row as ``holders_rule`` so a reader --
+# and the backtest's check in PR #56 -- can tell which rule produced the number
+# instead of guessing from the config version.
+HOLDERS_RULE_COMBINE_DISTINCT_FUNDS = "combine_distinct_funds"
+IMPLEMENTED_HOLDERS_RULES: Tuple[str, ...] = (HOLDERS_RULE_COMBINE_DISTINCT_FUNDS,)
+
+MIN_HOLDERS_BASIS_PRIOR_QUARTER = "prior_quarter"
+
+
+@dataclass(frozen=True)
+class SignalRules:
+    """The part of ``config/signals.yaml`` this job has to obey."""
+
+    version: int
+    holders_rule: str
+    min_prior_holders: int
+    growth_percentile: float
+
+
+def parse_signal_rules(config: Mapping[str, Any]) -> SignalRules:
+    """Read the rules Gold implements, and refuse anything it does not.
+
+    Loud on purpose. A config Gold does not understand must stop the run: the
+    alternative is a Gold table built by one rule and stamped with the version
+    of another, which is exactly what PR #56's check (-20104 / -20105) exists
+    to catch downstream. Better to fail here, before anything is written.
+    """
+    fund_buying = config.get("fund_buying") or {}
+    universe = config.get("universe") or {}
+
+    multi_class = universe.get("multi_class")
+    if not isinstance(multi_class, dict):
+        raise ValueError(
+            "config/signals.yaml universe.multi_class is {!r}, not a mapping. "
+            "Gold needs the v4 shape with universe.multi_class.holders "
+            "(CLO-54; the yaml change is PR #55).".format(multi_class)
+        )
+    holders_rule = multi_class.get("holders")
+    if holders_rule not in IMPLEMENTED_HOLDERS_RULES:
+        raise ValueError(
+            "config/signals.yaml universe.multi_class.holders is {!r}; this job "
+            "only implements {}. Teach gold_13f.py the new rule before building "
+            "Gold with that config (CLO-54).".format(
+                holders_rule, ", ".join(IMPLEMENTED_HOLDERS_RULES)
+            )
+        )
+
+    basis = fund_buying.get("min_holders_basis")
+    if basis != MIN_HOLDERS_BASIS_PRIOR_QUARTER:
+        raise ValueError(
+            "config/signals.yaml fund_buying.min_holders_basis is {!r}; Gold "
+            "applies the holder floor to the previous quarter only "
+            "({!r}, D2).".format(basis, MIN_HOLDERS_BASIS_PRIOR_QUARTER)
+        )
+
+    for key in ("min_holders", "growth_percentile"):
+        if fund_buying.get(key) is None:
+            raise ValueError("config/signals.yaml fund_buying.{} is missing".format(key))
+    if config.get("version") is None:
+        raise ValueError("config/signals.yaml has no version")
+
+    return SignalRules(
+        version=int(config["version"]),
+        holders_rule=holders_rule,
+        min_prior_holders=int(fund_buying["min_holders"]),
+        growth_percentile=float(fund_buying["growth_percentile"]),
+    )
+
+
+def load_signal_rules(path: Any = None) -> SignalRules:
+    """Parse ``config/signals.yaml`` from the repo, or any path, for tests."""
+    import yaml
+
+    with open(str(path or SIGNALS_YAML), "r", encoding="utf-8") as handle:
+        return parse_signal_rules(yaml.safe_load(handle))
+
+
+# --- Universe, as far as the lakehouse can tell (spec section 2) ----------
 
 # TITLEOFCLASS tokens that mean "not common stock" (spec section 2). Matched
 # token by token, never as a substring of the whole title: UNITED STATES STL
@@ -240,24 +337,38 @@ def security_in_universe(
     return False
 
 
-def in_universe_lakehouse(
+def security_eligible(
     category: Optional[str],
     cik: Optional[str],
     title_of_class: Optional[str],
     check_digit_ok: bool,
-    holders_prev: Optional[int],
 ) -> bool:
-    """The three section-2 conditions the lakehouse can apply.
+    """Is this CUSIP one of the company's eligible common shares?
+
+    The per-CUSIP half of section 2: the security category (D1) and the CUSIP
+    check digit (D9). Under D10 v4 this is also the test for "counts towards
+    the company's holders". D9 drops the CUSIP, not the company: a bad check
+    digit means that CUSIP is not counted and cannot be priced, while the
+    company stays in on its other share classes (CLO-54 rule A, spec 2).
+    """
+    return security_in_universe(category, cik, title_of_class) and bool(check_digit_ok)
+
+
+def company_in_universe_lakehouse(
+    has_eligible_security: bool,
+    holders_prev: Optional[int],
+    min_prior_holders: int,
+) -> bool:
+    """The three section-2 conditions the lakehouse can apply, per company.
 
     Not the real universe -- see ``UNIVERSE_CONDITIONS_NOT_APPLIED`` and the
     module docstring. Deliberately a superset, so Snowflake narrows it rather
     than having to add rows back.
     """
     return (
-        security_in_universe(category, cik, title_of_class)
-        and bool(check_digit_ok)
+        bool(has_eligible_security)
         and holders_prev is not None
-        and holders_prev >= MIN_PRIOR_HOLDERS
+        and holders_prev >= min_prior_holders
     )
 
 
@@ -299,9 +410,6 @@ def percentile_cont(values: Sequence[float], q: float) -> Optional[float]:
     return float(clean[low] + (clean[high] - clean[low]) * weight)
 
 
-FUND_BUYING_PERCENTILE = 0.80
-
-
 def is_fund_buying(growth: Optional[float], threshold: Optional[float]) -> bool:
     """Strictly greater than the 80th percentile (spec 3.2).
 
@@ -317,7 +425,16 @@ def is_fund_buying(growth: Optional[float], threshold: Optional[float]) -> bool:
 
 @dataclass(frozen=True)
 class HolderRow:
-    """One (quarter, CUSIP) after the three-way join."""
+    """One (quarter, CUSIP) after the three-way join.
+
+    ``fund_ciks`` is which filers reported the CUSIP that quarter. D10 rule A
+    needs it: a company's holder count is the distinct funds across all of its
+    eligible CUSIPs, and that cannot be recovered from the per-CUSIP
+    ``holders`` numbers, because a fund holding both GOOG and GOOGL is counted
+    in each of them. Spark computes the same thing with ``countDistinct`` over
+    the holding rows; this Python version is the specification the notebook is
+    read against.
+    """
 
     quarter: str
     cusip: str
@@ -327,24 +444,47 @@ class HolderRow:
     category: Optional[str] = None
     title_of_class: Optional[str] = None
     check_digit_ok: bool = True
+    fund_ciks: Tuple[str, ...] = ()
+
+    @property
+    def eligible(self) -> bool:
+        """D1 and D9: may this CUSIP count towards the company (spec 2)."""
+        return security_eligible(
+            self.category, self.cik, self.title_of_class, self.check_digit_ok
+        )
 
 
-def pick_primary_cusip(rows: Sequence[HolderRow]) -> Optional[HolderRow]:
-    """D10: one CUSIP per issuer per quarter -- the one the most funds hold.
+def combine_distinct_funds(rows: Sequence[HolderRow]) -> int:
+    """D10 rule A: funds holding *any* eligible common stock of the company.
 
-    Ties break on the CUSIP string so two runs, and the lakehouse and the
-    warehouse, pick the same one.
-
-    Note for review: D10's wording in section 2 is "the one with the most
-    holders LAST quarter", while section 3.2 says "this quarter and last
-    quarter each use their own quarter's primary CUSIP". This follows 3.2,
-    because 3.2 is the paragraph that defines this computation and is
-    self-consistent (a quarter's primary does not depend on a quarter that may
-    not exist). Flagged in the Linear comment for Frank to settle.
+    Deduplicated on the fund CIK, so a fund that reports both share classes
+    counts once. The signal asks whether funds like the company, not whether
+    they like a share class, and counting one class only drops the holders of
+    the others and jumps when a company adds a class (Google's C shares in
+    2014). Decided 11/23 in CLO-54; ``signals.yaml`` calls it
+    ``combine_distinct_funds``.
     """
-    if not rows:
+    funds = set()
+    for row in rows:
+        if row.eligible:
+            funds.update(row.fund_ciks)
+    return len(funds)
+
+
+def label_security(rows: Sequence[HolderRow]) -> Optional[HolderRow]:
+    """A readable CUSIP for the company row: the eligible one most funds hold.
+
+    A label, and nothing else. Holders come from ``combine_distinct_funds``
+    over every eligible CUSIP, and the backtest chooses the security it prices
+    on its own, in Snowflake, from the previous quarter (D10 rule B, CLO-72 /
+    PR #56). No number in either Gold table is computed from what comes back
+    from here, which is why choosing it with this quarter's counts is not
+    look-ahead. Ties break on the CUSIP string so two runs agree.
+    """
+    eligible = [row for row in rows if row.eligible]
+    if not eligible:
         return None
-    return sorted(rows, key=lambda row: (-row.holders, row.cusip))[0]
+    return sorted(eligible, key=lambda row: (-row.holders, row.cusip))[0]
 
 
 @dataclass(frozen=True)
@@ -353,65 +493,115 @@ class FundBuyingRow:
 
     quarter: str
     cik: str
-    cusip: str
+    cusip: Optional[str]
     ticker: Optional[str]
     holders: int
     holders_prev: Optional[int]
     holder_growth: Optional[float]
     in_universe_lakehouse: bool
+    n_cusips: int = 0
+    holders_rule: str = HOLDERS_RULE_COMBINE_DISTINCT_FUNDS
 
 
 def fund_buying_rows(
-    holders_by_quarter: Mapping[str, Sequence[HolderRow]]
+    holders_by_quarter: Mapping[str, Sequence[HolderRow]],
+    rules: SignalRules,
 ) -> List[FundBuyingRow]:
     """Collapse (quarter, CUSIP) to (quarter, issuer) and attach last quarter.
 
-    Quarters are matched **by issuer CIK, not by CUSIP** (spec 3.2): a CUSIP
-    changes when a company does a reverse split, and matching on it would read
-    as a ~100% drop in holders and push the company into "funds did not buy".
+    The holder count is combined over the company's eligible CUSIPs and
+    deduplicated on the fund CIK (D10 rule A), not read off one primary CUSIP
+    as in v3. Quarters are matched **by issuer CIK, not by CUSIP** (spec 3.2):
+    a CUSIP changes when a company does a reverse split, and matching on it
+    would read as a ~100% drop in holders and push the company into "funds did
+    not buy".
+
+    Each quarter is grouped with its own quarter's id_map -- the caller passes
+    one ``HolderRow`` list per quarter, already joined -- so last quarter's
+    holders are attributed to the company the way last quarter's map saw it
+    (spec 2, D10 v4). Snowflake's ``06_signal_quarter.sql`` still uses one
+    map for both quarters; that difference is noted on PR #55.
     """
-    primary: Dict[Tuple[str, str], HolderRow] = {}
+    by_company: Dict[Tuple[str, str], List[HolderRow]] = {}
     for quarter, rows in holders_by_quarter.items():
-        by_cik: Dict[str, List[HolderRow]] = {}
         for row in rows:
             if row.cik:
-                by_cik.setdefault(row.cik, []).append(row)
-        for cik, cik_rows in by_cik.items():
-            best = pick_primary_cusip(cik_rows)
-            if best is not None:
-                primary[(quarter, cik)] = best
+                by_company.setdefault((quarter, row.cik), []).append(row)
+
+    holders: Dict[Tuple[str, str], int] = {
+        key: combine_distinct_funds(rows) for key, rows in by_company.items()
+    }
 
     out: List[FundBuyingRow] = []
-    for (quarter, cik), row in sorted(primary.items()):
-        previous = primary.get((previous_quarter(quarter), cik))
-        holders_prev = previous.holders if previous is not None else None
+    for (quarter, cik), rows in sorted(by_company.items()):
+        label = label_security(rows)
+        if label is None:
+            # Nothing eligible this quarter -- only preferred, warrants, ADRs
+            # or bad check digits. Not a candidate company, and Spark's
+            # build_company_holders_df does not produce a row for it either.
+            continue
+        holders_prev = holders.get((previous_quarter(quarter), cik))
+        count = holders[(quarter, cik)]
         out.append(
             FundBuyingRow(
                 quarter=quarter,
                 cik=cik,
-                cusip=row.cusip,
-                ticker=row.ticker,
-                holders=row.holders,
+                cusip=label.cusip if label is not None else None,
+                ticker=label.ticker if label is not None else None,
+                holders=count,
                 holders_prev=holders_prev,
-                holder_growth=holder_growth(row.holders, holders_prev),
-                in_universe_lakehouse=in_universe_lakehouse(
-                    row.category, row.cik, row.title_of_class, row.check_digit_ok, holders_prev
+                holder_growth=holder_growth(count, holders_prev),
+                in_universe_lakehouse=company_in_universe_lakehouse(
+                    True, holders_prev, rules.min_prior_holders
                 ),
+                n_cusips=sum(1 for row in rows if row.eligible),
+                holders_rule=rules.holders_rule,
             )
         )
     return out
 
 
-def thresholds_by_quarter(rows: Sequence[FundBuyingRow]) -> Dict[str, Optional[float]]:
-    """The 80th percentile of growth per quarter, over the ranked set only."""
+def thresholds_by_quarter(
+    rows: Sequence[FundBuyingRow], percentile: float
+) -> Dict[str, Optional[float]]:
+    """The growth percentile per quarter, over the ranked set only."""
     growths: Dict[str, List[float]] = {}
     for row in rows:
         if row.in_universe_lakehouse and row.holder_growth is not None:
             growths.setdefault(row.quarter, []).append(row.holder_growth)
     return {
-        quarter: percentile_cont(values, FUND_BUYING_PERCENTILE)
+        quarter: percentile_cont(values, percentile)
         for quarter, values in growths.items()
     }
+
+
+def missing_previous_quarters(
+    output_quarters: Iterable[str],
+    available_quarters: Iterable[str],
+    history_starts_at: Optional[str] = None,
+) -> List[str]:
+    """Quarters we are about to write whose previous quarter is not in the input.
+
+    Growth, the ">= 10 holders last quarter" floor and therefore the whole
+    universe flag all read last quarter's holder count. When last quarter is
+    not in the batch -- rebuilding a single quarter, or a quarter whose id_map
+    has not been built -- all three come out NULL, and ``write_gold``'s
+    ``replaceWhere`` would overwrite a good partition with that. The job stops
+    instead of writing it (Tianrun's review of PR #52, 11/22).
+
+    ``history_starts_at`` is the earliest quarter the input can ever have. The
+    quarter before it does not exist, so a missing previous there is expected
+    rather than a mistake.
+    """
+    available = set(available_quarters)
+    missing: List[str] = []
+    for quarter in sorted(set(output_quarters)):
+        if previous_quarter(quarter) in available:
+            continue
+        if history_starts_at is not None and quarter <= history_starts_at:
+            continue
+        missing.append(quarter)
+    return missing
 
 
 # --- Table names and layout ----------------------------------------------
@@ -663,19 +853,34 @@ def primary_titles_df(stock_df):
     )
 
 
-def build_holders_df(spark, holding_df, accessions: Sequence[str], id_map_df):
-    """(quarter, CUSIP) -> how many funds held it, plus the id_map join.
+def stock_holdings_df(spark, holding_df, accessions: Sequence[str]):
+    """The holding rows that count: stock only, usable CUSIP, public that day.
 
-    Only stock holdings (spec 3.2: ``SSHPRNAMTTYPE = 'SH'`` and no PUTCALL),
-    only filings that were public on the event day, and ``countDistinct`` on
-    the filer CIK rather than a row count -- one fund can report the same CUSIP
-    on several rows, for different managers or voting authority.
+    Spec 3.2: ``SSHPRNAMTTYPE = 'SH'`` and no PUTCALL, and only filings that
+    were already public on the event day.
+
+    Split out of ``build_holders_df`` because D10 rule A needs the rows
+    themselves. Deduplicating funds across a company's share classes cannot be
+    done from the per-CUSIP counts -- by then the fund that held both GOOG and
+    GOOGL has already been counted twice.
     """
     from pyspark.sql import functions as F
 
-    stock = holding_df.where(
+    return holding_df.where(
         F.col("is_stock_holding") & F.col("cusip_format_ok") & F.col("cusip").isNotNull()
     ).join(F.broadcast(effective_df(spark, accessions)), on="accession_number", how="inner")
+
+
+def build_holders_df(spark, stock_df, id_map_df):
+    """(quarter, CUSIP) -> how many funds held it, plus the id_map join.
+
+    ``countDistinct`` on the filer CIK rather than a row count -- one fund can
+    report the same CUSIP on several rows, for different managers or voting
+    authority.
+    """
+    from pyspark.sql import functions as F
+
+    stock = stock_df
 
     counts = stock.groupBy("quarter", "cusip").agg(
         F.countDistinct("fund_cik").alias("holders"),
@@ -691,62 +896,161 @@ def build_holders_df(spark, holding_df, accessions: Sequence[str], id_map_df):
         # id_map is ~5-10k rows per quarter against millions of holding rows:
         # broadcast it rather than shuffle both sides.
         .join(F.broadcast(id_map_df), on=["quarter", "cusip"], how="left")
+        # upper() before the match, and lower() on the category: the Python
+        # rules fold case (``title_looks_non_common`` upper-cases, and
+        # ``security_in_universe`` lower-cases and strips), so matching the raw
+        # column here would disagree with them. A title written "Preferred
+        # Stock" rather than "PREFERRED STOCK" would be read as common stock
+        # and, under rule A, counted into the company's holders
+        # (Tianrun's review of PR #52, 11/22).
         .withColumn(
             "title_looks_non_common",
-            F.coalesce(F.col("title_of_class").rlike(non_common_title_regex()), F.lit(False)),
+            F.coalesce(
+                F.upper(F.col("title_of_class")).rlike(non_common_title_regex()), F.lit(False)
+            ),
         )
+        .withColumn("_category", F.lower(F.trim(F.col("category"))))
         .withColumn(
             "in_universe_lakehouse",
             (
-                (F.col("category") == F.lit(CATEGORY_COMMON))
+                (F.col("_category") == F.lit(CATEGORY_COMMON))
                 | (
-                    (F.col("category") == F.lit(CATEGORY_UNKNOWN))
+                    (F.col("_category") == F.lit(CATEGORY_UNKNOWN))
                     & F.col("cik").isNotNull()
                     & (~F.col("title_looks_non_common"))
                 )
             )
             & F.col("cusip_check_digit_ok"),
         )
+        .drop("_category")
     )
 
 
-def build_fund_buying_df(spark, holders_df, quarters: Sequence[str]):
-    """(quarter, issuer CIK): primary CUSIP, holders, growth, 80th percentile.
+def build_company_holders_df(spark, stock_df, holders_df):
+    """D10 rule A: distinct funds per (quarter, issuer CIK) over every eligible CUSIP.
 
-    The quarters are matched on ``cik``, never on ``cusip``: a reverse split
-    gives a company a new CUSIP, and matching on it would read as a ~100% drop
-    (spec 3.2).
+    Not the sum of the per-CUSIP counts, and not the biggest of them: a fund
+    that reports two share classes of the same company must count once. So the
+    holding rows are joined back to the eligible (quarter, CUSIP) -> issuer
+    rows and counted with ``countDistinct`` on the fund CIK -- the same thing
+    ``combine_distinct_funds`` does in Python.
+
+    Each quarter joins its own quarter's id_map, because ``holders_df`` was
+    built that way, so a company that remapped between quarters is compared
+    with itself (spec 2, D10 v4).
+    """
+    from pyspark.sql import functions as F
+
+    eligible = holders_df.where(
+        F.col("in_universe_lakehouse") & F.col("cik").isNotNull()
+    ).select("quarter", "cusip", "cik")
+
+    return (
+        stock_df.join(F.broadcast(eligible), on=["quarter", "cusip"], how="inner")
+        .groupBy("quarter", "cik")
+        .agg(
+            F.countDistinct("fund_cik").alias("holders"),
+            F.countDistinct("cusip").alias("n_cusips"),
+            F.count(F.lit(1)).alias("holding_rows"),
+            F.sum("value_usd").alias("value_usd"),
+        )
+    )
+
+
+def company_label_df(holders_df):
+    """One readable CUSIP per (quarter, issuer): the eligible one most funds hold.
+
+    A label for reading the table. See ``label_security``: no number is
+    computed from it, and the backtest picks the security it prices itself
+    (D10 rule B, PR #56).
     """
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
-    with_cik = holders_df.where(F.col("cik").isNotNull())
     ordering = Window.partitionBy("quarter", "cik").orderBy(
         F.col("holders").desc(), F.col("cusip").asc()
     )
-    primary = (
-        with_cik.withColumn("rank", F.row_number().over(ordering))
-        .where(F.col("rank") == 1)
-        .drop("rank")
+    return (
+        holders_df.where(F.col("in_universe_lakehouse") & F.col("cik").isNotNull())
+        .withColumn("_rank", F.row_number().over(ordering))
+        .where(F.col("_rank") == 1)
+        .select("quarter", "cik", "cusip", "ticker", "category", "title_of_class", "needs_review")
     )
 
-    previous = primary.select(
+
+def build_fund_buying_df(
+    spark,
+    company_df,
+    label_df,
+    quarters: Sequence[str],
+    rules: SignalRules,
+    history_starts_at: Optional[str] = None,
+):
+    """(quarter, issuer CIK): holders, growth, the percentile, and the label.
+
+    ``company_df`` comes from ``build_company_holders_df`` and must already
+    cover each output quarter *and* the quarter before it; the guard below
+    stops the run rather than write NULL growth over a good partition. The
+    quarters are matched on ``cik``, never on ``cusip``: a reverse split gives
+    a company a new CUSIP, and matching on it would read as a ~100% drop
+    (spec 3.2).
+
+    Only ``quarters`` come out. The extra previous quarters in ``company_df``
+    are there to be counted against, not to be rewritten.
+    """
+    from pyspark.sql import functions as F
+
+    available = sorted(
+        row["quarter"] for row in company_df.select("quarter").distinct().collect()
+    )
+    missing = missing_previous_quarters(quarters, available, history_starts_at)
+    if missing:
+        raise ValueError(
+            "no previous quarter to compare against for {}. Growth, the >= {} "
+            "holders floor and in_universe_lakehouse would all be NULL, and a "
+            "partial write would replace good partitions with that. Rebuild "
+            "with {} included, or pass history_starts_at when the input really "
+            "does begin there. Input has: {}.".format(
+                ", ".join(missing),
+                rules.min_prior_holders,
+                ", ".join(sorted({previous_quarter(q) for q in missing})),
+                ", ".join(available) or "no quarters",
+            )
+        )
+
+    previous = company_df.select(
         F.col("quarter").alias("prev_quarter"),
         F.col("cik"),
         F.col("holders").alias("holders_prev"),
+    )
+    previous_label = label_df.select(
+        F.col("quarter").alias("prev_quarter"),
+        F.col("cik"),
         F.col("cusip").alias("cusip_prev"),
     )
+
     joined = (
-        primary.join(F.broadcast(quarter_pairs_df(spark, quarters)), on="quarter", how="left")
+        # inner, not left: this is what restricts the output to `quarters`
+        # while company_df still carries the previous quarters to count.
+        company_df.join(F.broadcast(quarter_pairs_df(spark, quarters)), on="quarter", how="inner")
+        .join(label_df, on=["quarter", "cik"], how="left")
         .join(previous, on=["prev_quarter", "cik"], how="left")
+        .join(previous_label, on=["prev_quarter", "cik"], how="left")
         .withColumn(
             "holder_growth",
             F.when(F.col("holders_prev") > 0, F.col("holders") / F.col("holders_prev") - 1.0),
         )
         .withColumn(
+            # company_df only has companies with at least one eligible CUSIP,
+            # so the security conditions are already met here; what is left of
+            # the lakehouse universe is D2. coalesce because holders_prev is
+            # NULL for a company that was not held at all last quarter.
             "in_universe_lakehouse",
-            F.col("in_universe_lakehouse") & (F.col("holders_prev") >= F.lit(MIN_PRIOR_HOLDERS)),
+            F.coalesce(
+                F.col("holders_prev") >= F.lit(rules.min_prior_holders), F.lit(False)
+            ),
         )
+        .withColumn("holders_rule", F.lit(rules.holders_rule))
     )
 
     # Exact percentile, not percentile_approx: the signal is "strictly greater
@@ -755,7 +1059,7 @@ def build_fund_buying_df(spark, holders_df, quarters: Sequence[str]):
         joined.where(F.col("in_universe_lakehouse") & F.col("holder_growth").isNotNull())
         .groupBy("quarter")
         .agg(
-            F.expr("percentile(holder_growth, {})".format(FUND_BUYING_PERCENTILE)).alias(
+            F.expr("percentile(holder_growth, {})".format(rules.growth_percentile)).alias(
                 "holder_growth_p80_lakehouse"
             )
         )
@@ -779,6 +1083,8 @@ def build_fund_buying_df(spark, holders_df, quarters: Sequence[str]):
             "category",
             "title_of_class",
             "holders",
+            "holders_rule",
+            "n_cusips",
             "prev_quarter",
             "cusip_prev",
             "holders_prev",
@@ -799,10 +1105,18 @@ def write_gold(spark, df, full_name: str, quarters: Optional[Sequence[str]] = No
     Same shape as Silver's writer: partitioned by ``quarter``; a full rebuild
     overwrites, a partial one replaces only the quarters it rebuilt, so the
     other 50 stay put.
+
+    ``mergeSchema`` on the partial path: ``replaceWhere`` does not carry
+    ``overwriteSchema``, so the first partial run after a column is added
+    (``holders_rule``, ``n_cusips``) fails on an existing table without it.
     """
     writer = df.write.format("delta").partitionBy(PARTITION_COLUMN)
     if quarters and spark.catalog.tableExists(full_name):
-        writer = writer.mode("overwrite").option("replaceWhere", replace_where_quarters(quarters))
+        writer = (
+            writer.mode("overwrite")
+            .option("replaceWhere", replace_where_quarters(quarters))
+            .option("mergeSchema", "true")
+        )
     else:
         writer = writer.mode("overwrite").option("overwriteSchema", "true")
     writer.saveAsTable(full_name)
