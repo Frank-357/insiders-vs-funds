@@ -305,9 +305,9 @@ PUBLISH_COLUMNS: Tuple[str, ...] = ("_run_id", "_published_at_utc")
 def add_publish_columns(df, run_id: str, published_at_utc: str):
     """Stamp the run onto every row before it is written out.
 
-    This is what makes "newest run wins" a plain ``QUALIFY ROW_NUMBER() OVER
-    (... ORDER BY _run_id DESC)`` in ``10_gold_publish.sql`` rather than a
-    regex over ``METADATA$FILENAME``.
+    This is what makes "newest run wins" a plain ``WHERE _RUN_ID = (SELECT
+    MAX(_RUN_ID) ...)`` in ``10_gold_publish.sql`` rather than a regex over
+    ``METADATA$FILENAME``. ``_run_id`` is a UTC timestamp, so MAX is newest.
     """
     from pyspark.sql import functions as F
 

@@ -252,6 +252,7 @@ USE SCHEMA INSIDERS.OPS;
 
 CREATE TABLE IF NOT EXISTS GOLD_PUBLISH_LOG (
   run_id          VARCHAR       NOT NULL,   -- the Databricks run that produced the files
+                                              -- ('unknown' only if neither side named one)
   table_name      VARCHAR       NOT NULL,   -- gold table, as spark/jobs/publish_gold.py names it
   rows_expected   NUMBER(38,0),             -- from the manifest on GCS
   rows_loaded     NUMBER(38,0),             -- in INSIDERS.STAGING after this run
@@ -260,20 +261,28 @@ CREATE TABLE IF NOT EXISTS GOLD_PUBLISH_LOG (
   PRIMARY KEY (run_id, table_name, checked_at_utc)
 ) COMMENT = 'CLO-56: Databricks Gold -> Snowflake row counts (snowflake/10_gold_publish.sql)';
 
+-- Same comparison as section 5, deliberately: rows AND run. Counting rows
+-- alone would log MATCH for a table whose COPY never arrived, because STAGING
+-- still holds the previous run and the row count has not moved -- while
+-- section 5, which does compare the run, printed DIFF for it. FULL OUTER so a
+-- table that is in one side and not the other is a logged DIFF rather than a
+-- missing line (Tianrun's review of PR #53, 11/21).
 INSERT INTO GOLD_PUBLISH_LOG (run_id, table_name, rows_expected, rows_loaded, result, checked_at_utc)
 WITH LOADED AS (
-  SELECT 'thirteenf_holders_by_cusip' AS TABLE_NAME, COUNT(*) AS ROWS_LOADED
+  SELECT 'thirteenf_holders_by_cusip' AS TABLE_NAME, COUNT(*) AS ROWS_LOADED,
+         MAX(_RUN_ID) AS RUN_ID
   FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP
   UNION ALL
-  SELECT 'thirteenf_fund_buying', COUNT(*) FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING
+  SELECT 'thirteenf_fund_buying', COUNT(*), MAX(_RUN_ID)
+  FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING
 )
-SELECT m.RUN_ID,
-       m.TABLE_NAME,
+SELECT COALESCE(m.RUN_ID, l.RUN_ID, 'unknown'),
+       COALESCE(m.TABLE_NAME, l.TABLE_NAME),
        m.ROWS_EXPECTED,
        l.ROWS_LOADED,
-       IFF(l.ROWS_LOADED = m.ROWS_EXPECTED, 'MATCH', 'DIFF'),
+       IFF(l.ROWS_LOADED = m.ROWS_EXPECTED AND l.RUN_ID = m.RUN_ID, 'MATCH', 'DIFF'),
        CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
 FROM INSIDERS.RAW.GOLD_MANIFEST m
-JOIN LOADED l ON l.TABLE_NAME = m.TABLE_NAME;
+FULL OUTER JOIN LOADED l ON l.TABLE_NAME = m.TABLE_NAME;
 
 SELECT * FROM GOLD_PUBLISH_LOG ORDER BY checked_at_utc DESC, table_name LIMIT 10;
