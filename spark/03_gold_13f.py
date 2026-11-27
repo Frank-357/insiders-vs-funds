@@ -215,8 +215,15 @@ with timer("read silver filings", note="driver side, all quarters") as stage:
     stage.rows = len(filings)
 print("{} filing(s) read".format(format(len(filings), ",")))
 
+# An event date for every quarter the filings cover, not just the ones being
+# built: resolve_amendments refuses a mapping that leaves a quarter out, so
+# that a caller cannot silently resolve one over every filing ever made
+# (CLO-53, Tianrun's review of PR #51). Reading all the filings is deliberate
+# -- a quarter's amendments can sit in any data set file.
+ALL_EVENT_DATES = gold.event_dates(sorted({f.quarter for f in filings if f.quarter}))
+
 with timer("resolve amendments as of event day", note="spec 3.2 + section 4") as stage:
-    resolutions = silver.resolve_amendments(filings, as_of=EVENT_DATES)
+    resolutions = silver.resolve_amendments(filings, as_of=ALL_EVENT_DATES)
     accessions = gold.effective_accessions(resolutions)
     stage.rows = len(accessions)
 print("{} filing(s) were public and effective on their event day".format(format(len(accessions), ",")))
