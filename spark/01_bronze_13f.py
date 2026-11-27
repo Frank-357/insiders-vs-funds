@@ -107,6 +107,25 @@ print("manifest has {} staged table(s) over {} period(s): {}".format(
 ))
 
 entries = bronze.select_tables(entries_all, periods=PERIODS, tables=TABLES)
+
+# A ragged row would be read into the wrong columns and still be counted, so
+# section 5 would report MATCH. Stop here, where nothing has been written yet.
+ragged = bronze.ragged_entries(entries)
+if ragged:
+    raise AssertionError(
+        "{} staged table(s) have rows whose field count differs from the "
+        "header: {}. Spark would shift those values into the wrong columns and "
+        "still count the right number of rows, and Snowflake's COPY refuses the "
+        "same files. Re-stage them (ingestion/sec_stage.py prints the same "
+        "warning) before loading Bronze.".format(
+            len(ragged),
+            ", ".join(
+                "{}/{} ({} row(s))".format(e.period, e.table, format(e.ragged_rows, ","))
+                for e in ragged
+            ),
+        )
+    )
+
 plan = bronze.load_plan(entries, CATALOG, SCHEMA, VOLUME_ROOT)
 display(spark.createDataFrame(plan))
 

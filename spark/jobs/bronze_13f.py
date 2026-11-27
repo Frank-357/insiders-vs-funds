@@ -100,6 +100,10 @@ class StagedTable:
     rows: int
     gcs_uri: str
     sha256: str
+    # Data rows whose field count differs from the header, counted by
+    # ingestion/sec_stage.py when the file was staged. Defaults to 0 for
+    # manifest lines written before the field existed.
+    ragged_rows: int = 0
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -134,9 +138,28 @@ def parse_staged_manifest(text: str) -> List[StagedTable]:
                 # object path, which is enough to trace a row back to its file.
                 gcs_uri=str(record.get("gcs_uri") or staged_blob(record["period"], record["table"])),
                 sha256=str(record.get("sha256") or ""),
+                ragged_rows=int(record.get("ragged_rows") or 0),
             )
         )
     return sorted(entries, key=lambda entry: entry.key)
+
+
+def ragged_entries(entries: Iterable[StagedTable]) -> List[StagedTable]:
+    """The staged tables whose field count did not match their header.
+
+    The row-count check at the end of the notebook cannot see these: Spark
+    reads a short row by filling the missing fields with NULL and a long one
+    by dropping the extra fields, so the row count matches either way and the
+    values are silently shifted into the wrong columns. Snowflake refuses the
+    whole file instead (``01_raw_copy.sql`` leaves ON_ERROR at its default
+    ABORT_STATEMENT), and Bronze is supposed to be the same bytes as RAW.
+
+    ``READ_OPTIONS`` sets FAILFAST so the read itself raises, but by then the
+    download has run and earlier periods are already written. This is the same
+    answer in the plan, before anything is written (Tianrun's review of PR #50,
+    11/21).
+    """
+    return [entry for entry in entries if entry.ragged_rows]
 
 
 def periods_in(entries: Iterable[StagedTable]) -> List[str]:
@@ -237,6 +260,14 @@ def replace_where(period: str) -> str:
 # ending in one swallows the delimiter or the newline after it. That is exactly
 # the kind of drift the row-count check is there to catch, so avoid it here.
 # An empty string is how Spark spells "no such character" (it reads it as NUL).
+#
+# FAILFAST, not PERMISSIVE, for the same parity: PERMISSIVE pads a short row
+# with NULLs and drops a long row's extra fields, so a row whose field count is
+# wrong keeps the row count right and shifts its values one column over -- the
+# one kind of drift the manifest check at the end cannot see. Snowflake aborts
+# the COPY instead (01_raw_copy.sql leaves ON_ERROR at ABORT_STATEMENT, and
+# ERROR_ON_COLUMN_COUNT_MISMATCH is on by default), so FAILFAST is what makes
+# Bronze the same bytes as RAW (Tianrun's review of PR #50, 11/21).
 READ_OPTIONS: Mapping[str, str] = {
     "sep": "\t",
     "header": "true",
@@ -244,7 +275,7 @@ READ_OPTIONS: Mapping[str, str] = {
     "quote": "",
     "escape": "",
     "multiLine": "false",
-    "mode": "PERMISSIVE",
+    "mode": "FAILFAST",
     "encoding": "UTF-8",
 }
 

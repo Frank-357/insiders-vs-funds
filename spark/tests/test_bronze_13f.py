@@ -25,6 +25,7 @@ from jobs.bronze_13f import (
     load_plan,
     mismatches,
     parse_staged_manifest,
+    ragged_entries,
     periods_in,
     qualified_name,
     replace_where,
@@ -152,6 +153,33 @@ def test_parse_staged_manifest_says_which_line_is_bad():
         parse_staged_manifest(text)
 
 
+def test_parse_staged_manifest_carries_the_ragged_row_count():
+    text = manifest_text(manifest_line(Q3, "INFOTABLE", 9, ragged_rows=2))
+    assert parse_staged_manifest(text)[0].ragged_rows == 2
+
+
+def test_a_manifest_line_from_before_the_field_existed_reads_as_zero():
+    line = json.dumps({"source": "13f", "period": Q3, "table": "INFOTABLE", "rows": 3})
+    assert parse_staged_manifest(line + "\n")[0].ragged_rows == 0
+
+
+def test_ragged_entries_names_only_the_files_that_cannot_be_trusted():
+    # The row-count check in section 5 cannot see a ragged row: Spark pads a
+    # short one with NULLs and truncates a long one, so the count still
+    # matches while the values sit in the wrong columns.
+    text = manifest_text(
+        manifest_line(Q3, "SUBMISSION", 5),
+        manifest_line(Q3, "INFOTABLE", 9, ragged_rows=2),
+    )
+    bad = ragged_entries(parse_staged_manifest(text))
+    assert [(entry.table, entry.ragged_rows) for entry in bad] == [("INFOTABLE", 2)]
+
+
+def test_ragged_entries_is_empty_when_every_file_is_clean():
+    text = manifest_text(manifest_line(Q3, "SUBMISSION", 5), manifest_line(Q3, "INFOTABLE", 9))
+    assert ragged_entries(parse_staged_manifest(text)) == []
+
+
 def test_periods_in_is_sorted_and_unique():
     entries = entries_for((Q3, "INFOTABLE", 1), (Q2, "INFOTABLE", 1), (Q3, "SUBMISSION", 1))
     assert periods_in(entries) == [Q2, Q3]
@@ -251,6 +279,14 @@ def test_read_options_disable_quoting_and_escaping():
     assert READ_OPTIONS["header"] == "true"
     assert READ_OPTIONS["inferSchema"] == "false"  # Bronze keeps every column a string
     assert READ_OPTIONS["multiLine"] == "false"
+
+
+def test_read_options_refuse_a_row_whose_field_count_is_wrong():
+    # PERMISSIVE would pad or truncate it and the manifest count would still
+    # say MATCH, with the values one column over. Snowflake aborts the COPY on
+    # the same file (01_raw_copy.sql keeps ON_ERROR = ABORT_STATEMENT and
+    # ERROR_ON_COLUMN_COUNT_MISMATCH), and Bronze is meant to be those bytes.
+    assert READ_OPTIONS["mode"] == "FAILFAST"
 
 
 # --- the row-count check --------------------------------------------------
