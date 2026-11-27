@@ -310,7 +310,7 @@ text(1330, 849, "53 row checks: file → RAW → STAGING → MART", 13, "#aab3cc
 text(1330, 867, "+ 1 trading-calendar check", 13, "#aab3cc", "400", "middle")
 snowflake(1250, 917, 15, "#7cc8ff")
 text(1340, 925, "Snowflake", 23, "#ffffff", "700", "middle")
-chip(1330, 959, "BUILT", "2025Q3 · moving to a new account")
+chip(1330, 959, "BUILT", "2025Q3 · reloaded Nov 26")
 
 # ---------------------------------------------------------------- Streamlit (monitor)
 add('<g transform="translate(1668,312) skewY(-9.5)">')
