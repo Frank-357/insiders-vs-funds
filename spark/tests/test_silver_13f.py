@@ -19,11 +19,16 @@ import pytest
 
 from ingestion.id_map.sources import cusip_check_digit_ok as id_map_check_digit_ok
 from jobs.bronze_13f import bronze_table_name as bronze_module_table_name
+from jobs import silver_13f
 from jobs.silver_13f import (
     AMOUNT_TYPE_PRINCIPAL,
     AMOUNT_TYPE_SHARES,
+    CUSIP_SIDE_FIELDS,
     FILING_COLUMNS,
+    FILING_SIDE_FIELDS,
     HOLDING_COLUMNS,
+    INFOTABLE_FIELDS,
+    INFOTABLE_RENAMES,
     NEW_HOLDINGS,
     RESTATEMENT,
     ROLE_ADDITIVE,
@@ -38,6 +43,7 @@ from jobs.silver_13f import (
     RowCheck,
     bronze_name,
     bronze_table_name,
+    cache_if_supported,
     check_rows,
     cusip_as_filed,
     cusip_check_digit_ok,
@@ -48,6 +54,7 @@ from jobs.silver_13f import (
     filing_from_bronze,
     filing_rows,
     format_rows,
+    infotable_name_clashes,
     is_amendment_filing,
     is_option,
     is_stock_holding,
@@ -58,6 +65,8 @@ from jobs.silver_13f import (
     normalize_put_call,
     parse_sec_date,
     principal_of,
+    quarters_for_periods,
+    SPARK_RULE_PAIRS,
     quarter_label,
     replace_where_quarters,
     resolve_amendments,
@@ -600,3 +609,230 @@ def test_format_rows_reports_both_statuses():
     assert "1,301,988" in report and "-1" in report and "DIFF" in report
     assert "1 table(s), 0 MATCH, 1 DIFF" in report
     assert format_rows([]) == "0 table(s) built"
+
+
+# --- What the joins would make ambiguous ----------------------------------
+
+
+def test_nothing_a_join_adds_shares_a_name_with_bronze_infotable():
+    """Spark folds case, so Bronze's CUSIP and the lookup's cusip are one name.
+
+    Every reference to either is then ambiguous and the whole write fails
+    (Tianrun's review of PR #51, 11/21). The rename in INFOTABLE_RENAMES is
+    what keeps them apart; this is the test that notices the next time a
+    column is added to one of the two join sides.
+    """
+    assert infotable_name_clashes() == []
+
+
+def test_the_clash_check_would_have_caught_the_cusip_collision(monkeypatch):
+    monkeypatch.setattr(silver_13f, "INFOTABLE_RENAMES", {})
+    assert infotable_name_clashes() == ["cusip"]
+
+
+def test_the_join_sides_only_name_columns_the_silver_tables_have():
+    for column in FILING_SIDE_FIELDS:
+        assert column in FILING_COLUMNS
+    for column in CUSIP_SIDE_FIELDS:
+        assert column in HOLDING_COLUMNS
+    # value_multiplier is the one joined column that is not written out: it is
+    # read to turn VALUE into value_usd and then dropped.
+    carried = set(FILING_SIDE_FIELDS) - {"value_multiplier"}
+    assert carried <= set(HOLDING_COLUMNS)
+    assert "CUSIP" in INFOTABLE_FIELDS   # the one that has to be renamed
+
+
+# --- A partial run names quarters, it does not narrow the input -----------
+
+
+def rows_for(pairs):
+    """(quarter, source period) pairs as filing_rows-shaped dicts."""
+    return [{"quarter": quarter, "_source_period": period} for quarter, period in pairs]
+
+
+def test_no_periods_means_rebuild_everything():
+    assert quarters_for_periods(rows_for([("2025Q2", "a")]), None) is None
+    assert quarters_for_periods(rows_for([("2025Q2", "a")]), []) is None
+
+
+def test_a_period_names_every_quarter_its_filings_touch():
+    rows = rows_for([
+        ("2025Q3", "01sep2025-30nov2025"),
+        ("2025Q2", "01sep2025-30nov2025"),   # a late filing or an amendment
+        ("2025Q2", "01jun2025-31aug2025"),
+        ("2025Q1", "01mar2025-31may2025"),
+    ])
+    assert quarters_for_periods(rows, ["01sep2025-30nov2025"]) == ["2025Q2", "2025Q3"]
+
+
+def test_the_quarter_pulled_in_late_is_rebuilt_whole():
+    """The bug this replaces: 2025Q2 was rewritten from the new file alone.
+
+    `replaceWhere quarter IN ('2025Q2')` deletes the quarter and writes back
+    only what was selected, so the rows that came from the previous data set
+    file were dropped. Naming the quarter and rebuilding it from all of Bronze
+    is the fix; here that means 2025Q2 is in the list, and the caller then
+    feeds it every 2025Q2 filing, not just the one from the new file.
+    """
+    rows = rows_for([
+        ("2025Q2", "01jun2025-31aug2025"),
+        ("2025Q2", "01sep2025-30nov2025"),
+    ])
+    quarters = quarters_for_periods(rows, ["01sep2025-30nov2025"])
+    assert quarters == ["2025Q2"]
+    kept = [row for row in rows if row["quarter"] in set(quarters)]
+    assert len(kept) == 2   # both files' rows, not only the selected one
+
+
+def test_a_period_no_filing_came_from_names_no_quarter():
+    rows = rows_for([("2025Q2", "01jun2025-31aug2025")])
+    assert quarters_for_periods(rows, ["typo"]) == []
+
+
+def test_filings_with_no_quarter_cannot_name_one():
+    rows = rows_for([(None, "01sep2025-30nov2025")])
+    assert quarters_for_periods(rows, ["01sep2025-30nov2025"]) == []
+
+
+# --- is_amendment: the warehouse counts it per row ------------------------
+
+
+def test_row_is_amendment_is_false_on_a_plain_original():
+    resolved = resolve_amendments([original("0000000001-25-000001")])
+    assert resolved["0000000001-25-000001"].row_is_amendment is False
+
+
+def test_only_the_added_filing_marks_its_own_rows_as_an_amendment():
+    """Tianrun's example, PR #51 review 11/21.
+
+    The original A reported Y, a later NEW HOLDINGS B reported X. In MART,
+    BOOLOR_AGG runs per (fund, CUSIP, quarter): (F, Y) is FALSE and (F, X) is
+    TRUE. holding_is_amendment is one value for the whole (fund, quarter), so
+    it is TRUE on both -- which is the right answer to a different question.
+    """
+    base = original("0000000001-25-000001", filed="14-NOV-2025")
+    added = new_holdings("0000000001-25-000002", filed="20-NOV-2025")
+    resolved = resolve_amendments([base, added])
+
+    assert resolved["0000000001-25-000001"].holding_is_amendment is True
+    assert resolved["0000000001-25-000002"].holding_is_amendment is True
+
+    assert resolved["0000000001-25-000001"].row_is_amendment is False
+    assert resolved["0000000001-25-000002"].row_is_amendment is True
+
+
+def test_a_restatement_marks_every_row_it_brought():
+    resolved = resolve_amendments([
+        original("0000000001-25-000001", filed="14-NOV-2025"),
+        restatement("0000000001-25-000002", filed="20-NOV-2025"),
+    ])
+    assert resolved["0000000001-25-000002"].row_is_amendment is True
+    # The superseded original brings no rows, but if it is ever read, the
+    # base it points at is a restatement, so the warehouse would say TRUE.
+    assert resolved["0000000001-25-000001"].row_is_amendment is True
+
+
+def test_both_amendment_columns_reach_the_tables():
+    filings = [original("0000000001-25-000001")]
+    row = filing_rows(filings, resolve_amendments(filings))[0]
+    assert row["holding_is_amendment"] is False
+    assert row["row_is_amendment"] is False
+    assert "row_is_amendment" in FILING_COLUMNS
+    assert "row_is_amendment" in HOLDING_COLUMNS
+
+
+# --- as_of with a quarter missing from the mapping ------------------------
+
+
+def test_a_quarter_missing_from_the_as_of_mapping_is_an_error():
+    """Silently resolving it over every filing would look like a real answer.
+
+    The case: Gold reaches back to the previous quarter and passes event dates
+    for the output quarters only (Tianrun's review of PR #51, 11/21).
+    """
+    filings = [
+        original("0000000001-25-000001", filed="14-NOV-2025", period="30-SEP-2025"),
+        original("0000000001-25-000002", filed="14-AUG-2025", period="30-JUN-2025"),
+    ]
+    with pytest.raises(KeyError, match="2025Q2"):
+        resolve_amendments(filings, as_of={"2025Q3": date(2025, 11, 14)})
+
+
+def test_a_single_date_still_covers_every_quarter():
+    filings = [
+        original("0000000001-25-000001", filed="14-NOV-2025", period="30-SEP-2025"),
+        original("0000000001-25-000002", filed="14-AUG-2025", period="30-JUN-2025"),
+    ]
+    resolved = resolve_amendments(filings, as_of=date(2025, 9, 1))
+    assert roles(resolved) == {
+        "0000000001-25-000001": ROLE_NOT_YET_VISIBLE,
+        "0000000001-25-000002": ROLE_BASE,
+    }
+
+
+def test_a_filing_with_no_readable_quarter_does_not_need_a_cutoff():
+    filings = [original("0000000001-25-000001", filed="14-NOV-2025", period="")]
+    resolved = resolve_amendments(filings, as_of={"2025Q3": date(2025, 11, 14)})
+    assert resolved["0000000001-25-000001"].role == ROLE_BASE
+
+
+# --- cache() is not everywhere --------------------------------------------
+
+
+class FakeDf(object):
+    def __init__(self, raises=False):
+        self.raises = raises
+        self.cached = False
+
+    def cache(self):
+        if self.raises:
+            raise RuntimeError("DataFrame caching is not supported on this compute")
+        self.cached = True
+        return self
+
+
+def test_cache_is_used_where_the_runtime_has_it():
+    df = FakeDf()
+    assert cache_if_supported(df) is df
+    assert df.cached is True
+
+
+def test_a_runtime_without_cache_keeps_going(capsys):
+    """Databricks serverless, which Free Edition is all of, may refuse it."""
+    df = FakeDf(raises=True)
+    assert cache_if_supported(df, "filings") is df
+    assert df.cached is False
+    assert "cache() not available" in capsys.readouterr().out
+
+
+# --- Rule 4 exists twice; keep the two copies in step ---------------------
+
+
+def test_every_tested_rule_names_the_spark_expression_that_replaces_it():
+    """The tests above run the Python; Databricks runs the Spark expressions.
+
+    This does not prove the two agree -- that needs pyspark in CI, which is a
+    separate decision. It does fail the moment one side is edited and the
+    other is not, which is the failure Tianrun pointed at (PR #51 review,
+    11/21: "测试测的是没被调用的那一份").
+    """
+    import inspect
+
+    source = inspect.getsource(silver_13f.build_holding_df)
+    for rule, expression in SPARK_RULE_PAIRS.items():
+        assert hasattr(silver_13f, rule), rule
+        assert expression in source, "{}: build_holding_df no longer contains {}".format(
+            rule, expression
+        )
+
+
+def test_neither_side_spells_sh_or_prn_as_a_literal():
+    """One constant, two readers: that is what makes the pairs above checkable."""
+    import inspect
+
+    source = inspect.getsource(silver_13f.build_holding_df)
+    assert "'SH'" not in source and '"SH"' not in source
+    assert "'PRN'" not in source and '"PRN"' not in source
+    assert AMOUNT_TYPE_SHARES == "SH"
+    assert AMOUNT_TYPE_PRINCIPAL == "PRN"
+
