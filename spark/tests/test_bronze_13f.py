@@ -7,7 +7,9 @@ notebook; the options that matter for row counts are pinned in
 test_read_options_disable_quoting_and_escaping.
 """
 
+import hashlib
 import json
+import os
 
 import pytest
 
@@ -26,6 +28,8 @@ from jobs.bronze_13f import (
     mismatches,
     parse_staged_manifest,
     ragged_entries,
+    sha256_of,
+    volume_copy_is_current,
     periods_in,
     qualified_name,
     replace_where,
@@ -263,6 +267,85 @@ def test_load_columns_cannot_collide_with_a_sec_column():
     # SEC's own column names are bare uppercase; the load columns are prefixed.
     assert all(name.startswith("_") for name in LOAD_COLUMNS)
     assert "_source_period" in LOAD_COLUMNS  # the partition column write_bronze uses
+
+
+# --- reusing what is already in the volume --------------------------------
+
+
+def sha256_of_bytes(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def staged(tmp_path, body, sha256="abc123"):
+    """A file in a fake volume plus the manifest line that describes it."""
+    target = tmp_path / "INFOTABLE.tsv.gz"
+    target.write_bytes(body)
+    entry = parse_staged_manifest(
+        manifest_text(manifest_line(Q3, "INFOTABLE", 9, sha256=sha256))
+    )[0]
+    return str(target), entry
+
+
+def test_sha256_of_matches_hashlib(tmp_path):
+    body = b"a" * (1024 * 1024 + 7)  # more than one chunk
+    target = tmp_path / "f.gz"
+    target.write_bytes(body)
+    assert sha256_of(str(target)) == hashlib.sha256(body).hexdigest()
+
+
+def test_a_file_that_is_not_there_is_not_current(tmp_path):
+    _, entry = staged(tmp_path, b"x")
+    assert volume_copy_is_current(str(tmp_path / "nope.gz"), entry, 1) is False
+
+
+def test_the_same_bytes_are_reused(tmp_path):
+    body = b"hello"
+    target, entry = staged(tmp_path, body, sha256=sha256_of_bytes(body))
+    assert volume_copy_is_current(target, entry, len(body)) is True
+
+
+def test_a_restaged_file_of_the_same_length_is_downloaded_again(tmp_path):
+    # The bug size alone cannot see: the table was corrected, came back the
+    # same number of bytes, and the run would write last week's rows while
+    # stamping _source_sha256 with this week's digest.
+    old, new = b"12345", b"54321"
+    target, entry = staged(tmp_path, old, sha256=sha256_of_bytes(new))
+    assert len(old) == len(new)
+    assert volume_copy_is_current(target, entry, len(new)) is False
+
+
+def test_a_manifest_line_without_a_digest_still_falls_back_to_size(tmp_path):
+    body = b"hello"
+    target = tmp_path / "INFOTABLE.tsv.gz"
+    target.write_bytes(body)
+    line = json.dumps({"source": "13f", "period": Q3, "table": "INFOTABLE", "rows": 3})
+    entry = parse_staged_manifest(line + "\n")[0]
+    assert entry.sha256 == ""
+    assert volume_copy_is_current(str(target), entry, len(body)) is True
+    assert volume_copy_is_current(str(target), entry, len(body) + 1) is False
+
+
+# --- the notebook must not ask for permissions the key does not have ------
+
+
+def test_the_notebook_does_not_call_bucket_exists():
+    """GET bucket needs storage.buckets.get; databricks-gcs has objectViewer.
+
+    The client raises on the 403 instead of returning False, so this one line
+    stopped the first real run in cell 1, dry run included. It survived two
+    reviews before being removed (Tianrun's review of PR #50, 11/21 and
+    11/28), hence a test rather than a comment.
+    """
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "01_bronze_13f.py"
+    )
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, start=1):
+            code = line.split("#", 1)[0]
+            assert "bucket.exists()" not in code, (
+                "01_bronze_13f.py:{} calls bucket.exists(), which 403s with "
+                "objectViewer; use an object GET instead".format(number)
+            )
 
 
 # --- reader options -------------------------------------------------------

@@ -20,7 +20,9 @@ duplicated) rows rather than that the download was short.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -142,6 +144,44 @@ def parse_staged_manifest(text: str) -> List[StagedTable]:
             )
         )
     return sorted(entries, key=lambda entry: entry.key)
+
+
+CHUNK_BYTES = 1024 * 1024  # same as ingestion/sec_stage.py, which wrote the digest
+
+
+def sha256_of(path: str) -> str:
+    """The digest of a file on disk, read a chunk at a time."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def volume_copy_is_current(path: str, entry: StagedTable, blob_size: Optional[int]) -> bool:
+    """Whether the file already in the volume is the file the manifest names.
+
+    By digest where the manifest has one. Size alone says nothing useful: a
+    table re-staged after a correction usually comes back the same length, and
+    the run would then write last week's bytes to Delta while stamping
+    ``_source_sha256`` with this week's value -- a row that cannot be traced
+    back to the file it actually came from (Tianrun's review of PR #50, 11/21
+    and 11/28). sec_stage.py digests the .tsv.gz it uploads, which is the same
+    file this downloads, and it writes gzip with mtime=0 so staging the same
+    member twice is byte-identical.
+
+    Manifest lines written before the field existed fall back to the size, the
+    old behaviour: there is nothing better to compare, and re-downloading every
+    file every run is not the answer either.
+    """
+    if not os.path.exists(path):
+        return False
+    if entry.sha256:
+        return sha256_of(path) == entry.sha256
+    return blob_size is not None and os.path.getsize(path) == blob_size
 
 
 def ragged_entries(entries: Iterable[StagedTable]) -> List[StagedTable]:

@@ -85,7 +85,12 @@ gcs = storage.Client.from_service_account_info(_key_info)
 del _key_info  # not printed, not kept in the notebook state
 
 bucket = gcs.bucket(BUCKET_NAME)
-print("bucket ok:", bucket.exists())
+# No bucket.exists() here. It sends GET bucket, which needs storage.buckets.get,
+# and databricks-gcs has roles/storage.objectViewer, which does not include it;
+# the client raises on the 403 rather than returning False, so the very first
+# real run would stop in this cell -- dry run included (Tianrun's review of PR
+# #50, 11/21). Section 2's manifest_blob.exists() is an object GET, which
+# objectViewer does cover, and it is the connectivity check.
 
 # COMMAND ----------
 
@@ -155,7 +160,7 @@ for entry in entries:
                 BUCKET_NAME, bronze.staged_blob(entry.period, entry.table)
             )
         )
-    if os.path.exists(target) and os.path.getsize(target) == blob.size:
+    if bronze.volume_copy_is_current(target, entry, blob.size):
         print("skip     {}/{} (already in the volume)".format(entry.period, entry.table))
         continue
     print("download {}/{} ({} bytes)".format(entry.period, entry.table, format(blob.size, ",")))
