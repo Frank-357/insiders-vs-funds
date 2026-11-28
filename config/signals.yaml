@@ -12,6 +12,9 @@
 #   持有机构数改成所有合格普通股合起来、按基金 CIK 去重；回测取价固定用上季持有机构数最多的那只。
 #   check-in 时（CLO-71）看过 2025Q3 的收益，但这次改动的理由是信号的含义（公司层面），不是收益；
 #   两种规则的收益没有比较过。旧规则 most_held_cusip 留作稳健性检验（CLO-73）。
+# v4 收尾（11/27，PR #55 Xinran 的 review）：版本号不变，规则和门槛数值都没变。只挪了一个键：
+#   universe.multi_class.robustness → 顶层 robustness_checks.multi_class，值不变（most_held_cusip）。
+#   这样 multi_class 下只剩主结果的规则，校验这一节键的代码不用为它特判。
 
 version: 4
 
@@ -52,7 +55,7 @@ universe:                         # 新增
     tie_break: [prior_quarter_value_usd, cusip]  # 平局：上季持有总市值大的，再按 CUSIP 字母序
     tie_break_order: [desc, asc]                 # 和 tie_break 一一对应：市值从大到小，CUSIP 升序
     no_entry_price: next_candidate               # 选中的那只入场日没价就换下一只，都没价就不进回测
-    robustness: most_held_cusip                  # v3 的旧规则（单只股票的持有数），只做稳健性检验（CLO-73）
+                                                 # 只放主结果的规则。v3 旧规则的稳健性检验在 robustness_checks.multi_class
   require_entry_price: true       # 只要求入场日有价，不要求整个窗口有价（防幸存者偏差）
 
 backtest:                         # 新增
@@ -69,12 +72,17 @@ returns:                          # 新增
   return_type: simple_buy_and_hold
   exit_price_lookback_days: 5     # 出场日没价，往前最多找 5 个交易日
   delisting: truncate             # 主结果截断【D5】
-  delisting_return_sensitivity: [-0.30, -1.00]  # 敏感性检验用的退市收益
+  delisting_return_sensitivity: [-0.30, -1.00]  # 敏感性检验用的退市收益（不进主结果；其他稳健性检验见 robustness_checks）
 
 benchmark:                        # 新增
   ticker: SPY
   excess_return: difference       # 股票收益 − SPY 收益，同一入场日和出场日
-  robustness: universe_equal_weight  # 同一季度 universe 等权平均
+  robustness: universe_equal_weight  # 第二种基准（稳健性）：同一季度 universe 等权平均。和 robustness_checks.multi_class 无关
+
+robustness_checks:                # v4 收尾新增：只做稳健性检验、不进主结果的规则。算主结果的代码不读这一节
+  multi_class: most_held_cusip    # D10 的 v3 旧规则（每家公司只看一只股票的持有数），对照 universe.multi_class（CLO-73）
+                                  # 原来是 universe.multi_class.robustness。benchmark.robustness、
+                                  # returns.delisting_return_sensitivity 这次没挪，还在原处
 
 reporting:                        # 新增
   min_cell_n: 30                  # 少于 30 只列 n，不报 t 值【D7】
