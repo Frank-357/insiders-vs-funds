@@ -230,7 +230,7 @@ erDiagram
 - **按 spec 3.2 建**：
   - 只用 `13F-HR`（含 combination report），不用 `13F-NT`；只算 `SSHPRNAMTTYPE = 'SH'`、`PUTCALL` 为空的行
   - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来；比最晚那份 RESTATEMENT 早交的 `NEW HOLDINGS` 不算，同一天交的按 accession number 分先后；只有 `NEW HOLDINGS`、没有原件和 RESTATEMENT 时，最早那份当 base；`13F-HR/A` 或 `ISAMENDMENT = Y` 都算更正版（spec 3.2）
-  - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表按 CUSIP 数 `DISTINCT fund_cik`
+  - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表按公司数 `DISTINCT fund_cik`：这家公司所有合格普通股的 CUSIP 合起来，按 `fund_cik` 去重（spec 第 2 节 D10 v4 规则 A）
   - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一
   - 这张表是"持有机构数"的**唯一来源**。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，不能拿来算信号
 - **谁产出**：check-in 是 CLO-60 · Tianrun（GCS 上 2025-06-30、2025-09-30 两期，`01jun2025-31aug2025`、`01sep2025-30nov2025` 两个文件）；M2 来自 Databricks Gold（CLO-54 / CLO-56 · Xinran）
@@ -266,9 +266,9 @@ erDiagram
 - **grain**：**一家公司 × 一个季度**。所有候选的公司季度都在，不只是被标记的，2×2 四个组才比得了
 - **主键**：`(issuer_cik, quarter)`
 - **主要列**：
-  - 股票范围：`primary_cusip`（多类股取上季度持有机构最多的那只，spec 第 2 节）、`ticker`、`in_universe`、`exclude_reason`（不在范围里的原因，比如 `adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`、`bad_check_digit`、`no_entry_price`）
+  - 股票范围：`primary_cusip`（回测取价用的那只：上季度合格普通股里能对上 ticker、上季持有机构最多的那只，规则 B，spec 第 2 节 D10 v4；持有数不按它数）、`ticker`、`in_universe`、`exclude_reason`（不在范围里的原因，比如 `adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`、`bad_check_digit`（D9 v4：校验位不对只排除那只 CUSIP，公司本身不排除；只有上季度去掉这些 CUSIP 后没有合格普通股剩下，公司才带这个原因）、`no_entry_price`）
   - 高管：`n_insider_sellers`、`insider_signal_date`（凑满第 3 个人的那份申报日，只作参考）、`is_insider_selling`
-  - 基金：`n_holders`、`n_holders_prev`（都从 `fact_fund_holding` 数，本季和上季各用自己季度的主 CUSIP，按 CIK 配对）、`holder_growth_pct`（小数，0.15 = +15%）、`holder_growth_pctile`、`is_fund_buying`（增长率严格大于本季度 universe 的 `PERCENTILE_CONT(0.80)`）
+  - 基金：`n_holders`、`n_holders_prev`（都从 `fact_fund_holding` 数：这家公司所有合格普通股合起来，按 `fund_cik` 去重，D10 v4 规则 A；每个季度用那个季度有效的 id_map 归到发行公司 CIK，再按 CIK 配对）、`holder_growth_pct`（小数，0.15 = +15%）、`holder_growth_pctile`、`is_fund_buying`（增长率严格大于本季度 universe 的 `PERCENTILE_CONT(0.80)`）
   - `event_date`（= 季度末 + 45 天，非交易日顺延，所有股票一样）、`cell`（`sell_buy` / `sell_nobuy` / `nosell_buy` / `nosell_nobuy`）、`config_version`、`passes_health_screen`（M2，可以为空）
 - **规则**：全部按 spec 第 2–4 节，门槛从 `OPS.signal_config` 取
 - **谁产出**：CLO-60 · Tianrun（"一个季度的信号查询能跑出来"）
