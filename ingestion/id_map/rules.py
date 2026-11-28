@@ -131,7 +131,8 @@ def category(f: Figi, prn_share: float = 0.0, title_13f: str | None = None) -> s
         return "adr"
     if "Pfd" in st2 or "Preferred" in st:
         return "preferred"
-    if "Warrant" in st or "Right" in st:
+    # OpenFIGI calls warrants 'Equity WRT' (securityType2 'Warrant'); CLO-116 found 27 in 2025Q3 as common.
+    if "Warrant" in st or "Right" in st or "WRT" in st or st2 in ("Warrant", "Right"):
         return "warrant_right"
     return "common"
 

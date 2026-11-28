@@ -153,6 +153,19 @@ def test_categories():
     assert rules.category(rules.figi_info({"data": [L("AAPL", "US")]}, None)) == "common"
 
 
+def test_warrants_are_not_common():
+    # CLO-116: 27 warrants (ticker XXXXW, 13F title '*W EXP ...') were 'common' in 2025Q3, because
+    # OpenFIGI's securityType for them is 'Equity WRT', which has no 'Warrant' in it.
+    def cat(st, st2):
+        return rules.category(rules.figi_info({"data": [L("ABCDW", "US", st, st2)]}, None), 0.0, "*W EXP 12/31/2030")
+    assert cat("Equity WRT", "Warrant") == "warrant_right"
+    assert cat("Equity WRT", "") == "warrant_right"          # securityType alone is enough
+    assert cat("", "Warrant") == "warrant_right"             # securityType2 alone is enough
+    assert cat("", "Right") == "warrant_right"
+    assert cat("Common Stock", "Common Stock") == "common"   # no collateral damage
+    assert cat("REIT", "REIT") == "common"
+
+
 def test_pit_ticker_table_handles_reuse_and_redomicile():
     f = pd.DataFrame({
         "ACCESSION_NUMBER": list("abcdefg"),
