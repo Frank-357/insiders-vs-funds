@@ -330,20 +330,23 @@ CREATE OR REPLACE TABLE ID_MAP (
   cik_name         VARCHAR,
   name_sim         NUMBER(4,3),
   needs_review     BOOLEAN     NOT NULL,
+  check_digit_ok   BOOLEAN,                -- CUSIP check digit is valid (spec D9); MART does not use it yet (05_mart.sql)
   figi_name        VARCHAR,
   security_type    VARCHAR,
   composite_figi   VARCHAR(12),
   holders          NUMBER(38,0),           -- filings holding it, incl. PRN; not the signal's holder count (data_model.md)
   n_infotable_rows NUMBER(38,0),           -- "rows" in the file
   value            NUMBER(38,0),
+  ticker_source    VARCHAR(16),            -- how ticker was found: resolved, figi_format, cik_form4, figi, cik_sec (CLO-49)
   PRIMARY KEY (cusip, quarter)
 ) COMMENT = 'CUSIP -> CIK -> ticker per quarter, from staged/id_map (CLO-49)';
 
 INSERT INTO ID_MAP
 SELECT TRIM(QUARTER), UPPER(TRIM(CUSIP)), UPPER(TRIM(CUSIP6)), LPAD(NULLIF(TRIM(CIK), ''), 10, '0'),
        NULLIF(UPPER(TRIM(TICKER)), ''), CATEGORY, METHOD, NAME_13F, TITLE_13F, CIK_NAME,
-       TO_NUMBER(NAME_SIM, 4, 3), TO_BOOLEAN(NEEDS_REVIEW), FIGI_NAME, SECURITY_TYPE, NULLIF(TRIM(COMPOSITE_FIGI), ''),
-       TO_NUMBER(HOLDERS, 38, 0), TO_NUMBER("ROWS", 38, 0), TO_NUMBER(VALUE, 38, 0)
+       TO_NUMBER(NAME_SIM, 4, 3), TO_BOOLEAN(NEEDS_REVIEW), TO_BOOLEAN(CHECK_DIGIT_OK),
+       FIGI_NAME, SECURITY_TYPE, NULLIF(TRIM(COMPOSITE_FIGI), ''),
+       TO_NUMBER(HOLDERS, 38, 0), TO_NUMBER("ROWS", 38, 0), TO_NUMBER(VALUE, 38, 0), TICKER_SOURCE
 FROM INSIDERS.RAW.ID_MAP_V1
 QUALIFY _FILE_LAST_MODIFIED = MAX(_FILE_LAST_MODIFIED) OVER (PARTITION BY _SOURCE_FILE);
 
