@@ -521,8 +521,17 @@ class Resolution:
         (fund, quarter) -- is TRUE as soon as anything was added.
 
         Keeping both: ``holding_is_amendment`` answers "was this quarter
-        amended at all", this one reproduces MART row for row, which is what
+        amended at all", this one is the same rule MART applies, which is what
         CLO-67 reconciles against (Tianrun's review of PR #51, 11/21).
+
+        "The same rule" is not "the same answer on the written table".
+        ``write_silver`` resolves with ``as_of=None`` -- every filing Bronze
+        has -- while MART's ``sub`` CTE keeps only the filings dated on or
+        before the event day (``snowflake/05_mart.sql:289``). A RESTATEMENT
+        filed after the event day changes which filing is the base, so the two
+        sides disagree on rows that are both correct. To compare them row for
+        row, resolve again with the event dates first, the way
+        ``spark/03_gold_13f.py`` does (Tianrun's review of PR #51, 11/27).
         """
         return self.base_is_restatement or self.role == ROLE_ADDITIVE
 
@@ -977,18 +986,35 @@ CUSIP_SIDE_FIELDS: Tuple[str, ...] = (
 )
 
 
-def infotable_name_clashes() -> List[str]:
+# The aliases the two joins bring in. They are not in either list above, so
+# only a Bronze column of the same name could collide with them.
+JOIN_KEY_ALIASES: Tuple[str, ...] = ("_acc", "_cusip_key")
+
+
+def infotable_name_clashes(bronze_columns: Optional[Iterable[str]] = None) -> List[str]:
     """Column names a join would make ambiguous, case-folded like Spark does.
 
     Empty is the only acceptable answer; ``spark/tests/test_silver_13f.py``
-    asserts it, and ``build_holding_df`` refuses to run otherwise. The join
-    keys (``_acc``, ``_cusip_key``) are aliases, not members of either list,
-    so they cannot show up here.
+    asserts it, and ``build_holding_df`` refuses to run otherwise.
+
+    With no argument this is the check the test suite can run: the SEC fields
+    in ``INFOTABLE_FIELDS``, with ``INFOTABLE_RENAMES`` applied. That list is
+    written by hand, so ``build_holding_df`` passes the DataFrame's real
+    columns instead -- Bronze's INFOTABLE also carries the ``_source_file`` /
+    ``_source_period`` / ``_source_sha256`` / ``_loaded_at_utc`` that
+    ``bronze_13f.py`` adds, and the SEC can add a column to the data set
+    without anyone here noticing (Tianrun's review of PR #51, 11/27). Pass the
+    columns *after* renaming: that is the frame the joins actually see.
     """
-    bronze = {
-        INFOTABLE_RENAMES.get(name, name).lower() for name in INFOTABLE_FIELDS
-    }
-    joined = [name.lower() for name in FILING_SIDE_FIELDS + CUSIP_SIDE_FIELDS]
+    if bronze_columns is None:
+        bronze_columns = [
+            INFOTABLE_RENAMES.get(name, name) for name in INFOTABLE_FIELDS
+        ]
+    bronze = {str(name).lower() for name in bronze_columns}
+    joined = [
+        name.lower()
+        for name in FILING_SIDE_FIELDS + CUSIP_SIDE_FIELDS + JOIN_KEY_ALIASES
+    ]
     return sorted({name for name in joined if name in bronze})
 
 
@@ -1113,14 +1139,6 @@ def build_holding_df(spark, infotable, filing_df, cusip_df):
         """Bronze has '' where the warehouse has NULL (it reads every column as text)."""
         return F.when(F.trim(column) == F.lit(""), None).otherwise(F.trim(column))
 
-    clashes = infotable_name_clashes()
-    if clashes:  # pragma: no cover -- the test suite fails first
-        raise AssertionError(
-            "these column names exist on both sides of the join and Spark folds "
-            "case, so every reference to them would be ambiguous: {}. Rename "
-            "them in INFOTABLE_RENAMES.".format(", ".join(clashes))
-        )
-
     filing_side = filing_df.select(
         F.col("accession_number").alias("_acc"), *FILING_SIDE_FIELDS
     )
@@ -1136,6 +1154,21 @@ def build_holding_df(spark, infotable, filing_df, cusip_df):
     rows = rows.withColumn(
         "_cusip_as_filed", F.upper(blank_to_null(F.col(INFOTABLE_RENAMES["CUSIP"])))
     )
+
+    # Against the real frame, not INFOTABLE_FIELDS: this is the one check that
+    # sees Bronze's own _source_* columns and anything the SEC added to the
+    # data set since that list was written.
+    clashes = infotable_name_clashes(rows.columns)
+    if clashes:
+        raise AssertionError(
+            "these column names exist on both sides of the join and Spark folds "
+            "case, so every reference to them would be ambiguous: {}. Rename the "
+            "Bronze side in INFOTABLE_RENAMES, or stop carrying the name on the "
+            "join side (FILING_SIDE_FIELDS / CUSIP_SIDE_FIELDS).".format(
+                ", ".join(clashes)
+            )
+        )
+
     rows = rows.join(F.broadcast(filing_side), F.col("ACCESSION_NUMBER") == F.col("_acc"), "left")
     rows = rows.join(
         F.broadcast(cusip_side), F.col("_cusip_as_filed").eqNullSafe(F.col("_cusip_key")), "left"

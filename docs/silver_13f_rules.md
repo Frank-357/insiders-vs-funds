@@ -90,6 +90,18 @@ WHERE is_effective AND is_stock_holding
 GROUP BY fund_cik, cusip, quarter
 ```
 
+> **这段 SQL 照搬会多出一批不是错误的 DIFF**（11/27 Tianrun 在 PR #51 上提的）。两边的**规则**一样，但看到的**申报范围**不一样：写进 Silver 这张表时用的是 `as_of=None`（Bronze 里有的全部申报，见本节上面那段），而仓库的 `sub` 只取申报日 ≤ 事件日的申报（`snowflake/05_mart.sql:289`）。
+>
+> 所以只要有在事件日之后才交的 `RESTATEMENT` 或 `NEW HOLDINGS`，两边挑的 base、合进来的申报就不同，`is_effective` 和 `row_is_amendment` 都会跟着不同——**这两边都是对的**，只是回答的不是同一个问题。
+>
+> 要逐行对账，先按事件日重新解析一次，再比，像 Gold 那样（`spark/03_gold_13f.py:223-226`）：
+>
+> ```python
+> resolutions = silver.resolve_amendments(filings, as_of=gold.event_dates(quarters))
+> ```
+>
+> 不想重新解析的话，就只比那些"最晚一份申报也在事件日之前"的（机构, 季度），其余的单独列出来，别当成错误。
+
 **测试**：`test_a_restatement_replaces_the_original`、`test_new_holdings_filed_before_the_restatement_is_not_added_again`、`test_same_day_filings_are_ordered_by_accession_number`、`test_only_new_holdings_and_nothing_else_makes_the_earliest_one_the_base`、`test_a_lone_orphan_new_holdings_is_counted_once_not_twice`、`test_an_amendment_with_a_blank_or_unknown_type_is_neither_base_nor_addition`、`test_as_of_hides_filings_that_were_not_public_yet` 等。
 
 ## 3. CUSIP：9 位大写

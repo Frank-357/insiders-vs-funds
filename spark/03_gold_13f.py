@@ -257,7 +257,13 @@ id_map_df = None
 for quarter in BUILD_QUARTERS:
     one = gold.read_id_map(spark, gold.id_map_volume_file(VOLUME_ROOT, quarter), quarter)
     id_map_df = one if id_map_df is None else id_map_df.unionByName(one)
-id_map_df = id_map_df.cache()
+# silver.cache_if_supported, not .cache(): Databricks serverless only has
+# DataFrame caching from environment version 5 with a Public Preview turned on,
+# and Free Edition is serverless only, so a bare .cache() can end the run on the
+# very workspace this notebook is for. Nothing below needs the cache to be
+# right; it only saves recomputing (Tianrun's review of PR #51, 11/27 -- Silver
+# was changed in that PR and Gold was left behind).
+id_map_df = silver.cache_if_supported(id_map_df, "id_map")
 print("id_map rows:", format(id_map_df.count(), ","))
 
 # COMMAND ----------
@@ -265,11 +271,15 @@ print("id_map rows:", format(id_map_df.count(), ","))
 holding_df = holding_all.where(holding_all["quarter"].isin(BUILD_QUARTERS))
 
 with timer("stock holdings", note="SH only, effective on the event day") as stage:
-    stock_df = gold.stock_holdings_df(spark, holding_df, accessions).cache()
+    stock_df = silver.cache_if_supported(
+        gold.stock_holdings_df(spark, holding_df, accessions), "stock holdings"
+    )
     stage.rows = stock_df.count()
 
 with timer("holders by cusip", note="countDistinct(fund_cik), id_map broadcast") as stage:
-    holders_df = gold.build_holders_df(spark, stock_df, id_map_df).cache()
+    holders_df = silver.cache_if_supported(
+        gold.build_holders_df(spark, stock_df, id_map_df), "holders by cusip"
+    )
     stage.rows = holders_df.count()
 print("{} (quarter, CUSIP) row(s)".format(format(holders_df.count(), ",")))
 
@@ -291,14 +301,19 @@ with timer("write holders", note="partitioned by quarter") as stage:
 from pyspark.sql import functions as _F  # noqa: E402
 
 with timer("holders by company", note="rule A: distinct funds over all classes") as stage:
-    company_df = gold.build_company_holders_df(spark, stock_df, holders_df).cache()
+    company_df = silver.cache_if_supported(
+        gold.build_company_holders_df(spark, stock_df, holders_df), "holders by company"
+    )
     stage.rows = company_df.count()
-label_df = gold.company_label_df(holders_df).cache()
+label_df = silver.cache_if_supported(gold.company_label_df(holders_df), "labels")
 
 with timer("fund buying", note="matched on cik, exact percentile") as stage:
-    buying_df = gold.build_fund_buying_df(
-        spark, company_df, label_df, QUARTERS, RULES, HISTORY_STARTS_AT
-    ).cache()
+    buying_df = silver.cache_if_supported(
+        gold.build_fund_buying_df(
+            spark, company_df, label_df, QUARTERS, RULES, HISTORY_STARTS_AT
+        ),
+        "fund buying",
+    )
     stage.rows = buying_df.count()
 
 with timer("write fund buying", note="partitioned by quarter") as stage:
