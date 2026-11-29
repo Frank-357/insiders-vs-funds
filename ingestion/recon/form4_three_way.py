@@ -53,8 +53,8 @@ def file_values(z: zipfile.ZipFile) -> dict[str, Decimal]:
     names = {n.upper(): n for n in z.namelist()}
     out: dict[str, Decimal] = {}
     for t in PARTS:
-        df = pd.read_csv(z.open(names[f"{t}.TSV"]), sep="\t", dtype=str, quoting=3, keep_default_na=False,
-                         na_values=[""])
+        # same quoting as load_dataset.read_zip, so both sides read the file the same way
+        df = pd.read_csv(z.open(names[f"{t}.TSV"]), sep="\t", dtype=str, keep_default_na=False, na_values=[""])
         out[t] = Decimal(len(df))
         if t in SHARE_TABLES:
             out[f"{t} (shares)"] = sum((Decimal(v) for v in df.TRANS_SHARES.dropna()), Decimal(0))

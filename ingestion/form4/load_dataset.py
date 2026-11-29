@@ -114,7 +114,9 @@ def read_zip(z: zipfile.ZipFile) -> dict[str, pd.DataFrame]:
     out = {}
     for t in TABLES:
         n = names.get(f"{t}.TSV")
-        out[t] = (pd.read_csv(z.open(n), sep="\t", dtype=str, quoting=3, keep_default_na=False, na_values=[""])
+        # Default CSV quoting, not quoting=3: SEC wraps any value that contains `"` in quotes and doubles the
+        # inner ones, e.g. "... LLC (""HH"")". quoting=3 kept the wrapper, so a 255-char signature became 258.
+        out[t] = (pd.read_csv(z.open(n), sep="\t", dtype=str, keep_default_na=False, na_values=[""])
                   if n else pd.DataFrame(columns=["ACCESSION_NUMBER"]))
         out[t]["ACCESSION_NUMBER"] = out[t]["ACCESSION_NUMBER"].str.strip()
     return out

@@ -111,6 +111,26 @@ def test_dataset_uri_has_the_quarter_folder():
     assert L.dataset_uri("b", "2017q1") == "gs://b/raw/form345/2017q1/2017q1_form345.zip"
 
 
+def test_read_zip_unquotes_sec_csv_quoting():
+    # 2017q4: a 255-char signature with ("HH") in it. SEC writes it wrapped in quotes with the inner quotes
+    # doubled; read with quoting=3 it came back as 258 chars and overflowed signature_name VARCHAR(255).
+    sig = '/s/ Laurie D. Medley on behalf of Hamlet Holdings LLC ("HH") '
+    sig += "x" * (255 - len(sig))
+    on_file = '"' + sig.replace('"', '""') + '"'
+    b = io.BytesIO()
+    src = _zip()
+    with zipfile.ZipFile(b, "w") as z:
+        for n in src.namelist():
+            if n != "OWNER_SIGNATURE.tsv":
+                z.writestr(n, src.read(n))
+        z.writestr("OWNER_SIGNATURE.tsv", _tsv(["ACCESSION_NUMBER", "OWNERSIGNATURENAME", "OWNERSIGNATUREDATE"],
+                                               [["0000320193-25-000071", on_file, "31-JUL-2025"]]))
+    got = L.read_zip(zipfile.ZipFile(io.BytesIO(b.getvalue())))["OWNER_SIGNATURE"]
+    assert len(got) == 1
+    assert got.OWNERSIGNATURENAME[0] == sig and len(got.OWNERSIGNATURENAME[0]) == 255
+    assert got.OWNERSIGNATUREDATE[0] == "31-JUL-2025"
+
+
 def _two_filings_zip():
     """_zip() with a second accession, so one load can have two outcomes."""
     t = L.read_zip(_zip())
