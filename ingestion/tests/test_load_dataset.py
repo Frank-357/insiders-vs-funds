@@ -112,8 +112,9 @@ def test_dataset_uri_has_the_quarter_folder():
 
 
 def test_read_zip_unquotes_sec_csv_quoting():
-    # 2017q4: a 255-char signature with ("HH") in it. SEC writes it wrapped in quotes with the inner quotes
+    # 2017q4: a 254-char signature with ("HH") in it. SEC writes it wrapped in quotes with the inner quotes
     # doubled; read with quoting=3 it came back as 258 chars and overflowed signature_name VARCHAR(255).
+    # Padded here to 255, the column's limit.
     sig = '/s/ Laurie D. Medley on behalf of Hamlet Holdings LLC ("HH") '
     sig += "x" * (255 - len(sig))
     on_file = '"' + sig.replace('"', '""') + '"'
