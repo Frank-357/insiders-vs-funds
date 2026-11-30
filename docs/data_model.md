@@ -169,6 +169,8 @@ erDiagram
 - **主要列**：`name`、`ticker`（都是申报上写的）
 - **跟踪的列**：`name`、`ticker`。名字和 ticker 会变（FB → META），按时间点 join 要用当时的版本
 - **历史从哪来**【Q7】：Cloud SQL 的 `company` 只存当前值，所以历史从每份申报上写的 `issuer_name_as_filed`、`issuer_ticker_as_filed` 按申报日排出来。名字先规范化（大写、去标点），免得只是写法不同就多出一个版本
+- **ticker 先清理**（CLO-62）：去掉两边的括号和引号（`(SIRI)`），去掉前后的交易所标记（`NYSE: KRC`、`NTIP-NYSE`），`NONE`、`N/A` 这类占位写法变成空。其余照申报原样，多个股票类别写在一起的（`LEN, LEN.B`）也不拆。STAGING 里的 `issuer_ticker_as_filed` 不动
+- **例子**：Meta（CIK `0001326801`）在 2017–2025 的数据集里是 `Facebook Inc / FB` → 2021-10-28 起 `Meta Platforms, Inc. / FB`（改名）→ 2022-06-09 起 `Meta Platforms, Inc. / META`（换 ticker）
 - **谁产出**：CLO-60（check-in）· CLO-62（真正的 SCD2 历史，M2）· Tianrun
 - **谁在用**：所有信号、app、MCP
 
@@ -177,7 +179,7 @@ erDiagram
 - **grain**：一个申报人（owner CIK）的一个版本
 - **主键**：`insider_sk`；自然键 `owner_cik`
 - **跟踪的列**：只有 `name`
-- **职位不放这里**【Q6】：职位跟着每份申报存在桥表里。同一个人可能同时在两家公司任职，职位是"人 × 公司 × 申报"的属性，Cloud SQL 的 `filing_owner` 也是这么建的
+- **职位不放这里**【Q6】：职位跟着每份申报存在桥表里。同一个人可能同时在两家公司任职，职位是"人 × 公司 × 申报"的属性，Cloud SQL 的 `filing_owner` 也是这么建的。所以"从 VP 升成 CEO"看 `bridge_filing_owner.officer_title` 按申报日排，两段都在
 - **谁产出**：CLO-60 / CLO-62 · Tianrun
 - **谁在用**：桥表、公司时间线页面（CLO-82）、MCP
 
@@ -317,7 +319,7 @@ WHERE t.issuer_cik = '0000320193' AND t.quarter = '2025Q3'
 | 表 | check-in（11/14 前，只有 2025Q3） | M2（全部历史） |
 | -- | -- | -- |
 | `dim_date`、`dim_fund` | ✅ | 不变 |
-| `dim_company`、`dim_insider`、`dim_security` | ✅ 有 SCD2 的列，但只有一个季度，基本每个只有一个版本 | 真正的历史版本（CLO-62，FB → META 能看到两个版本）；`dim_security` 换成 id_map v2（CLO-50） |
+| `dim_company`、`dim_insider`、`dim_security` | ✅ 有 SCD2 的列，但只有一个季度，基本每个只有一个版本 | 真正的历史版本（CLO-62：每次从全部历史重算版本，按代理键 MERGE，信息变了就多一行、上一行收尾；FB → META 能看到两个版本）；`dim_security` 换成 id_map v2（CLO-50） |
 | `fact_insider_txn` + 桥表 | ✅ 交易日在 2025Q3，来自 GCS 上的 SEC 数据集；4/A 用简化版处理（见上） | 2018Q1 → 2025Q3 全部，来源换成 Cloud SQL 同步（CLO-47），MERGE（CLO-61） |
 | `fact_fund_holding` | ✅ 2025-06-30、2025-09-30 两期，GCS 直接进 Snowflake | 2017Q4 起全部（2018Q1 要和上季度比），来自 Databricks Gold |
 | `fact_daily_price` | ✅ universe 里的 ticker + SPY，2025-07-01 → 2026-08-07 | 2018-05-01 起全部 |

@@ -22,12 +22,20 @@
 -- is committed. Surrogate keys are deterministic MD5s (Q1), so a recomputed row keeps its key. MART
 -- tables are CREATE IF NOT EXISTS (LIKE their _NEW), so a column change needs DROP TABLE and a re-run.
 --
--- check-in simplifications, also listed in Linear CLO-60:
---   * dim_security holds one id_map quarter (2025Q3); its version starts on that quarter's first
---     day, so 2025Q2 holdings have no point-in-time security_sk. Signals join 13F to id_map by CUSIP.
---   * dim_security.check_digit_ok is NULL until the id_map is re-run with that column (CLO-49).
---   * dim_company / dim_insider history comes from 5 (company) or 2 (owners) Form 3/4/5 data sets,
---     and the ticker is kept as filed (NONE, N/A, "NYSE: KRC" ...); normalizing it is CLO-62.
+-- SCD2 (CLO-62): dim_company, dim_insider and dim_security keep one row per version (valid_from,
+-- valid_to exclusive, is_current, hash_diff of the tracked columns). Versions are recomputed from the
+-- whole history on every run and MERGEd on the surrogate key (section 7): a change adds a row and
+-- closes the one before it (its valid_to / is_current are updated); nothing is overwritten.
+--
+-- Simplifications, also listed in Linear CLO-60 / CLO-62:
+--   * dim_security has one version per run of identical id_map quarters; STAGING.ID_MAP holds the
+--     quarters 01 loaded (2025Q3 so far), so a holding before the first one has no security_sk.
+--     Signals join 13F to id_map by CUSIP.
+--   * dim_security.check_digit_ok stays NULL here (D9 is not applied yet).
+--   * dim_company's ticker is the filed ticker cleaned up (section 2): no brackets or quotes around
+--     it, no exchange label before or after it, placeholders such as NONE and N/A become NULL.
+--     Filers that write the same company differently (GOOG / GOOGL, "LEN, LEN.B" / LEN) still make
+--     versions that switch back and forth; section 9 counts them.
 --   * 4/A: linked to its original only within the loaded data sets and only when the family
 --     (issuer, form, owner set, original date) has exactly one original (data_model.md, fact_insider_txn).
 
@@ -109,15 +117,29 @@ CREATE TABLE IF NOT EXISTS DIM_DATE LIKE DIM_DATE_NEW;
 -- =====================================================================
 -- 2. dim_company (SCD2 on name, ticker) and dim_insider (SCD2 on name). History from what each
 --    filing says (Q7): one row per entity and filing day (the day's last filing wins), a new version
---    when the normalized name or the ticker changes. valid_to is exclusive; current = 9999-12-31.
+--    when the normalized name or the cleaned ticker changes. valid_to is exclusive; current = 9999-12-31.
+--    Ticker (CLO-62): the filed ticker (STAGING keeps it as filed, upper case) without brackets,
+--    parentheses or quotes around it ("(SIRI)", '"OMEX"'), without an exchange label in front
+--    ("NYSE: KRC", "NASDAQ:RMR", "(NYSE:FBC)") or behind ("NTIP-NYSE", "DYSL:OB"); then a placeholder
+--    (empty, NONE, N/A, NA, N.A., -, --) is NULL. Anything else stays as filed, lists of share classes
+--    ("LEN, LEN.B") included. On the 2017q1-2025q4 SEC data sets (1,812,771 filings) 22,302 filings
+--    end up with no ticker, and the cleanup turns 18,373 company versions into 17,397.
 -- =====================================================================
 CREATE OR REPLACE TEMPORARY TABLE DIM_COMPANY_NEW AS
-WITH daily AS (
-  SELECT issuer_cik AS cik, filing_date, issuer_name_as_filed AS name, issuer_ticker_as_filed AS ticker,
-         TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(issuer_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
+WITH filed AS (
+  SELECT issuer_cik AS cik, filing_date, accession, issuer_name_as_filed AS name,
+         TRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(issuer_ticker_as_filed,
+           '^[("[]+|[])"]+$', ''),
+           '^(NYSE|NASDAQ|AMEX|OTC|OTCBB|OTCQB|OTCQX|ASX|TSX|TSXV|CSE) *[:/;] *', ''),
+           ' *[-:/;( ] *(NYSE|NASDAQ|AMEX|OTC|OTCBB|OTCQB|OTCQX|ASX|TSX|TSXV|CSE|OB)[)]?$', '')) AS ticker_clean
   FROM INSIDERS.STAGING.FILING
   WHERE filing_date IS NOT NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY issuer_cik, filing_date ORDER BY accession DESC) = 1
+), daily AS (
+  SELECT cik, filing_date, name,
+         IFF(ticker_clean IN ('', 'NONE', 'N/A', 'NA', 'N.A.', '-', '--'), NULL, ticker_clean) AS ticker,
+         TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(name), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
+  FROM filed
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY cik, filing_date ORDER BY accession DESC) = 1
 ), versions AS (
   SELECT *, MD5(COALESCE(name_norm, '') || '|' || COALESCE(ticker, '')) AS hash_diff
   FROM daily
@@ -460,8 +482,8 @@ UNION ALL
 SELECT 'BRIDGE_FILING_OWNER', (SELECT COUNT(*) FROM INSIDERS.MART.BRIDGE_FILING_OWNER),
        'STAGING.FILING_OWNER', (SELECT COUNT(*) FROM INSIDERS.STAGING.FILING_OWNER)
 UNION ALL
-SELECT 'DIM_SECURITY', (SELECT COUNT(*) FROM INSIDERS.MART.DIM_SECURITY),
-       'STAGING.ID_MAP (one quarter, so one version per CUSIP)', (SELECT COUNT(*) FROM INSIDERS.STAGING.ID_MAP)
+SELECT 'DIM_SECURITY distinct cusip', (SELECT COUNT(DISTINCT cusip) FROM INSIDERS.MART.DIM_SECURITY),
+       'STAGING.ID_MAP distinct cusip', (SELECT COUNT(DISTINCT cusip) FROM INSIDERS.STAGING.ID_MAP)
 UNION ALL
 SELECT 'DIM_FUND', (SELECT COUNT(*) FROM INSIDERS.MART.DIM_FUND),
        'STAGING.FORM13F_SUBMISSION distinct CIK', (SELECT COUNT(DISTINCT CIK) FROM INSIDERS.STAGING.FORM13F_SUBMISSION)
@@ -510,4 +532,13 @@ UNION ALL SELECT 'report: lines flagged 10b5-1 by checkbox', COUNT_IF(tenb5_1_so
 UNION ALL SELECT 'report: lines flagged 10b5-1 by footnote or remarks', COUNT_IF(tenb5_1_source = 'footnote') FROM FACT_INSIDER_TXN
 UNION ALL SELECT 'report: fund-quarters using an amendment (RESTATEMENT base or NEW HOLDINGS added)', COUNT(DISTINCT IFF(is_amendment, fund_cik || quarter, NULL)) FROM FACT_FUND_HOLDING
 UNION ALL SELECT 'report: fund-quarters ' || quarter, COUNT(DISTINCT fund_cik) FROM FACT_FUND_HOLDING GROUP BY quarter
+UNION ALL SELECT 'report: SCD2 ' || dim || ' keys with more than one version', COUNT_IF(n > 1)
+          FROM (SELECT 'DIM_COMPANY' AS dim, cik AS k, COUNT(*) AS n FROM DIM_COMPANY GROUP BY cik
+                UNION ALL SELECT 'DIM_INSIDER', owner_cik, COUNT(*) FROM DIM_INSIDER GROUP BY owner_cik
+                UNION ALL SELECT 'DIM_SECURITY', cusip, COUNT(*) FROM DIM_SECURITY GROUP BY cusip) GROUP BY dim
+UNION ALL SELECT 'report: SCD2 ' || dim || ' versions equal to the one two before (switching back and forth)', COUNT_IF(hash_diff = h2)
+          FROM (SELECT 'DIM_COMPANY' AS dim, hash_diff, LAG(hash_diff, 2) OVER (PARTITION BY cik ORDER BY valid_from) AS h2 FROM DIM_COMPANY
+                UNION ALL SELECT 'DIM_INSIDER', hash_diff, LAG(hash_diff, 2) OVER (PARTITION BY owner_cik ORDER BY valid_from) FROM DIM_INSIDER
+                UNION ALL SELECT 'DIM_SECURITY', hash_diff, LAG(hash_diff, 2) OVER (PARTITION BY cusip ORDER BY valid_from) FROM DIM_SECURITY)
+          GROUP BY dim
 ORDER BY item;
