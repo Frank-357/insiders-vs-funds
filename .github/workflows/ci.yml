@@ -5,7 +5,7 @@
 # ingestion/tests/test_load_filing.py runs only when CLOUDSQL_TEST_DB is set.
 # Run the same checks locally:
 #   pip install ruff==0.16.3
-#   ruff check --select E9,F63,F7,F82 --extend-exclude spark .
+#   ruff check --select E9,F63,F7,F82 --extend-exclude "spark/[0-9][0-9]_*.py" .
 #   python -m pytest -q
 #   bash cloudsql/tests/test_setup_instance.sh
 name: CI
@@ -40,9 +40,11 @@ jobs:
         run: python -m pip install ruff==0.16.3
 
       # Only errors that break the code: syntax errors, undefined names, invalid comparisons.
-      # spark/ holds Databricks notebooks that use the `spark` global, which only exists there.
+      # Excluded: spark/NN_*.py, the Databricks notebooks, which use the `spark`,
+      # `dbutils` and `display` globals that only exist on a cluster. The rest of
+      # spark/ (spark/jobs/, spark/tests/) is ordinary Python and is linted (CLO-52).
       - name: ruff
-        run: ruff check --select E9,F63,F7,F82 --extend-exclude spark --output-format github .
+        run: ruff check --select E9,F63,F7,F82 --extend-exclude "spark/[0-9][0-9]_*.py" --output-format github .
 
   test:
     runs-on: ubuntu-latest
