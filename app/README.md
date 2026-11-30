@@ -1,17 +1,30 @@
-# Streamlit app (CLO-80)
+# Streamlit app (CLO-80, CLO-82)
 
-One page so far: **flagged companies this quarter**, the companies where insiders are selling while
-funds are buying (cell A of the 2×2, `cell = 'sell_buy'`), from `MART.SIGNAL_COMPANY_QUARTER WHERE
-quarter = '2025Q3' AND in_universe`. Company names come from `MART.DIM_COMPANY` (the version valid on
-the event date).
+Two pages:
+
+* **Flagged companies this quarter** (`streamlit_app.py`, CLO-80): the companies where insiders are
+  selling while funds are buying (cell A of the 2×2, `cell = 'sell_buy'`), from
+  `MART.SIGNAL_COMPANY_QUARTER WHERE quarter = '2025Q3' AND in_universe`. Company names come from
+  `MART.DIM_COMPANY` (the version valid on the event date).
+* **Company timeline** (`pages/1_Company_timeline.py`, CLO-82): pick a ticker (AMZN by default) and see
+  the company's insider sales, the number of 13F funds holding it and its stock price on one shared time
+  axis. Every point sits on the day it became public: Form 4 sales on the original filing date, a
+  quarter's 13F holder count on its 13F deadline (quarter end + 45 days, next trading day; only filings
+  made by then count). Sales are Form 4 Table I code `S` by officers and directors, 10b5-1 sales shown
+  apart; holders are distinct 13F filers over the company's eligible common CUSIPs, tied to the company
+  by the id_map version valid at the quarter end (`FACT_FUND_HOLDING.security_sk`). The rules are read
+  from `config/signals.yaml` (the AGENT role cannot read `OPS.SIGNAL_CONFIG`), so `config/` has to ship
+  with the app.
 
 | File | What it does |
 |---|---|
-| `streamlit_app.py` | The page |
+| `streamlit_app.py` | The flagged-companies page (the app's entry point) |
+| `pages/1_Company_timeline.py` | The company timeline page |
 | `db.py` | The only place that talks to Snowflake: `run_query(sql)` over `st.connection("snowflake")` |
 | `queries.py` | The SQL; no Streamlit import, tested without a connection |
+| `timeline.py` | The timeline's data shaping and its Altair chart; no Streamlit import |
 | `check.py` | The Check expander: every number on the page next to the SQL that computes it |
-| `tests/` | `test_app_queries.py` (SQL and checks), `test_app_page.py` (whole page via Streamlit's AppTest, with `db.run_query` replaced) |
+| `tests/` | `test_app_queries.py` (SQL and checks), `test_app_page.py` (whole page via Streamlit's AppTest, with `db.run_query` replaced); `test_timeline.py` and `test_timeline_page.py` the same for the timeline |
 
 ## Run it locally
 
