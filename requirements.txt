@@ -23,3 +23,6 @@ matplotlib>=3.8
 # streamlit needs protobuf<7, so installing it moves protobuf down to 6.x.
 streamlit>=1.47
 snowflake-connector-python[pandas]>=4.7
+
+# MCP server for Claude over MART (CLO-85, mcp/). Same range as the Week 5 kit.
+mcp>=1.9,<2
