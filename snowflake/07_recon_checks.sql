@@ -21,7 +21,7 @@
 --   1 SEC file -> RAW (rows)    Per staged file: the rows CLO-37's converter counted while reading the
 --                               SEC zip (field "rows" in manifests/staged_<source>.jsonl) against the
 --                               newest version of that file in RAW. Only tables that have a RAW table
---                               (01 skips the others, e.g. 13F SUMMARYPAGE) and only the periods passed
+--                               (01 skips the others, e.g. 13F SIGNATURE) and only the periods passed
 --                               in. The id_map has no staged manifest, so it is only in layer 2.
 --   2 RAW -> STAGING (rows)     OPS.RECON_STAGING_ROWS (02_staging.sql), one row per staged file.
 --   3 STAGING -> MART (rows)    OPS.RECON_MART_ROWS (05_mart.sql).
@@ -29,7 +29,22 @@
 --                               SPY's whole range in the Marketplace table. Expected DIFF by 1 day:
 --                               2025-04-14 is a trading day with no price data at all (Linear CLO-60).
 --                               This compares counts only; OPS.RECON_TRADING_CALENDAR lists the days.
--- CLO-67 (13F totals) and CLO-68 (Form 4 via Cloud SQL) add their checks as more UNION ALL branches.
+--   5 13F SUMMARYPAGE vs INFOTABLE (filings)  CLO-67. A 13F's summary page states how many rows its
+--                               information table has (TABLEENTRYTOTAL) and their total value
+--                               (TABLEVALUETOTAL). OPS.RECON_13F_SUMMARYPAGE (section 2) compares both,
+--                               one row per filing, with that filing's rows and SUM(VALUE) in
+--                               STAGING.FORM13F_INFOTABLE: all rows, options and PRN included (before
+--                               options are removed, docs/data_model.md). Both sides are as filed, in the
+--                               filing's own unit, so the 2023-01-03 change from $1,000s to dollars does
+--                               not enter. The check is one row per 13F data set period: source_value =
+--                               filings, warehouse_value = filings whose two totals both equal their
+--                               INFOTABLE's, so warehouse_value / source_value is the MATCH share. A row
+--                               per filing would add 17,629 rows a run for the two check-in periods (all
+--                               54 periods have 326,126 summary pages), so, as with layer 4, the filings
+--                               are in the view and the last query prints the share per period. DIFFs
+--                               are expected: for those filings the two SEC files already disagree
+--                               (Linear CLO-67 groups them by cause).
+-- CLO-68 (Form 4 via Cloud SQL) adds its checks as more UNION ALL branches.
 
 USE ROLE TRANSFORMER;
 USE WAREHOUSE TEAM6_WH;
@@ -52,7 +67,42 @@ CREATE TABLE IF NOT EXISTS INSIDERS.OPS.RECON_CHECK (
 
 
 -- =====================================================================
--- 2. Run every check and append the batch.
+-- 2. Layer 5 detail (CLO-67): one row per 13F filing that has a summary page or information table
+--    rows. A missing summary page gives NULL totals (DIFF); missing table rows count as 0 rows, $0.
+--    Most 13F-NT notices have neither and are not here; the few with a summary page say 0 / 0.
+-- =====================================================================
+CREATE OR REPLACE VIEW INSIDERS.OPS.RECON_13F_SUMMARYPAGE
+  COMMENT = 'CLO-67: per 13F filing, SUMMARYPAGE TABLEENTRYTOTAL / TABLEVALUETOTAL vs STAGING.FORM13F_INFOTABLE rows / SUM(VALUE)'
+AS
+WITH info AS (
+  SELECT SOURCE_PERIOD, ACCESSION_NUMBER, COUNT(*) AS infotable_rows, SUM(VALUE) AS infotable_value
+  FROM INSIDERS.STAGING.FORM13F_INFOTABLE
+  GROUP BY SOURCE_PERIOD, ACCESSION_NUMBER
+),
+filing AS (
+  SELECT COALESCE(p.SOURCE_PERIOD, i.SOURCE_PERIOD) AS source_period,
+         COALESCE(p.ACCESSION_NUMBER, i.ACCESSION_NUMBER) AS accession_number,
+         p.ISCONFIDENTIALOMITTED AS is_confidential_omitted,
+         p.OTHERINCLUDEDMANAGERSCOUNT AS other_included_managers,
+         p.TABLEENTRYTOTAL AS table_entry_total, COALESCE(i.infotable_rows, 0) AS infotable_rows,
+         p.TABLEVALUETOTAL AS table_value_total, COALESCE(i.infotable_value, 0) AS infotable_value
+  FROM INSIDERS.STAGING.FORM13F_SUMMARYPAGE p
+  FULL OUTER JOIN info i ON i.SOURCE_PERIOD = p.SOURCE_PERIOD AND i.ACCESSION_NUMBER = p.ACCESSION_NUMBER
+)
+SELECT f.source_period, f.accession_number, s.CIK AS filer_cik, s.SUBMISSIONTYPE AS submission_type,
+       c.REPORTTYPE AS report_type, c.AMENDMENTTYPE AS amendment_type, s.FILING_DATE AS filing_date,
+       f.is_confidential_omitted, f.other_included_managers,
+       f.table_entry_total, f.infotable_rows, f.table_value_total, f.infotable_value,
+       IFF(f.table_entry_total = f.infotable_rows, 'MATCH', 'DIFF') AS entries_result,   -- a NULL side gives DIFF
+       IFF(f.table_value_total = f.infotable_value, 'MATCH', 'DIFF') AS value_result,
+       IFF(entries_result = 'MATCH' AND value_result = 'MATCH', 'MATCH', 'DIFF') AS result
+FROM filing f
+LEFT JOIN INSIDERS.STAGING.FORM13F_SUBMISSION s ON s.ACCESSION_NUMBER = f.accession_number
+LEFT JOIN INSIDERS.STAGING.FORM13F_COVERPAGE c ON c.ACCESSION_NUMBER = f.accession_number;
+
+
+-- =====================================================================
+-- 3. Run every check and append the batch.
 -- =====================================================================
 INSERT INTO INSIDERS.OPS.RECON_CHECK (check_name, source_value, warehouse_value, result, checked_at_utc)
 WITH manifest AS (
@@ -101,6 +151,12 @@ checks AS (
          (SELECT COUNT(*) FROM spy),
          (SELECT COUNT_IF(is_trading_day) FROM INSIDERS.MART.DIM_DATE
           WHERE date BETWEEN (SELECT MIN(date) FROM spy) AND (SELECT MAX(date) FROM spy))
+  UNION ALL
+  SELECT '5 13F SUMMARYPAGE vs INFOTABLE (filings) | 13f/' || source_period
+         || ': filings vs filings whose TABLEENTRYTOTAL and TABLEVALUETOTAL equal their INFOTABLE rows and SUM(VALUE)',
+         COUNT(*), COUNT_IF(result = 'MATCH')
+  FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE
+  GROUP BY source_period
 )
 SELECT check_name, source_value, warehouse_value,
        IFF(source_value = warehouse_value, 'MATCH', 'DIFF'),   -- a NULL side gives DIFF
@@ -109,8 +165,8 @@ FROM checks;
 
 
 -- =====================================================================
--- 3. The newest batch: one line per layer (for the slide), then every check.
---    duplicate_names should be 0 (check names are the key within a run).
+-- 4. The newest batch: one line per layer (for the slide), then every check, then layer 5's MATCH
+--    share per period. duplicate_names should be 0 (check names are the key within a run).
 -- =====================================================================
 SELECT SPLIT_PART(check_name, ' | ', 1) AS layer, COUNT(*) AS checks,
        COUNT_IF(result = 'MATCH') AS n_match, COUNT_IF(result = 'DIFF') AS n_diff,
@@ -124,3 +180,14 @@ SELECT check_name, source_value, warehouse_value, result, checked_at_utc
 FROM INSIDERS.OPS.RECON_CHECK
 WHERE checked_at_utc = (SELECT MAX(checked_at_utc) FROM INSIDERS.OPS.RECON_CHECK)
 ORDER BY check_name;
+
+-- Layer 5: which of the two totals differs. The DIFF filings themselves:
+--   SELECT * FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE WHERE result = 'DIFF' ORDER BY source_period, accession_number;
+SELECT source_period, COUNT(*) AS filings, COUNT_IF(result = 'MATCH') AS n_match,
+       ROUND(100 * n_match / filings, 1) AS pct_match,
+       COUNT_IF(entries_result = 'DIFF' AND value_result = 'MATCH') AS n_diff_entries_only,
+       COUNT_IF(entries_result = 'MATCH' AND value_result = 'DIFF') AS n_diff_value_only,
+       COUNT_IF(entries_result = 'DIFF' AND value_result = 'DIFF') AS n_diff_both
+FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE
+GROUP BY source_period
+ORDER BY source_period;
