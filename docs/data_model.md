@@ -284,6 +284,21 @@ erDiagram
 - **谁产出**：CLO-71（check-in 的一个季度）/ CLO-72（全部历史）· Frank
 - **谁在用**：CLO-73（显著性、敏感性）、app 的回测页面（CLO-83）、MCP
 
+#### `MART.signal_event_v`（视图）
+
+- **为什么有这层**：app 和 MCP 只从这个 view 读信号事件，换数据来源时读的人不用改（Frank 11/28 在 CLO-65 定的，第 7 条）
+- **grain**：同来源表，**一家公司 × 一个信号季度**；`(issuer_cik, quarter)` 唯一（来源表的主键，view 本身不约束）
+- **列**（16 列，顺序固定）：`issuer_cik`、`quarter`、`ticker`、`in_universe`、`exclude_reason`、`n_insider_sellers`、`insider_signal_date`、`is_insider_selling`、`n_holders`、`n_holders_prev`、`holder_growth_pct`、`holder_growth_pctile`、`is_fund_buying`、`cell`、`event_date`、`config_version`。含义同 `signal_company_quarter`
+- **来源**：
+  - 现在：`signal_company_quarter`（06，只有 2025Q3，`signals.yaml` v3）。16 列它都有，没有补 NULL 或算出来的列
+  - CLO-72 的 `11_backtest.sql` 真跑以后：改成读 `backtest_event`（2018Q1–2025Q3，v4），列名和顺序不变。改法写在 `13_signal_event_view.sql` 第 3 节
+  - `ticker` 两边不是同一个东西：06 是 id_map 给主 CUSIP 的 ticker；`backtest_event` 是 `price_ticker`（入场日有收盘价的那个价格表 ticker）。只用来显示，按时间取价照旧用 `dim_security.price_ticker`
+  - 换来源后值会变的列：`quarter`（从 1 个季度变成 31 个）、`exclude_reason`（多一个 `no_price_security`）、`n_holders` / `n_holders_prev`（v3 数主 CUSIP 的 13F 申报人，v4 按公司所有合格普通股数不同的基金，D10 规则 A）、`config_version`
+- **收益**：不在这个 view 里，读 `event_return`，按 `(issuer_cik, quarter)` join
+- **谁产出**：CLO-85 · Tianrun（`snowflake/13_signal_event_view.sql`）；换来源：CLO-72 · Frank
+- **谁在用**：app、MCP（CLO-85）
+- **怎么对账**：view 行数 = 来源表行数（`13_signal_event_view.sql` 第 2 节）
+
 ### 查询示例（门槛实际从 `OPS.signal_config` 取）
 
 2×2 的超额收益：
