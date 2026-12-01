@@ -30,8 +30,19 @@
 --   ESCAPE_UNENCLOSED_FIELD = NONE  SEC text contains backslashes (2025q3 SUBMISSION: 61 lines).
 --                                   Snowflake's default treats "\" as an escape character, and a
 --                                   field ending in "\" would swallow the next tab.
---   FIELD_OPTIONALLY_ENCLOSED_BY = NONE  SEC files are not quoted; double quotes are literal text
---                                   (2025q3 FOOTNOTES: 13,827 lines contain one).
+--   FIELD_OPTIONALLY_ENCLOSED_BY    SEC quotes a value that contains a double quote the CSV way:
+--                                   the whole value in double quotes, each quote inside doubled,
+--                                   e.g. "/s/ ... Hamlet Holdings LLC (""HH"") ..." (2017q4
+--                                   OWNER_SIGNATURE). No other field has a double quote in it.
+--     = '"' for Form 345 (FORM345_TSV), so RAW holds the value as filed: /s/ ... ("HH") ...
+--           All staged quarters (2006q1-2026q3) have 1,058,004 such values (2025q3 FOOTNOTES:
+--           13,827), and reading them this way changes no row or column count.
+--     = NONE for 13F (SEC_TSV), so the quotes stay in RAW as text. 13F files are quoted the same
+--           way (7,922 values in 54 periods), but Databricks Bronze (CLO-52, PR #50) also reads
+--           them with quoting off, so RAW and Bronze hold the same text; switching 13F means
+--           switching both.
+--   Form 345 RAW tables loaded before FORM345_TSV still hold the quoted text. COPY skips files it
+--   has already loaded, whatever the format, so drop those tables and re-run to reload them.
 -- COPY with a column list cannot check the number of columns, so section 3 compares every
 -- staged file's header with its RAW table before anything is loaded, and stops on a mismatch.
 
@@ -43,11 +54,19 @@ USE SCHEMA INSIDERS.RAW;
 -- =====================================================================
 -- 1. File formats
 -- =====================================================================
+-- 13F: double quotes are kept as text (header note above).
 CREATE OR REPLACE FILE FORMAT SEC_TSV
   TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
   FIELD_OPTIONALLY_ENCLOSED_BY = NONE ESCAPE_UNENCLOSED_FIELD = NONE
   EMPTY_FIELD_AS_NULL = TRUE NULL_IF = () TRIM_SPACE = FALSE
   COMMENT = 'SEC data set tables as gzip TSV (CLO-37); see snowflake/01_raw_copy.sql';
+
+-- Form 345: SEC_TSV, except that a value in double quotes is read the CSV way (header note above).
+CREATE OR REPLACE FILE FORMAT FORM345_TSV
+  TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
+  FIELD_OPTIONALLY_ENCLOSED_BY = '"' ESCAPE_UNENCLOSED_FIELD = NONE
+  EMPTY_FIELD_AS_NULL = TRUE NULL_IF = () TRIM_SPACE = FALSE
+  COMMENT = 'SEC Form 345 data set tables as gzip TSV (CLO-37), CSV quoting; see snowflake/01_raw_copy.sql';
 
 CREATE OR REPLACE FILE FORMAT ID_MAP_CSV
   TYPE = CSV FIELD_DELIMITER = ',' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
@@ -247,49 +266,49 @@ COPY INTO FORM345_SUBMISSION
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/SUBMISSION[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_REPORTINGOWNER
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/REPORTINGOWNER[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_NONDERIV_TRANS
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/NONDERIV_TRANS[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_NONDERIV_HOLDING
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/NONDERIV_HOLDING[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_DERIV_TRANS
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/DERIV_TRANS[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_DERIV_HOLDING
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/DERIV_HOLDING[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_FOOTNOTES
   FROM (SELECT $1, $2, $3,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/FOOTNOTES[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM13F_SUBMISSION
   FROM (SELECT $1, $2, $3, $4, $5,
