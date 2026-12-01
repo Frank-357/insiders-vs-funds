@@ -138,8 +138,8 @@ erDiagram
 
 | schema | 放什么 | 谁写 |
 | -- | -- | -- |
-| `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60） | LOADER |
-| `STAGING` | 类型、格式统一过的明细：Form 3/4/5（SUBMISSION、REPORTINGOWNER、NONDERIV_TRANS、DERIV_TRANS、FOOTNOTES）、13F（SUBMISSION、COVERPAGE、INFOTABLE，含迟交和更正版，不删）、id_map | TRANSFORMER |
+| `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60），Cloud SQL `ops` 的镜像 `RAW.CLOUDSQL_*`（CLO-47 同步，表结构在 `snowflake/09_cloudsql_sync.sql`） | LOADER；`RAW.CLOUDSQL_*` 和股价快照是 TRANSFORMER |
+| `STAGING` | 类型、格式统一过的明细：Form 3/4/5（Cloud SQL 的表名和列名：FILING、FILING_OWNER、TRANSACTION_LINE、FOOTNOTE）、13F（SUBMISSION、COVERPAGE、INFOTABLE，含迟交和更正版，不删）、id_map。Form 3/4/5 从哪来由 `02_staging.sql` 的 `FORM345_SOURCE` 定：`cloudsql` 读 `RAW.CLOUDSQL_*`（M2，每份申报的所有版本都要，不只是 `CLOUDSQL_FILING_CURRENT`），`dataset` 读 SEC 数据集的 `RAW.FORM345_*`（check-in，以及同步没进来之前）。两种来源建出来的表一样，MART 不用改（CLO-61） | TRANSFORMER |
 | `MART` | 下面的维度表、事实表、桥表和两张派生表。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
 | `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`）、`load_log` | TRANSFORMER |
 
@@ -148,7 +148,7 @@ erDiagram
 - **ID 和单位**照 `CLAUDE.md`：CIK `CHAR(10)` 补零，CUSIP 9 位大写，季度写成 `'2025Q3'`；时间存 UTC；单位写进列名（`value_usd`、`shares`）。
 - **键**【Q1】：维度表用确定性的代理键 `*_sk = MD5(自然键 || valid_from)`，重跑得到一样的值，不用 sequence。事实表同时存**自然键**（查"现在"）和**按时间点对上的 `*_sk`**（查"当时"）。`dim_date` 直接用 DATE 当键。
 - **SCD2 的列**：`valid_from DATE`、`valid_to DATE`（不含当天；当前版本是 `9999-12-31`）、`is_current`、`hash_diff`（被跟踪的列规范化后的 MD5）。
-- **可以重跑**：check-in 的一个季度用 `CREATE OR REPLACE ... AS` 整表重建；M2 全部历史按自然键 MERGE（CLO-61）。
+- **可以重跑**：check-in 的一个季度用 `CREATE OR REPLACE ... AS` 整表重建；M2 全部历史按自然键 MERGE（CLO-61）。做法是 STAGING（`02_staging.sql`）和 MART（`05_mart.sql`）的每张表先整张算进临时表 `<表名>_NEW`，再在一个事务里：按主键 MERGE（新的键插入，值变了的行更新，没变的行不动），再删掉 `_NEW` 里已经没有的键。结果和整表重建一样，但同样的输入重跑一次，插入、更新、删除都是 0 行；中间哪一句失败，整个事务不生效。维度表的 MERGE 键是代理键（一个版本一个），事实表和桥表用上面写的主键。表是 `CREATE IF NOT EXISTS`，改列要先 DROP 再跑。
 - **门槛不写死**：信号 SQL 只从 `OPS.signal_config` 取值。
 
 ### 维度表
@@ -208,8 +208,8 @@ erDiagram
 - **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的申报日；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，没被替换就是空）、`source`
 - **4/A**【Q2】：所有版本都进，不覆盖。`root_accession` 顺着 `amends_accession` 找到最早的原始申报；同一条链上最晚的那份 `is_current_version = true`，其余是 false（和 Cloud SQL 的 `filing_current` 一样）。对账用全部版本，和 SEC 的行数比
   - **算信号要用"事件日当时"的版本，不能用 `is_current_version`**：`is_current_version` 是到现在为止最新的，会用到事件日以后才交的 4/A（spec 3.1）。条件是 `filing_date <= event_date AND (superseded_filing_date IS NULL OR superseded_filing_date > event_date)`。app 展示"现在知道的情况"时才用 `is_current_version`
-  - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条
-- **谁产出**：CLO-60 · Tianrun。来源 check-in 是 GCS 上的 SEC 数据集（CLO-37 / CLO-59）；M2 是 Cloud SQL 同步（CLO-47 · Jonathan），全部历史 MERGE（CLO-61）
+  - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条。CLO-61 换了来源，链条的规则没换：`05_mart.sql` 还是按上面的族规则连，`STAGING.FILING.amends_accession`（Cloud SQL 的链）有值了但还没用
+- **谁产出**：CLO-60 · Tianrun。来源 check-in 是 GCS 上的 SEC 数据集（CLO-37 / CLO-59）；M2 是 Cloud SQL 同步（CLO-47 · Jonathan），全部历史 MERGE（CLO-61）。Cloud SQL 里有 2017Q1–2025Q4 的 36 个数据集（CLO-114）
 - **谁在用**：高管信号（CLO-71 / 72）、公司时间线（CLO-82）、实时名单（CLO-81）、MCP（CLO-85）
 - **怎么对账**：每个季度、每个 `transaction_code` 的行数和股数，和 SEC 数据集的 NONDERIV_TRANS / DERIV_TRANS 比（CLO-68）
 
