@@ -141,9 +141,12 @@ def run_readonly_sql(
     """Run one read-only SQL statement on INSIDERS.MART and return the rows.
 
     Only a single SELECT or WITH statement is accepted; anything that writes or changes the session
-    (INSERT, UPDATE, DELETE, MERGE, CREATE, DROP, GRANT, USE, SET, CALL, ...) and SYSTEM$ functions are
-    refused, and the session's role (AGENT) can only read MART anyway. Statements running longer than
-    60 seconds are cancelled. Prefer flagged_companies or company_timeline when they answer the question.
+    (INSERT, UPDATE, DELETE, MERGE, CREATE, DROP, GRANT, USE, SET, CALL, ...) is refused. Also refused,
+    even as quoted names: SYSTEM$ functions, RESULT_SCAN, *_HISTORY (QUERY_HISTORY, LOGIN_HISTORY, ...)
+    and stages (@). The session's role (AGENT) can SELECT only from MART, but query history, RESULT_SCAN
+    and stages follow the Snowflake user, not the role. INFORMATION_SCHEMA.COLUMNS and TABLES are allowed
+    (they show only what AGENT can see). Statements running longer than 60 seconds are cancelled.
+    Prefer flagged_companies or company_timeline when they answer the question.
     The result includes the SQL that ran, row_count, truncated, elapsed_seconds and the Snowflake query_id.
     """
     return T.run_readonly_sql(run, sql, max_rows)

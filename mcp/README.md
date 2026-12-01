@@ -29,11 +29,23 @@ that `server.py` imports.
    Without that, the default secondary roles (`ALL`) give an AGENT session the privileges of your other
    roles too (checked 11/30: STAGING was readable as AGENT until secondary roles were turned off). The
    server checks `CURRENT_ROLE()` and `CURRENT_SECONDARY_ROLES()` after connecting and refuses to run
-   any tool if the session is not AGENT-only.
+   any tool if the session is not AGENT-only. The role decides which tables and views can be read; it
+   does not cover what belongs to the Snowflake user (query history, query results, the user stage),
+   which only the guard stops.
 2. **Guard** (`signal_tools.check_readonly`). `run_readonly_sql` takes exactly one statement, starting
    with `SELECT` or `WITH`. DDL, DML, transaction and session keywords (`INSERT`, `DELETE`, `CREATE`,
-   `DROP`, `GRANT`, `USE`, `SET`, `CALL`, ...) outside strings and quoted names are refused, and so are
-   `SYSTEM$` functions. Comments are stripped before the statement runs.
+   `DROP`, `GRANT`, `USE`, `SET`, `CALL`, ...) outside strings and quoted names are refused.
+   Outside strings, and inside quoted names too (Snowflake runs `"SYSTEM$TYPEOF"(1)` like
+   `SYSTEM$TYPEOF(1)`), it also refuses `SYSTEM$` functions, `RESULT_SCAN`, anything named
+   `*_HISTORY*` (`QUERY_HISTORY`, `LOGIN_HISTORY`, `COPY_HISTORY`, ...) and stages (`@~`, `@%table`,
+   `@stage`). The last three follow the user, not the role, so an AGENT-only session can still use
+   them (checked 12/1): `INFORMATION_SCHEMA.QUERY_HISTORY()` returns the user's queries under every
+   role, TRANSFORMER, LOADER and ACCOUNTADMIN included, with their full text; `RESULT_SCAN('<query_id>')`
+   reads the result of a query the user ran as TRANSFORMER in the last 24 hours, so STAGING and RAW
+   results too; `SELECT ... FROM @~` reads the user stage. `INFORMATION_SCHEMA.COLUMNS` and `TABLES`
+   stay allowed: they show only what AGENT can see, and Claude uses them to find column names.
+   `$$` opens a string only when the character before it cannot be part of a name (`a$$` is a legal
+   column alias). Comments are stripped before the statement runs.
 3. **Limits.** At most 500 rows per result (the cursor never fetches more than one row past the cap),
    and `STATEMENT_TIMEOUT_IN_SECONDS = 60` on the session. Queries are tagged `ivf-mcp` in
    `QUERY_HISTORY`.

@@ -72,6 +72,14 @@ def runner(answers):
     "SELECT transaction_code, last_update, putcall FROM t",
     "SELECT * FROM t WHERE name LIKE 'A%' ORDER BY name DESC",
     "SELECT 'http://x//y' AS url",
+    # a$$ is a name, not the start of a $$ string
+    "SELECT 1 AS a$$",
+    "SELECT a$b, _x$ FROM t",
+    # Claude looks up column names here; these views are filtered by role
+    "SELECT column_name, data_type FROM INSIDERS.INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'MART'",
+    "SELECT table_name FROM INSIDERS.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'MART'",
+    # strings may mention what the name check refuses
+    "SELECT 'a@b.com' AS s, 'QUERY_HISTORY' AS q, $$RESULT_SCAN SYSTEM$X$$ AS r",
 ])
 def test_guard_accepts_one_read_only_statement(sql):
     T.check_readonly(sql)
@@ -108,6 +116,26 @@ def test_guard_accepts_one_read_only_statement(sql):
     "BEGIN",
     "COMMIT",
     "SELECT SYSTEM$CANCEL_ALL_QUERIES(1)",
+    # Frank's review of PR #70 (12/1): $$ after a name character is part of the name, and a quoted
+    # name still calls the function
+    "SELECT 1 AS a$$, SYSTEM$TYPEOF(1) AS b$$",
+    'SELECT "SYSTEM$TYPEOF"(1)',
+    "SELECT 1 AS a$$; DROP TABLE t; SELECT 2 AS b$$",
+    "SELECT 1 AS a$$, 2 AS b$$; SELECT 3",
+    # these follow the user, not the AGENT role
+    "SELECT * FROM TABLE(INSIDERS.INFORMATION_SCHEMA.QUERY_HISTORY())",
+    "SELECT query_text FROM TABLE(information_schema.query_history_by_user()) LIMIT 5",
+    'SELECT * FROM TABLE(INFORMATION_SCHEMA."QUERY_HISTORY"())',
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA.LOGIN_HISTORY())",
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA.COPY_HISTORY(TABLE_NAME => 'T', START_TIME => CURRENT_DATE))",
+    "SELECT * FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY",
+    "SELECT * FROM TABLE(RESULT_SCAN('01b8c2d4-0000-0000-0000-000000000000'))",
+    "SELECT * FROM TABLE(result_scan(LAST_QUERY_ID()))",
+    "SELECT * FROM TABLE(\"RESULT_SCAN\"('x'))",
+    "SELECT 1 AS a$$, * FROM TABLE(RESULT_SCAN('x')) AS b$$",
+    "SELECT $1 FROM @~",
+    "SELECT $1 FROM @%fact_insider_txn",
+    "SELECT $1 FROM @INSIDERS.RAW.SEC_STAGE (FILE_FORMAT => 'f')",
     "SELECT 1 /* unterminated",
     "SELECT 'unterminated",
     'SELECT "unterminated',
@@ -134,6 +162,19 @@ def test_guard_error_names_the_keyword():
         T.check_readonly("WITH x AS (SELECT 1) DELETE FROM t")
     with pytest.raises(ValueError, match="only one statement"):
         T.check_readonly("SELECT 1; SELECT 2")
+    with pytest.raises(ValueError, match=r"'SYSTEM\$' is not allowed"):
+        T.check_readonly('SELECT "SYSTEM$TYPEOF"(1)')
+    with pytest.raises(ValueError, match="'QUERY_HISTORY' is not allowed"):
+        T.check_readonly("SELECT * FROM TABLE(INSIDERS.INFORMATION_SCHEMA.QUERY_HISTORY())")
+    with pytest.raises(ValueError, match="'@' is not allowed"):
+        T.check_readonly("SELECT $1 FROM @~")
+
+
+def test_scan_keeps_quoted_names_only_for_the_name_check():
+    code, names, clean = T._scan("SELECT \"SYSTEM$X\"(1), '@~' AS s, a$$ -- c")
+    assert code == "SELECT \"\"(1), '' AS s, a$$  "
+    assert names == "SELECT \"SYSTEM$X\"(1), '' AS s, a$$  "
+    assert clean == "SELECT \"SYSTEM$X\"(1), '@~' AS s, a$$  "
 
 
 # ---------------------------------------------------------------- row limit

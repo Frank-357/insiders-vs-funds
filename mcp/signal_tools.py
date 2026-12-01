@@ -281,27 +281,42 @@ def company_timeline(run, company, transaction_code=None, limit=50) -> dict:
 
 
 # ---------------------------------------------------------------- tool 3: restricted read-only SQL
+# Checked on `code` (quoted identifiers blanked), so a column named "UPDATE" is still fine.
 _FORBIDDEN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|UNDROP|RENAME|GRANT|REVOKE|COPY|PUT|"
-    r"REMOVE|CALL|EXECUTE|USE|SET|UNSET|BEGIN|COMMIT|ROLLBACK|TRANSACTION)\b|SYSTEM\$",
+    r"REMOVE|CALL|EXECUTE|USE|SET|UNSET|BEGIN|COMMIT|ROLLBACK|TRANSACTION)\b",
     re.IGNORECASE)
+
+# Checked on `names` (quoted identifiers kept): Snowflake runs "SYSTEM$TYPEOF"(1) like SYSTEM$TYPEOF(1).
+# RESULT_SCAN, the *_HISTORY functions and views (QUERY_HISTORY, LOGIN_HISTORY, COPY_HISTORY, ...)
+# and stages (@~, @%t, @s) follow the Snowflake user, not the role: an AGENT-only session can read
+# other roles' query text and results through them (Frank's review of PR #70, 12/1).
+_FORBIDDEN_NAME = re.compile(r"SYSTEM\$|RESULT_SCAN|\w*_HISTORY\w*|@", re.IGNORECASE)
+
+
+def _ident_char(ch: str) -> bool:
+    """A character that can be part of an unquoted Snowflake identifier ($ too: a$$ is a legal name)."""
+    return ch.isalnum() or ch in "_$"
 
 
 def _scan(sql: str):
-    """Split SQL into (code, clean).
+    """Split SQL into (code, names, clean).
 
     code:  string literals, quoted identifiers and comments blanked, for the keyword checks.
+    names: string literals and comments blanked, quoted identifiers kept, for the name checks.
     clean: the statement with comments replaced by a space, strings kept, for running.
-    Knows Snowflake's '...' (with '' and backslash escapes), "..." identifiers, $$...$$ strings,
+    Knows Snowflake's '...' (with '' and backslash escapes), "..." identifiers, $$...$$ strings
+    ($$ opens a string only when the character before it cannot be part of a name),
     -- and // line comments and /* */ block comments.
     """
-    code, clean, i, n = [], [], 0, len(sql)
+    code, names, clean, i, n = [], [], [], 0, len(sql)
     while i < n:
         ch, two = sql[i], sql[i:i + 2]
         if two in ("--", "//"):
             j = sql.find("\n", i)
             j = n if j < 0 else j
             code.append(" ")
+            names.append(" ")
             clean.append(" ")
             i = j
         elif two == "/*":
@@ -309,13 +324,15 @@ def _scan(sql: str):
             if j < 0:
                 raise ValueError("unterminated /* comment")
             code.append(" ")
+            names.append(" ")
             clean.append(" ")
             i = j + 2
-        elif two == "$$":
+        elif two == "$$" and not (i > 0 and _ident_char(sql[i - 1])):
             j = sql.find("$$", i + 2)
             if j < 0:
                 raise ValueError("unterminated $$ string")
             code.append("''")
+            names.append("''")
             clean.append(sql[i:j + 2])
             i = j + 2
         elif ch in ("'", '"'):
@@ -333,25 +350,29 @@ def _scan(sql: str):
                     break
                 j += 1
             code.append(ch * 2)
+            names.append("''" if ch == "'" else sql[i:j + 1])
             clean.append(sql[i:j + 1])
             i = j + 1
         else:
             code.append(ch)
+            names.append(ch)
             clean.append(ch)
             i += 1
-    return "".join(code), "".join(clean)
+    return "".join(code), "".join(names), "".join(clean)
 
 
 def check_readonly(sql) -> str:
     """Return the statement to run, or raise ValueError unless it is ONE read-only SELECT / WITH.
 
     Refused: more than one statement, anything not starting with SELECT or WITH, any DDL / DML /
-    transaction / session keyword outside strings and quoted names, and SYSTEM$ functions. This
-    guard is the second line; the first is the AGENT role, which can only read MART.
+    transaction / session keyword outside strings and quoted names, and, outside strings (quoted
+    names included), SYSTEM$ functions, RESULT_SCAN, *_HISTORY and stages (@). This guard is the
+    second line; the first is the AGENT role, which can only read MART. What follows the user rather
+    than the role (query history, RESULT_SCAN, stages) only this guard stops.
     """
     if not isinstance(sql, str):
         raise ValueError("sql must be a string")
-    code, clean = _scan(sql)
+    code, names, clean = _scan(sql)
     code, clean = code.strip(), clean.strip()
     if code.endswith(";"):
         code, clean = code[:-1].rstrip(), clean[:-1].rstrip()
@@ -364,8 +385,11 @@ def check_readonly(sql) -> str:
         raise ValueError("only SELECT or WITH statements are allowed")
     hit = _FORBIDDEN.search(code)
     if hit:
-        word = (hit.group(1) or "SYSTEM$").upper()
-        raise ValueError(f"'{word}' is not allowed: this tool is read-only")
+        raise ValueError(f"'{hit.group(1).upper()}' is not allowed: this tool is read-only")
+    hit = _FORBIDDEN_NAME.search(names)
+    if hit:
+        raise ValueError(f"'{hit.group(0).upper()}' is not allowed: SYSTEM$ functions, RESULT_SCAN, "
+                         "*_HISTORY and stages (@) reach past the read-only AGENT role")
     return clean
 
 
