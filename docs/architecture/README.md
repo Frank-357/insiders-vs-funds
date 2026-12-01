@@ -45,6 +45,6 @@ PNG 用 docstring 里的 Chrome headless 命令，按 2 倍截 SVG。
 几条线为什么这样走：
 
 - **9 不直接连 Snowflake。** Databricks Free Edition 连不上 Snowflake（account 域名解析失败，CLO-51），所以 Gold 先写成 Parquet 放进 GCS 的 `gold/`，再由 Snowflake 用 7 那个 stage COPY 进来。
-- **6 写进 RAW 而不是 STAGING。** `snowflake/02_staging.sql` 每次运行都会重建 STAGING，MERGE 进 STAGING 的行会被冲掉。
+- **6 写进 RAW 而不是 STAGING。** 同步把 Cloud SQL 原样镜像进 `RAW.CLOUDSQL_*`，`snowflake/02_staging.sql` 再从那里 MERGE 进 STAGING（CLO-61）。当初这样分，是因为 02 那时每次都整个重建 STAGING，直接 MERGE 进 STAGING 的行会被冲掉（CLO-47）。
 - **6 和 7 是跨云。** GCS、Cloud SQL 在 GCP us-central1，Snowflake 账号在 AWS us-east-2（CLO-65）。数据从 GCP 出到 AWS 要付出口流量费，按要进 Snowflake 的量，Frank 估计一两美元，从 GCP 额度里扣（CLO-65，11/23）。
 - **10 是 share 加快照。** 共享表本身不复制数据，但复权价会被追溯修改，所以要把一次运行用到的那段存一份进 RAW，结果才能重现（`docs/data_model.md` 的"存快照"那条）。

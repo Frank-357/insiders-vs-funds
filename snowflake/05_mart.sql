@@ -1,15 +1,26 @@
 -- snowflake/05_mart.sql
--- CLO-60 · P7-3 The check-in star schema in MART: dimensions, facts and the bridge, rebuilt from
--- STAGING. Table contracts: docs/data_model.md (Snowflake section). Rules: docs/signal_spec.md.
+-- CLO-60 · P7-3 The star schema in MART: dimensions, facts and the bridge, built from STAGING.
+-- CLO-61 · P7-4 all history, MERGEd by natural key.
+-- Table contracts: docs/data_model.md (Snowflake section). Rules: docs/signal_spec.md.
 --
 -- Run after 02_staging.sql, 03_signal_config.py and 04_price_snapshot.sql (TRANSFORMER):
 --   snow sql -c <connection_name> -f snowflake/05_mart.sql -D "HOLDING_QUARTERS='2025Q2','2025Q3'"
--- HOLDING_QUARTERS: 13F quarters whose filings up to the event date are all loaded. check-in:
--- 2025Q2 and 2025Q3 (staged files 01jun2025-31aug2025 and 01sep2025-30nov2025, CLO-37).
+-- HOLDING_QUARTERS: the 13F quarters FACT_FUND_HOLDING holds, each one only if its filings up to
+-- the event date are all loaded. check-in: 2025Q2 and 2025Q3 (staged files 01jun2025-31aug2025 and
+-- 01sep2025-30nov2025, CLO-37). All history (signals 2018Q1-2025Q3 need the quarter before, spec 1):
+--   -D "HOLDING_QUARTERS='2017Q4','2018Q1','2018Q2','2018Q3','2018Q4','2019Q1','2019Q2','2019Q3',
+--       '2019Q4','2020Q1','2020Q2','2020Q3','2020Q4','2021Q1','2021Q2','2021Q3','2021Q4','2022Q1',
+--       '2022Q2','2022Q3','2022Q4','2023Q1','2023Q2','2023Q3','2023Q4','2024Q1','2024Q2','2024Q3',
+--       '2024Q4','2025Q1','2025Q2','2025Q3'"   (one line on the command line)
 --
--- Re-runnable: every table is CREATE OR REPLACE ... AS (data_model.md: check-in rebuilds whole
--- tables; M2 switches to MERGE, CLO-61). Surrogate keys are deterministic MD5s (Q1), so a rebuild
--- gives the same keys.
+-- Re-runnable (data_model.md, M2: MERGE by natural key): sections 1-6 compute every table in full
+-- into a temporary <TABLE>_NEW (later sections read the _NEW of earlier ones), then section 7 applies
+-- the difference in one transaction: MERGE on the key (insert new keys, update changed rows), DELETE
+-- keys that are gone. The result is what a full rebuild would give: FACT_FUND_HOLDING holds exactly
+-- the HOLDING_QUARTERS passed in. A second run on the same STAGING, snapshot and HOLDING_QUARTERS
+-- inserts, updates and deletes 0 rows; if a statement fails, snow sql stops before COMMIT, so nothing
+-- is committed. Surrogate keys are deterministic MD5s (Q1), so a recomputed row keeps its key. MART
+-- tables are CREATE IF NOT EXISTS (LIKE their _NEW), so a column change needs DROP TABLE and a re-run.
 --
 -- check-in simplifications, also listed in Linear CLO-60:
 --   * dim_security holds one id_map quarter (2025Q3); its version starts on that quarter's first
@@ -28,9 +39,9 @@ USE SCHEMA INSIDERS.MART;
 -- =====================================================================
 -- 1. dim_date: every day 2006-01-01 .. 2027-12-31. is_trading_day follows the NYSE calendar
 --    (data_model.md), generated from the exchange's holiday rules plus its unscheduled closures,
---    and checked against SPY in OPS.RECON_TRADING_CALENDAR (section 7).
+--    and checked against SPY in OPS.RECON_TRADING_CALENDAR (section 8).
 -- =====================================================================
-CREATE OR REPLACE TABLE DIM_DATE AS
+CREATE OR REPLACE TEMPORARY TABLE DIM_DATE_NEW AS
 WITH years AS (
   SELECT 2005 + ROW_NUMBER() OVER (ORDER BY SEQ4()) AS y FROM TABLE(GENERATOR(ROWCOUNT => 22))
 ), e1 AS (   -- Easter Sunday, anonymous Gregorian algorithm
@@ -92,6 +103,7 @@ SELECT date,
        holiday                                  AS nyse_holiday        -- why the exchange is closed on a weekday
 FROM flagged
 ORDER BY date;
+CREATE TABLE IF NOT EXISTS DIM_DATE LIKE DIM_DATE_NEW;
 
 
 -- =====================================================================
@@ -99,7 +111,7 @@ ORDER BY date;
 --    filing says (Q7): one row per entity and filing day (the day's last filing wins), a new version
 --    when the normalized name or the ticker changes. valid_to is exclusive; current = 9999-12-31.
 -- =====================================================================
-CREATE OR REPLACE TABLE DIM_COMPANY AS
+CREATE OR REPLACE TEMPORARY TABLE DIM_COMPANY_NEW AS
 WITH daily AS (
   SELECT issuer_cik AS cik, filing_date, issuer_name_as_filed AS name, issuer_ticker_as_filed AS ticker,
          TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(issuer_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
@@ -118,8 +130,9 @@ SELECT MD5(cik || '|' || TO_VARCHAR(filing_date)) AS company_sk, cik, name, tick
        valid_to = '9999-12-31'::DATE AS is_current,
        hash_diff
 FROM versions;
+CREATE TABLE IF NOT EXISTS DIM_COMPANY LIKE DIM_COMPANY_NEW;
 
-CREATE OR REPLACE TABLE DIM_INSIDER AS
+CREATE OR REPLACE TEMPORARY TABLE DIM_INSIDER_NEW AS
 WITH daily AS (
   SELECT o.owner_cik, f.filing_date, o.owner_name_as_filed AS name,
          TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(o.owner_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
@@ -137,6 +150,7 @@ SELECT MD5(owner_cik || '|' || TO_VARCHAR(filing_date)) AS insider_sk, owner_cik
        valid_to = '9999-12-31'::DATE AS is_current,
        hash_diff
 FROM versions;
+CREATE TABLE IF NOT EXISTS DIM_INSIDER LIKE DIM_INSIDER_NEW;
 
 
 -- =====================================================================
@@ -146,7 +160,7 @@ FROM versions;
 --    with a dash (BF-B, BRK-A), STOCK_PRICE_TIMESERIES with a dot (BF.B, BRK.A) and keeps dashes
 --    for preferreds (BFS-D), so only common shares of the form LETTERS-LETTER are converted.
 -- =====================================================================
-CREATE OR REPLACE TABLE DIM_SECURITY AS
+CREATE OR REPLACE TEMPORARY TABLE DIM_SECURITY_NEW AS
 WITH q AS (
   SELECT m.*,
          DATE_FROM_PARTS(LEFT(m.quarter, 4)::INT, (RIGHT(m.quarter, 1)::INT - 1) * 3 + 1, 1) AS quarter_start,
@@ -167,12 +181,14 @@ SELECT MD5(cusip || '|' || TO_VARCHAR(quarter_start)) AS security_sk, cusip, cus
        valid_to = '9999-12-31'::DATE AS is_current,
        hash_diff
 FROM versions;
+CREATE TABLE IF NOT EXISTS DIM_SECURITY LIKE DIM_SECURITY_NEW;
 
-CREATE OR REPLACE TABLE DIM_FUND AS
+CREATE OR REPLACE TEMPORARY TABLE DIM_FUND_NEW AS
 SELECT MD5(s.CIK) AS fund_sk, s.CIK AS fund_cik, c.FILINGMANAGER_NAME AS name
 FROM INSIDERS.STAGING.FORM13F_SUBMISSION s
 JOIN INSIDERS.STAGING.FORM13F_COVERPAGE c USING (ACCESSION_NUMBER)
 QUALIFY ROW_NUMBER() OVER (PARTITION BY s.CIK ORDER BY s.FILING_DATE DESC, s.ACCESSION_NUMBER DESC) = 1;
+CREATE TABLE IF NOT EXISTS DIM_FUND LIKE DIM_FUND_NEW;
 
 
 -- =====================================================================
@@ -186,7 +202,7 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY s.CIK ORDER BY s.FILING_DATE DESC, s.ACC
 --    10b5-1 (D8, spec 3.1): the checkbox when the filing has one; when it is NULL, a footnote or the
 --    remarks mention Rule 10b5-1 without a "not ..." before it in the same sentence.
 -- =====================================================================
-CREATE OR REPLACE TABLE FACT_INSIDER_TXN AS
+CREATE OR REPLACE TEMPORARY TABLE FACT_INSIDER_TXN_NEW AS
 WITH owners AS (
   SELECT accession, COUNT(*) AS n_owners, LISTAGG(owner_cik, ',') WITHIN GROUP (ORDER BY owner_cik) AS owner_set
   FROM INSIDERS.STAGING.FILING_OWNER GROUP BY accession
@@ -244,17 +260,19 @@ LEFT JOIN owners o ON o.accession = t.accession
 LEFT JOIN chain ch ON ch.accession = t.accession
 LEFT JOIN INSIDERS.STAGING.FILING rf ON rf.accession = ch.root_accession
 LEFT JOIN tenb5 tb ON tb.accession = t.accession
-LEFT JOIN DIM_COMPANY c ON c.cik = f.issuer_cik AND f.filing_date >= c.valid_from AND f.filing_date < c.valid_to
+LEFT JOIN DIM_COMPANY_NEW c ON c.cik = f.issuer_cik AND f.filing_date >= c.valid_from AND f.filing_date < c.valid_to
 WHERE NOT t.is_holding;
+CREATE TABLE IF NOT EXISTS FACT_INSIDER_TXN LIKE FACT_INSIDER_TXN_NEW;
 
 -- One row per filing x reporting owner; roles as of that filing (Q6). insider_sk as of the filing date.
-CREATE OR REPLACE TABLE BRIDGE_FILING_OWNER AS
+CREATE OR REPLACE TEMPORARY TABLE BRIDGE_FILING_OWNER_NEW AS
 SELECT o.accession, o.owner_cik, i.insider_sk,
        o.is_director, o.is_officer, o.is_ten_percent_owner, o.is_other, o.officer_title, o.owner_name_as_filed,
        COUNT(*) OVER (PARTITION BY o.accession) AS n_owners
 FROM INSIDERS.STAGING.FILING_OWNER o
 JOIN INSIDERS.STAGING.FILING f ON f.accession = o.accession
-LEFT JOIN DIM_INSIDER i ON i.owner_cik = o.owner_cik AND f.filing_date >= i.valid_from AND f.filing_date < i.valid_to;
+LEFT JOIN DIM_INSIDER_NEW i ON i.owner_cik = o.owner_cik AND f.filing_date >= i.valid_from AND f.filing_date < i.valid_to;
+CREATE TABLE IF NOT EXISTS BRIDGE_FILING_OWNER LIKE BRIDGE_FILING_OWNER_NEW;
 
 
 -- =====================================================================
@@ -268,15 +286,15 @@ LEFT JOIN DIM_INSIDER i ON i.owner_cik = o.owner_cik AND f.filing_date >= i.vali
 --    An amendment is SUBMISSIONTYPE 13F-HR/A or ISAMENDMENT = Y (ISAMENDMENT is blank on most
 --    originals). VALUE: thousands of USD in filings before 2023-01-03, USD from that day (by filing date).
 -- =====================================================================
-CREATE OR REPLACE TABLE FACT_FUND_HOLDING AS
+CREATE OR REPLACE TEMPORARY TABLE FACT_FUND_HOLDING_NEW AS
 WITH cfg AS (
   SELECT config FROM INSIDERS.OPS.SIGNAL_CONFIG QUALIFY ROW_NUMBER() OVER (ORDER BY version DESC) = 1
 ), quarters AS (
-  SELECT quarter, MAX(quarter_end_date) AS period_end FROM DIM_DATE WHERE quarter IN (<% HOLDING_QUARTERS %>) GROUP BY quarter
+  SELECT quarter, MAX(quarter_end_date) AS period_end FROM DIM_DATE_NEW WHERE quarter IN (<% HOLDING_QUARTERS %>) GROUP BY quarter
 ), q AS (
   SELECT qs.quarter, qs.period_end, MIN(d.date) AS event_date
   FROM quarters qs CROSS JOIN cfg
-  JOIN DIM_DATE d ON d.is_trading_day AND d.date >= DATEADD(day, cfg.config:fund_buying:disclosure_lag_days::INT, qs.period_end)
+  JOIN DIM_DATE_NEW d ON d.is_trading_day AND d.date >= DATEADD(day, cfg.config:fund_buying:disclosure_lag_days::INT, qs.period_end)
   GROUP BY qs.quarter, qs.period_end
 ), sub AS (
   SELECT s.ACCESSION_NUMBER AS acc, s.CIK AS fund_cik, s.FILING_DATE AS filing_date, q.quarter, q.period_end,
@@ -322,15 +340,16 @@ SELECT l.fund_cik, l.cusip, l.quarter,
        l.base_acc AS source_accession, l.base_date AS filing_date, BOOLOR_AGG(l.is_amendment) AS is_amendment
 FROM lines l
 JOIN q USING (quarter)
-LEFT JOIN DIM_FUND f ON f.fund_cik = l.fund_cik
-LEFT JOIN DIM_SECURITY sec ON sec.cusip = l.cusip AND q.period_end >= sec.valid_from AND q.period_end < sec.valid_to
+LEFT JOIN DIM_FUND_NEW f ON f.fund_cik = l.fund_cik
+LEFT JOIN DIM_SECURITY_NEW sec ON sec.cusip = l.cusip AND q.period_end >= sec.valid_from AND q.period_end < sec.valid_to
 GROUP BY l.fund_cik, l.cusip, l.quarter, f.fund_sk, sec.security_sk, q.period_end, l.base_acc, l.base_date;
+CREATE TABLE IF NOT EXISTS FACT_FUND_HOLDING LIKE FACT_FUND_HOLDING_NEW;
 
 
 -- =====================================================================
 -- 6. fact_daily_price: ticker x trading day from the latest snapshot in RAW.PRICE_SNAPSHOT.
 -- =====================================================================
-CREATE OR REPLACE TABLE FACT_DAILY_PRICE AS
+CREATE OR REPLACE TEMPORARY TABLE FACT_DAILY_PRICE_NEW AS
 SELECT ticker, date,
        MAX(IFF(variable = 'post-market_close_adjusted', value, NULL)) AS close_adj_usd,
        MAX(IFF(variable = 'post-market_close', value, NULL))          AS close_raw_usd,
@@ -338,10 +357,84 @@ SELECT ticker, date,
 FROM INSIDERS.RAW.PRICE_SNAPSHOT
 WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM INSIDERS.RAW.PRICE_SNAPSHOT)
 GROUP BY ticker, date, snapshot_date;
+CREATE TABLE IF NOT EXISTS FACT_DAILY_PRICE LIKE FACT_DAILY_PRICE_NEW;
 
 
 -- =====================================================================
--- 7. Reconciliation views.
+-- 7. Apply: MERGE each <TABLE>_NEW into its table on the key, then delete the keys that are
+--    gone, in one transaction (no DDL inside it: DDL would commit it). snow sql prints the rows
+--    inserted / updated / deleted per statement; a re-run on the same inputs gives 0 everywhere.
+--    HASH(t.*) <> HASH(s.*) compares whole rows, so unchanged rows are not rewritten. Dimension
+--    keys are the surrogate keys (one per version); facts and the bridge use their natural keys.
+-- =====================================================================
+BEGIN;
+
+MERGE INTO DIM_DATE t USING DIM_DATE_NEW s
+  ON t.date = s.date
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM DIM_DATE t WHERE NOT EXISTS (SELECT 1 FROM DIM_DATE_NEW s WHERE s.date = t.date);
+
+MERGE INTO DIM_COMPANY t USING DIM_COMPANY_NEW s
+  ON t.company_sk = s.company_sk
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM DIM_COMPANY t WHERE NOT EXISTS (SELECT 1 FROM DIM_COMPANY_NEW s WHERE s.company_sk = t.company_sk);
+
+MERGE INTO DIM_INSIDER t USING DIM_INSIDER_NEW s
+  ON t.insider_sk = s.insider_sk
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM DIM_INSIDER t WHERE NOT EXISTS (SELECT 1 FROM DIM_INSIDER_NEW s WHERE s.insider_sk = t.insider_sk);
+
+MERGE INTO DIM_SECURITY t USING DIM_SECURITY_NEW s
+  ON t.security_sk = s.security_sk
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM DIM_SECURITY t WHERE NOT EXISTS (SELECT 1 FROM DIM_SECURITY_NEW s WHERE s.security_sk = t.security_sk);
+
+MERGE INTO DIM_FUND t USING DIM_FUND_NEW s
+  ON t.fund_cik = s.fund_cik
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM DIM_FUND t WHERE NOT EXISTS (SELECT 1 FROM DIM_FUND_NEW s WHERE s.fund_cik = t.fund_cik);
+
+MERGE INTO FACT_INSIDER_TXN t USING FACT_INSIDER_TXN_NEW s
+  ON t.accession = s.accession AND t.table_kind = s.table_kind AND t.is_holding = s.is_holding AND t.line_no = s.line_no
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM FACT_INSIDER_TXN t
+  WHERE NOT EXISTS (SELECT 1 FROM FACT_INSIDER_TXN_NEW s
+                    WHERE s.accession = t.accession AND s.table_kind = t.table_kind
+                      AND s.is_holding = t.is_holding AND s.line_no = t.line_no);
+
+MERGE INTO BRIDGE_FILING_OWNER t USING BRIDGE_FILING_OWNER_NEW s
+  ON t.accession = s.accession AND t.owner_cik = s.owner_cik
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM BRIDGE_FILING_OWNER t
+  WHERE NOT EXISTS (SELECT 1 FROM BRIDGE_FILING_OWNER_NEW s WHERE s.accession = t.accession AND s.owner_cik = t.owner_cik);
+
+MERGE INTO FACT_FUND_HOLDING t USING FACT_FUND_HOLDING_NEW s
+  ON t.fund_cik = s.fund_cik AND t.cusip = s.cusip AND t.quarter = s.quarter
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM FACT_FUND_HOLDING t
+  WHERE NOT EXISTS (SELECT 1 FROM FACT_FUND_HOLDING_NEW s
+                    WHERE s.fund_cik = t.fund_cik AND s.cusip = t.cusip AND s.quarter = t.quarter);
+
+MERGE INTO FACT_DAILY_PRICE t USING FACT_DAILY_PRICE_NEW s
+  ON t.ticker = s.ticker AND t.date = s.date
+  WHEN MATCHED AND HASH(t.*) <> HASH(s.*) THEN UPDATE ALL BY NAME
+  WHEN NOT MATCHED THEN INSERT ALL BY NAME;
+DELETE FROM FACT_DAILY_PRICE t
+  WHERE NOT EXISTS (SELECT 1 FROM FACT_DAILY_PRICE_NEW s WHERE s.ticker = t.ticker AND s.date = t.date);
+
+COMMIT;
+
+
+-- =====================================================================
+-- 8. Reconciliation views.
 -- =====================================================================
 -- Days where the NYSE calendar and SPY's price dates disagree, over SPY's whole range in the
 -- Marketplace table (not only the snapshot). Expected: 2025-04-14, a trading day with no prices at all.
@@ -384,7 +477,7 @@ SELECT * FROM INSIDERS.OPS.RECON_TRADING_CALENDAR ORDER BY date;
 
 
 -- =====================================================================
--- 8. Checks. Keys and SCD2 rules (Snowflake does not enforce them); expect 0 everywhere.
+-- 9. Checks. Keys and SCD2 rules (Snowflake does not enforce them); expect 0 everywhere.
 --    The 4/A and 13F lines are counts to report, not errors.
 -- =====================================================================
 SELECT 'DIM_DATE duplicate date' AS check_name, COUNT(*) - COUNT(DISTINCT date) AS n FROM DIM_DATE

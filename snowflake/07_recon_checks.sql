@@ -6,7 +6,8 @@
 --   snow sql -c <connection_name> -f snowflake/07_recon_checks.sql \
 --     -D "FORM345_PERIODS=2024q4|2025q1|2025q2|2025q3|2025q4" \
 --     -D "FORM13F_PERIODS=01jun2025-31aug2025|01sep2025-30nov2025"
--- Without the -D values the CLI stops with "SQL rendering error" before running anything.
+-- All history: the -D values of 01's header (e.g. FORM13F_PERIODS=[^/]+). Without the -D values the
+-- CLI stops with "SQL rendering error" before running anything.
 --
 -- Same shape as the Week 4 dw-reconcile check: one row per check, MATCH when the two numbers are
 -- equal, otherwise DIFF. No tolerance. The checks below compare counts, but the two value columns
@@ -20,10 +21,14 @@
 -- The checks, by layer (the part of check_name before " | "):
 --   1 SEC file -> RAW (rows)    Per staged file: the rows CLO-37's converter counted while reading the
 --                               SEC zip (field "rows" in manifests/staged_<source>.jsonl) against the
---                               newest version of that file in RAW. Only tables that have a RAW table
---                               (01 skips the others, e.g. 13F SIGNATURE) and only the periods passed
---                               in. The id_map has no staged manifest, so it is only in layer 2.
---   2 RAW -> STAGING (rows)     OPS.RECON_STAGING_ROWS (02_staging.sql), one row per staged file.
+--                               newest version of that file in RAW.FORM345_* / RAW.FORM13F_* (what 01
+--                               COPYs). Only tables that have a RAW table (01 skips the others, e.g. 13F
+--                               SUMMARYPAGE) and only the periods passed in. The id_map has no staged
+--                               manifest, so it is only in layer 2.
+--   2 RAW -> STAGING (rows)     OPS.RECON_STAGING_ROWS (02_staging.sql): one row per staged file, or with
+--                               FORM345_SOURCE=cloudsql one row per Cloud SQL data set and table for
+--                               Form 3/4/5 (check names "cloudsql/<period>/<table>"). SEC file -> Cloud SQL
+--                               -> RAW.CLOUDSQL_* is CLO-68's (ingestion/recon/form4_three_way.py).
 --   3 STAGING -> MART (rows)    OPS.RECON_MART_ROWS (05_mart.sql).
 --   4 NYSE calendar vs SPY (days)  Days SPY has a price against NYSE trading days in MART.DIM_DATE, over
 --                               SPY's whole range in the Marketplace table. Expected DIFF by 1 day:
@@ -118,9 +123,25 @@ manifest_files AS (   -- staged tables that 01 loads into RAW
   WHERE (DECODE(m['source']::VARCHAR, 'form345', 'FORM345_', '13f', 'FORM13F_') || m['table']::VARCHAR)
         IN (SELECT table_name FROM INSIDERS.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'RAW')
 ),
-raw_files AS (
-  SELECT source, period, sec_table, raw_rows FROM INSIDERS.OPS.RECON_STAGING_ROWS
-  WHERE raw_rows IS NOT NULL AND source IN ('form345', '13f')
+raw_loaded AS (   -- rows per staged file and file version in RAW
+  SELECT _SOURCE_FILE AS f, _FILE_LAST_MODIFIED AS v, COUNT(*) AS n FROM INSIDERS.RAW.FORM345_SUBMISSION GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_REPORTINGOWNER GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_NONDERIV_TRANS GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_NONDERIV_HOLDING GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_DERIV_TRANS GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_DERIV_HOLDING GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM345_FOOTNOTES GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_SUBMISSION GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_COVERPAGE GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_INFOTABLE GROUP BY 1, 2
+),
+raw_files AS (    -- newest version of each file; source / period / table from its path
+  SELECT REGEXP_SUBSTR(f, '(form345|13f)/', 1, 1, 'e') AS source,
+         REGEXP_SUBSTR(f, '(form345|13f)/([^/]+)/', 1, 1, 'e', 2) AS period,
+         REGEXP_SUBSTR(f, '([A-Z0-9_]+)[.]tsv[.]gz$', 1, 1, 'e') AS sec_table,
+         n AS raw_rows
+  FROM raw_loaded
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY f ORDER BY v DESC) = 1
 ),
 file_to_raw AS (
   SELECT COALESCE(f.source, r.source) AS source, COALESCE(f.period, r.period) AS period,
@@ -167,6 +188,9 @@ FROM checks;
 -- =====================================================================
 -- 4. The newest batch: one line per layer (for the slide), then every check, then layer 5's MATCH
 --    share per period. duplicate_names should be 0 (check names are the key within a run).
+--    Last: checks whose numbers differ from the batch before. After re-running 01-06 on the same
+--    inputs (CLO-61: a re-run gives the same rows), and running this file twice, it returns no rows.
+--    A check only in one of the two batches is listed too (one side NULL).
 -- =====================================================================
 SELECT SPLIT_PART(check_name, ' | ', 1) AS layer, COUNT(*) AS checks,
        COUNT_IF(result = 'MATCH') AS n_match, COUNT_IF(result = 'DIFF') AS n_diff,
@@ -191,3 +215,18 @@ SELECT source_period, COUNT(*) AS filings, COUNT_IF(result = 'MATCH') AS n_match
 FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE
 GROUP BY source_period
 ORDER BY source_period;
+
+WITH last2 AS (   -- k = 1 the newest batch, k = 2 the one before
+  SELECT c.*, DENSE_RANK() OVER (ORDER BY c.checked_at_utc DESC) AS k
+  FROM INSIDERS.OPS.RECON_CHECK c
+  QUALIFY k <= 2
+)
+SELECT COALESCE(n.check_name, p.check_name) AS check_name,
+       p.source_value AS prev_source_value, n.source_value AS source_value,
+       p.warehouse_value AS prev_warehouse_value, n.warehouse_value AS warehouse_value,
+       p.checked_at_utc AS prev_checked_at_utc, n.checked_at_utc AS checked_at_utc
+FROM (SELECT * FROM last2 WHERE k = 1) n
+FULL OUTER JOIN (SELECT * FROM last2 WHERE k = 2) p ON p.check_name = n.check_name
+WHERE NOT EQUAL_NULL(n.source_value, p.source_value) OR NOT EQUAL_NULL(n.warehouse_value, p.warehouse_value)
+   OR n.check_name IS NULL OR p.check_name IS NULL
+ORDER BY check_name;
