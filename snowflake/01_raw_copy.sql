@@ -17,8 +17,14 @@
 --     -D "FORM13F_PERIODS=01jun2025-31aug2025|01sep2025-30nov2025" \
 --     -D "ID_MAP_QUARTERS=2025Q3"
 -- The periods are regex alternatives matched against the folder names, so a new quarter is one
--- more "|...". For check-in, 2024q4-2025q2 only have SUBMISSION staged (CLO-37), which is all the
--- "filed a Form 3/4/5 in the last 4 quarters" rule needs; COPY simply finds no other files there.
+-- more "|...". All history (CLO-61; CLO-111 staged every period, 8 Form 3/4/5 tables per period):
+--     -D "FORM345_PERIODS=201[7-9]q[1-4]|202[0-5]q[1-4]"   (2017q1-2025q4, the quarters Cloud SQL has)
+--     -D "FORM13F_PERIODS=[^/]+"                            (all 54 13F periods)
+-- Form 3/4/5 in RAW is only read by 02_staging.sql with FORM345_SOURCE=dataset; with cloudsql, STAGING
+-- comes from RAW.CLOUDSQL_* and the periods above only feed the file -> RAW check (07, layer 1).
+-- SUBMISSION has 13 columns in 2006q1-2022q4 and 14 from 2023q1 (AFF10B5ONE added at the end,
+-- CLO-111). The header check accepts the 13-column header for SUBMISSION, and COPY reads the missing
+-- 14th column as NULL (checked on 2017q1: $14 is NULL on all 70,217 rows).
 --
 -- Re-runnable: COPY keeps load metadata per table (which files, with which checksum) and skips
 -- files it has already loaded, so a second run loads 0 files and adds 0 rows. A file that was re-uploaded with new
@@ -233,6 +239,9 @@ expected AS (
 SELECT s.file_name, s.raw_table,
        CASE WHEN e.raw_table IS NULL THEN 'skipped: no RAW table'
             WHEN s.file_header = e.expected_header THEN 'ok'
+            -- SUBMISSION before 2023q1: the same columns without the last one, AFF10B5ONE (header note)
+            WHEN s.raw_table = 'FORM345_SUBMISSION' AND s.file_header || '\tAFF10B5ONE' = e.expected_header
+                 THEN 'ok: no AFF10B5ONE'
             ELSE 'MISMATCH' END AS status,
        s.file_header, e.expected_header
 FROM staged s LEFT JOIN expected e USING (raw_table);
@@ -248,7 +257,7 @@ DECLARE
   n_ok INTEGER;
 BEGIN
   n_bad := (SELECT COUNT(*) FROM HEADER_CHECK WHERE status = 'MISMATCH');
-  n_ok := (SELECT COUNT(*) FROM HEADER_CHECK WHERE status = 'ok');
+  n_ok := (SELECT COUNT(*) FROM HEADER_CHECK WHERE STARTSWITH(status, 'ok'));
   IF (n_bad > 0) THEN
     RAISE header_mismatch;
   END IF;
