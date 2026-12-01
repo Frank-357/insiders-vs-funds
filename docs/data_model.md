@@ -141,7 +141,7 @@ erDiagram
 | `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60），Cloud SQL `ops` 的镜像 `RAW.CLOUDSQL_*`（CLO-47 同步，表结构在 `snowflake/09_cloudsql_sync.sql`） | LOADER；`RAW.CLOUDSQL_*` 和股价快照是 TRANSFORMER |
 | `STAGING` | 类型、格式统一过的明细：Form 3/4/5（Cloud SQL 的表名和列名：FILING、FILING_OWNER、TRANSACTION_LINE、FOOTNOTE）、13F（SUBMISSION、COVERPAGE、INFOTABLE、SUMMARYPAGE，含迟交和更正版，不删）、id_map。Form 3/4/5 从哪来由 `02_staging.sql` 的 `FORM345_SOURCE` 定：`cloudsql` 读 `RAW.CLOUDSQL_*`（M2，每份申报的所有版本都要，不只是 `CLOUDSQL_FILING_CURRENT`），`dataset` 读 SEC 数据集的 `RAW.FORM345_*`（check-in，以及同步没进来之前）。两种来源建出来的表一样，MART 不用改（CLO-61） | TRANSFORMER |
 | `MART` | 下面的维度表、事实表、桥表和两张派生表。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
-| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`；`recon_13f_summarypage` 是第 5 层的明细视图，一行 = 一份 13F 申报：SUMMARYPAGE 自报的条数、金额，这份申报在 `STAGING.FORM13F_INFOTABLE` 的行数、`SUM(VALUE)`，MATCH / DIFF，CLO-67）、`load_log` | TRANSFORMER |
+| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`；`recon_13f_summarypage` 是第 5 层的明细视图，一行 = 一份 13F 申报：SUMMARYPAGE 自报的条数、金额，这份申报在 `STAGING.FORM13F_INFOTABLE` 的行数、`SUM(VALUE)`，MATCH / DIFF，DIFF 的归类 `diff_kind`，CLO-67）、`load_log` | TRANSFORMER |
 
 ### 通用规则
 

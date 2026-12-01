@@ -23,7 +23,7 @@
 --                               SEC zip (field "rows" in manifests/staged_<source>.jsonl) against the
 --                               newest version of that file in RAW.FORM345_* / RAW.FORM13F_* (what 01
 --                               COPYs). Only tables that have a RAW table (01 skips the others, e.g. 13F
---                               SUMMARYPAGE) and only the periods passed in. The id_map has no staged
+--                               SIGNATURE) and only the periods passed in. The id_map has no staged
 --                               manifest, so it is only in layer 2.
 --   2 RAW -> STAGING (rows)     OPS.RECON_STAGING_ROWS (02_staging.sql): one row per staged file, or with
 --                               FORM345_SOURCE=cloudsql one row per Cloud SQL data set and table for
@@ -46,9 +46,10 @@
 --                               INFOTABLE's, so warehouse_value / source_value is the MATCH share. A row
 --                               per filing would add 17,629 rows a run for the two check-in periods (all
 --                               54 periods have 326,126 summary pages), so, as with layer 4, the filings
---                               are in the view and the last query prints the share per period. DIFFs
---                               are expected: for those filings the two SEC files already disagree
---                               (Linear CLO-67 groups them by cause).
+--                               are in the view and section 4 prints how many there are per period and
+--                               diff_kind. This layer checks the source data, not the load: DIFFs are
+--                               expected, because for those filings the two SEC files already disagree.
+--                               The view's diff_kind says what each DIFF is (Linear CLO-67's groups).
 -- CLO-68 (Form 4 via Cloud SQL) adds its checks as more UNION ALL branches.
 
 USE ROLE TRANSFORMER;
@@ -75,12 +76,19 @@ CREATE TABLE IF NOT EXISTS INSIDERS.OPS.RECON_CHECK (
 -- 2. Layer 5 detail (CLO-67): one row per 13F filing that has a summary page or information table
 --    rows. A missing summary page gives NULL totals (DIFF); missing table rows count as 0 rows, $0.
 --    Most 13F-NT notices have neither and are not here; the few with a summary page say 0 / 0.
+--    diff_kind: why a filing is DIFF, the groups of Linear CLO-67 (11/30), tested in this order, the
+--    first that holds wins. e / v = the summary page's TABLEENTRYTOTAL / TABLEVALUETOTAL, n / s = the
+--    filing's INFOTABLE rows / SUM(VALUE), n_zero = its rows with VALUE = 0; all as filed, so "$"
+--    is the filing's own unit. '00 MATCH' is the same as result = 'MATCH'. NULLIF in 09: a $0 summary
+--    page that matches none of the groups above would otherwise stop the view with "Division by zero"
+--    (one filing in the 54 periods, 0000950123-22-006577; it is '11').
 -- =====================================================================
 CREATE OR REPLACE VIEW INSIDERS.OPS.RECON_13F_SUMMARYPAGE
   COMMENT = 'CLO-67: per 13F filing, SUMMARYPAGE TABLEENTRYTOTAL / TABLEVALUETOTAL vs STAGING.FORM13F_INFOTABLE rows / SUM(VALUE)'
 AS
 WITH info AS (
-  SELECT SOURCE_PERIOD, ACCESSION_NUMBER, COUNT(*) AS infotable_rows, SUM(VALUE) AS infotable_value
+  SELECT SOURCE_PERIOD, ACCESSION_NUMBER, COUNT(*) AS infotable_rows, SUM(VALUE) AS infotable_value,
+         COUNT_IF(VALUE = 0) AS infotable_zero_rows
   FROM INSIDERS.STAGING.FORM13F_INFOTABLE
   GROUP BY SOURCE_PERIOD, ACCESSION_NUMBER
 ),
@@ -90,9 +98,34 @@ filing AS (
          p.ISCONFIDENTIALOMITTED AS is_confidential_omitted,
          p.OTHERINCLUDEDMANAGERSCOUNT AS other_included_managers,
          p.TABLEENTRYTOTAL AS table_entry_total, COALESCE(i.infotable_rows, 0) AS infotable_rows,
-         p.TABLEVALUETOTAL AS table_value_total, COALESCE(i.infotable_value, 0) AS infotable_value
+         p.TABLEVALUETOTAL AS table_value_total, COALESCE(i.infotable_value, 0) AS infotable_value,
+         COALESCE(i.infotable_zero_rows, 0) AS infotable_zero_rows
   FROM INSIDERS.STAGING.FORM13F_SUMMARYPAGE p
   FULL OUTER JOIN info i ON i.SOURCE_PERIOD = p.SOURCE_PERIOD AND i.ACCESSION_NUMBER = p.ACCESSION_NUMBER
+),
+classified AS (
+  SELECT *,
+         CASE
+           WHEN e = n AND v = s THEN '00 MATCH'
+           WHEN e IS NULL OR v IS NULL THEN '00b no summary page or blank total'
+           WHEN e = n AND ABS(s - v) <= n THEN '01 value: rounding, |diff| <= $1 per row'
+           WHEN e = n AND ABS(v / 1000 - s) <= n THEN '02 value: INFOTABLE in $000, SUMMARYPAGE in $'
+           WHEN e = n AND ABS(s / 1000 - v) <= n THEN '03 value: SUMMARYPAGE in $000, INFOTABLE in $'
+           WHEN e = 0 AND v = 0 AND n_zero = n THEN '04 summary 0 rows / $0, INFOTABLE rows all VALUE 0'
+           WHEN e = 0 AND v = 0 THEN '05 summary 0 rows / $0, INFOTABLE has holdings'
+           WHEN v > 0 AND v IN (n, e) AND v <> s THEN '05b TABLEVALUETOTAL holds a row count'
+           WHEN v = s AND ABS(n - e) = 1 THEN '06 entries off by 1, value equal'
+           WHEN v = s THEN '07 entries off by more than 1, value equal'
+           WHEN conf AND (e > n OR v > s) THEN '08 ISCONFIDENTIALOMITTED = Y, summary above the public table'
+           WHEN e = n AND ((s / NULLIF(v, 0)) BETWEEN 9.9 AND 10.1 OR (s / NULLIF(v, 0)) BETWEEN 0.099 AND 0.101)
+             THEN '09 value only: x10 or /10'
+           WHEN e = n AND REGEXP_LIKE(TO_VARCHAR(ABS(s - v)), '[1-9]0*') THEN '10 value only: diff is one digit (1-9 x 10^k)'
+           WHEN e = n THEN '11 value only: no pattern'
+           ELSE '12 entries and value both differ'
+         END AS diff_kind
+  FROM (SELECT *, table_entry_total AS e, infotable_rows AS n, table_value_total AS v, infotable_value AS s,
+               is_confidential_omitted AS conf, infotable_zero_rows AS n_zero
+        FROM filing)
 )
 SELECT f.source_period, f.accession_number, s.CIK AS filer_cik, s.SUBMISSIONTYPE AS submission_type,
        c.REPORTTYPE AS report_type, c.AMENDMENTTYPE AS amendment_type, s.FILING_DATE AS filing_date,
@@ -100,8 +133,9 @@ SELECT f.source_period, f.accession_number, s.CIK AS filer_cik, s.SUBMISSIONTYPE
        f.table_entry_total, f.infotable_rows, f.table_value_total, f.infotable_value,
        IFF(f.table_entry_total = f.infotable_rows, 'MATCH', 'DIFF') AS entries_result,   -- a NULL side gives DIFF
        IFF(f.table_value_total = f.infotable_value, 'MATCH', 'DIFF') AS value_result,
-       IFF(entries_result = 'MATCH' AND value_result = 'MATCH', 'MATCH', 'DIFF') AS result
-FROM filing f
+       IFF(entries_result = 'MATCH' AND value_result = 'MATCH', 'MATCH', 'DIFF') AS result,
+       f.diff_kind
+FROM classified f
 LEFT JOIN INSIDERS.STAGING.FORM13F_SUBMISSION s ON s.ACCESSION_NUMBER = f.accession_number
 LEFT JOIN INSIDERS.STAGING.FORM13F_COVERPAGE c ON c.ACCESSION_NUMBER = f.accession_number;
 
@@ -134,6 +168,7 @@ raw_loaded AS (   -- rows per staged file and file version in RAW
   UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_SUBMISSION GROUP BY 1, 2
   UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_COVERPAGE GROUP BY 1, 2
   UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_INFOTABLE GROUP BY 1, 2
+  UNION ALL SELECT _SOURCE_FILE, _FILE_LAST_MODIFIED, COUNT(*) FROM INSIDERS.RAW.FORM13F_SUMMARYPAGE GROUP BY 1, 2
 ),
 raw_files AS (    -- newest version of each file; source / period / table from its path
   SELECT REGEXP_SUBSTR(f, '(form345|13f)/', 1, 1, 'e') AS source,
@@ -186,8 +221,8 @@ FROM checks;
 
 
 -- =====================================================================
--- 4. The newest batch: one line per layer (for the slide), then every check, then layer 5's MATCH
---    share per period. duplicate_names should be 0 (check names are the key within a run).
+-- 4. The newest batch: one line per layer (for the slide), then every check, then layer 5's filings
+--    per period and diff_kind. duplicate_names should be 0 (check names are the key within a run).
 --    Last: checks whose numbers differ from the batch before. After re-running 01-06 on the same
 --    inputs (CLO-61: a re-run gives the same rows), and running this file twice, it returns no rows.
 --    A check only in one of the two batches is listed too (one side NULL).
@@ -205,16 +240,13 @@ FROM INSIDERS.OPS.RECON_CHECK
 WHERE checked_at_utc = (SELECT MAX(checked_at_utc) FROM INSIDERS.OPS.RECON_CHECK)
 ORDER BY check_name;
 
--- Layer 5: which of the two totals differs. The DIFF filings themselves:
---   SELECT * FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE WHERE result = 'DIFF' ORDER BY source_period, accession_number;
-SELECT source_period, COUNT(*) AS filings, COUNT_IF(result = 'MATCH') AS n_match,
-       ROUND(100 * n_match / filings, 1) AS pct_match,
-       COUNT_IF(entries_result = 'DIFF' AND value_result = 'MATCH') AS n_diff_entries_only,
-       COUNT_IF(entries_result = 'MATCH' AND value_result = 'DIFF') AS n_diff_value_only,
-       COUNT_IF(entries_result = 'DIFF' AND value_result = 'DIFF') AS n_diff_both
+-- Layer 5: filings per period and diff_kind (why a filing is DIFF; '00 MATCH' are the MATCHes). The
+-- DIFF filings themselves:
+--   SELECT * FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE WHERE result = 'DIFF' ORDER BY source_period, diff_kind, accession_number;
+SELECT source_period, diff_kind, COUNT(*) AS filings
 FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE
-GROUP BY source_period
-ORDER BY source_period;
+GROUP BY source_period, diff_kind
+ORDER BY source_period, diff_kind;
 
 WITH last2 AS (   -- k = 1 the newest batch, k = 2 the one before
   SELECT c.*, DENSE_RANK() OVER (ORDER BY c.checked_at_utc DESC) AS k

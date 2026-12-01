@@ -18,7 +18,8 @@ SQL = {name: (ROOT / "snowflake" / name).read_text(encoding="utf-8")
        for name in ["01_raw_copy.sql", "02_staging.sql", "05_mart.sql", "07_recon_checks.sql"]}
 
 STAGING_TABLES = ["FILING", "FILING_OWNER", "TRANSACTION_LINE", "FOOTNOTE",
-                  "FORM13F_SUBMISSION", "FORM13F_COVERPAGE", "FORM13F_INFOTABLE", "ID_MAP"]
+                  "FORM13F_SUBMISSION", "FORM13F_COVERPAGE", "FORM13F_INFOTABLE", "FORM13F_SUMMARYPAGE",
+                  "ID_MAP"]
 MART_TABLES = ["DIM_DATE", "DIM_COMPANY", "DIM_INSIDER", "DIM_SECURITY", "DIM_FUND",
                "FACT_INSIDER_TXN", "BRIDGE_FILING_OWNER", "FACT_FUND_HOLDING", "FACT_DAILY_PRICE"]
 # Keys in docs/data_model.md: surrogate key for the dimensions (one row per version), natural key otherwise.
