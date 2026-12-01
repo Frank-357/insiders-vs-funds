@@ -116,14 +116,20 @@ CREATE TABLE IF NOT EXISTS DIM_DATE LIKE DIM_DATE_NEW;
 
 -- =====================================================================
 -- 2. dim_company (SCD2 on name, ticker) and dim_insider (SCD2 on name). History from what each
---    filing says (Q7): one row per entity and filing day (the day's last filing wins), a new version
---    when the normalized name or the cleaned ticker changes. valid_to is exclusive; current = 9999-12-31.
+--    filing says (Q7): one row per entity and filing day, a new version when the normalized name or
+--    the cleaned ticker changes. valid_to is exclusive; current = 9999-12-31.
+--    The day's filing: one with both name and ticker (dim_insider: with a name) first, then the
+--    highest accession. Accession is not time order (its first 10 digits are the filer agent's CIK)
+--    and the data sets have no accepted_at_utc, so it only breaks ties. Without the first rule a
+--    filing with no name made a one-day empty version (Meta 2021-02-16: 0000950103-21-002352 has
+--    Facebook Inc, -002353 no name). Nothing is carried over from another day.
 --    Ticker (CLO-62): the filed ticker (STAGING keeps it as filed, upper case) without brackets,
 --    parentheses or quotes around it ("(SIRI)", '"OMEX"'), without an exchange label in front
 --    ("NYSE: KRC", "NASDAQ:RMR", "(NYSE:FBC)") or behind ("NTIP-NYSE", "DYSL:OB"); then a placeholder
 --    (empty, NONE, N/A, NA, N.A., -, --) is NULL. Anything else stays as filed, lists of share classes
 --    ("LEN, LEN.B") included. On the 2017q1-2025q4 SEC data sets (1,812,771 filings) 22,302 filings
---    end up with no ticker, and the cleanup turns 18,373 company versions into 17,397.
+--    end up with no ticker, the cleanup turns 18,373 company versions into 17,397, and picking the
+--    day's filing as above turns them into 17,032 (dim_insider: 142,605 into 142,524).
 -- =====================================================================
 CREATE OR REPLACE TEMPORARY TABLE DIM_COMPANY_NEW AS
 WITH filed AS (
@@ -139,7 +145,8 @@ WITH filed AS (
          IFF(ticker_clean IN ('', 'NONE', 'N/A', 'NA', 'N.A.', '-', '--'), NULL, ticker_clean) AS ticker,
          TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(name), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
   FROM filed
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY cik, filing_date ORDER BY accession DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY cik, filing_date
+            ORDER BY IFF(name_norm IS NULL OR name_norm = '', 1, 0) + IFF(ticker IS NULL, 1, 0), accession DESC) = 1
 ), versions AS (
   SELECT *, MD5(COALESCE(name_norm, '') || '|' || COALESCE(ticker, '')) AS hash_diff
   FROM daily
@@ -160,7 +167,8 @@ WITH daily AS (
          TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(o.owner_name_as_filed), '[^A-Z0-9 ]', ''), ' +', ' ')) AS name_norm
   FROM INSIDERS.STAGING.FILING_OWNER o JOIN INSIDERS.STAGING.FILING f USING (accession)
   WHERE f.filing_date IS NOT NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY o.owner_cik, f.filing_date ORDER BY o.accession DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY o.owner_cik, f.filing_date
+            ORDER BY IFF(name_norm IS NULL OR name_norm = '', 1, 0), o.accession DESC) = 1
 ), versions AS (
   SELECT *, MD5(COALESCE(name_norm, '')) AS hash_diff
   FROM daily
