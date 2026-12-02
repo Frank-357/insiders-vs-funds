@@ -190,6 +190,7 @@ erDiagram
 - **主要列**：`cusip6`、`category`（`common` / `adr` / `etf_fund` / `debt` / `unknown` / …，来自 id_map 输出文件；Cloud SQL 里这一列在 `security` 表上）、`name_13f`、`title_13f`（13F 的 `TITLEOFCLASS`，spec 第 2 节判断 `unknown` 类证券要用）、`issuer_cik`、`ticker`（id_map 原样）、`price_ticker`（价格表的写法：id_map 写 `BF-B`，价格表写 `BF.B`；只转换普通股里"字母-单个字母"这种。**取股价用这一列**）、`composite_figi`、`id_map_method`、`needs_review`、`check_digit_ok`（模 10 校验位，由 id_map 产出，CLO-49 的 follow-up PR #17）、`id_map_quarter`（这个版本来自哪个季度的 id_map）
 - **跟踪的列**【Q5】：`ticker`、`issuer_cik`、`name_13f`。ticker 变的时候 CUSIP 往往不变（FB → META），取股价要用当时的 ticker
 - **历史从哪来**：id_map 每个季度一份，所以 `valid_from` 只精确到季度。check-in 只有 2025Q3 一份；M2 用 id_map v2（带有效期，CLO-50）。季度中间换 ticker 的，在算收益时接起来（spec 5.3）
+- **版本什么时候结束**（CLO-117）：CUSIP 不在下一季的 id_map 里（持有的机构少于 2 家，或者证券没了），版本照样有效到那一季结束，结束日是再下一季的第一天。"下一季"指 `STAGING.ID_MAP` 里下一个加载了的季度。这样 ticker 以后归了别的证券，股价不会接到旧 CUSIP 上（spec 5.4，BBBY）；信号之后那一季离开 13F 的公司，入场日也还有价格。只缺一季、回来时跟踪的列没变，算同一个版本；缺两季以上，版本结束，回来时开新版本。只有在最新一季 id_map 里的 CUSIP 有当前版本
 - **谁产出**：CLO-60 · Tianrun，数据来自 CLO-49 / CLO-50 · Jonathan（`staged/id_map/<季度>/`）
 - **谁在用**：13F → 公司、按日期限定的股价关联（spec 5.4）
 
