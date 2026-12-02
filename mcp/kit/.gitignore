@@ -1,0 +1,4 @@
+# The hook's call log (.claude/hooks/pre_tool_use.py): tool inputs only, never committed
+.claude/tool-log.txt
+# Personal Claude Code settings stay local (same rule as the repo root)
+.claude/settings.local.json

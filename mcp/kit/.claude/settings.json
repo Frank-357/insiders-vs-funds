@@ -1,0 +1,49 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__insiders-snowflake__flagged_companies",
+      "mcp__insiders-snowflake__company_timeline",
+      "mcp__insiders-snowflake__run_readonly_sql",
+      "Edit(./prompts.md)"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Monitor",
+      "WebFetch",
+      "WebSearch",
+      "Write",
+      "NotebookEdit",
+      "Edit(**)",
+      "Edit(!prompts.md)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)",
+      "Read(~/.snowflake/**)",
+      "Read(//**/connections.toml)",
+      "Read(//**/snowflake_config.toml)",
+      "Read(//**/.streamlit/secrets.toml)",
+      "Read(//**/*.pem)",
+      "Read(//**/*.p8)",
+      "Read(//**/*.key)",
+      "Read(//**/service-account*.json)",
+      "Read(//**/*-credentials.json)",
+      "Read(//**/gcp-key*.json)"
+    ],
+    "blockWritesOutsideWorkingDirectories": true
+  },
+  "enabledMcpjsonServers": ["insiders-snowflake"],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(mcp__.*|Agent|Task|Skill|Edit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/../../.venv/bin/python\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_tool_use.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
