@@ -1,8 +1,9 @@
 """Data shaping and the chart for the company timeline page (CLO-82). No Streamlit import.
 
-Three panels share one time axis (Altair vconcat with a shared x scale). Every point sits on the
-day the information became public: prices on their trading day, Form 4 sales on the original
-filing date, 13F holder counts on the quarter's 13F deadline.
+Three panels share one time axis (Altair vconcat with a shared x scale). Prices sit on their
+trading day, 13F holder counts on the quarter's 13F deadline and Form 4 sales on the original
+filing date. A sale shows the latest version of its line, which a later 4/A may have changed or
+added after that date; the tooltip counts those lines (corrected_later).
 """
 
 import altair as alt
@@ -17,7 +18,7 @@ _WIDTH = 900
 # The color legend sits above the panel: on the right it would stretch the short sales panel.
 _LEGEND = alt.Legend(orient="top", direction="horizontal")
 
-SALES_BY_DAY_COLUMNS = ["public_date", "plan", "n_lines", "shares", "value_usd", "insiders"]
+SALES_BY_DAY_COLUMNS = ["public_date", "plan", "n_lines", "n_corrected", "shares", "value_usd", "insiders"]
 
 
 def to_dates(values: pd.Series) -> pd.Series:
@@ -26,7 +27,8 @@ def to_dates(values: pd.Series) -> pd.Series:
 
 
 def sales_by_day(sales: pd.DataFrame) -> pd.DataFrame:
-    """One row per public date and 10b5-1 flag: sale lines, shares, value in USD and who sold.
+    """One row per public date and 10b5-1 flag: sale lines, lines corrected later by a 4/A, shares,
+    value in USD and who sold.
 
     value_usd is NaN (not 0) on a day when no line has a price (price only in a footnote), so the
     chart does not show such a day as a zero-value sale.
@@ -41,6 +43,8 @@ def sales_by_day(sales: pd.DataFrame) -> pd.DataFrame:
     )
     out = df.groupby(["public_date", "plan"], as_index=False).agg(
         n_lines=("accession", "size"),
+        # corrected_later is NULL when this version has no filing_date yet (a live filing).
+        n_corrected=("corrected_later", lambda v: int(v.fillna(False).astype(bool).sum())),
         shares=("shares", "sum"),
         value_usd=("value_usd", lambda v: v.sum(min_count=1)),
         insiders=("insiders", lambda v: "; ".join(sorted(set(v.dropna())))),
@@ -80,6 +84,7 @@ def timeline_chart(prices: pd.DataFrame, sales_daily: pd.DataFrame, holders: pd.
                 alt.Tooltip("plan:N", title="Sale"),
                 alt.Tooltip("insiders:N", title="Insiders"),
                 alt.Tooltip("n_lines:Q", title="Sale lines"),
+                alt.Tooltip("n_corrected:Q", title="Lines corrected later by a 4/A"),
                 alt.Tooltip("shares:Q", title="Shares sold", format=",.0f"),
                 alt.Tooltip("value_usd:Q", title="Value sold (USD)", format=",.0f"),
             ],

@@ -43,6 +43,7 @@ SALES = pd.DataFrame({
     "public_date": [dt.date(2025, 7, 3), dt.date(2025, 7, 3)],
     "transaction_date": [dt.date(2025, 7, 1), dt.date(2025, 7, 1)],
     "filing_date": [dt.date(2025, 7, 3), dt.date(2025, 7, 3)],
+    "corrected_later": [False, False],
     "document_type": ["4", "4"],
     "insiders": ["BEZOS JEFFREY P", "Jassy Andrew R"],
     "officer_titles": ["Executive Chair", "President and CEO"],

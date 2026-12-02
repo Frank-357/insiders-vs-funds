@@ -235,7 +235,9 @@ def insider_sales_sql(cik: str, rules: TimelineRules) -> str:
     Same line filter as the insider signal (spec 3.1, 06_signal_quarter.sql section 3), but 10b5-1
     sales are kept and flagged (the signal drops them), and every line is shown in its latest
     version (is_current_version: what is known now, data_model.md). public_date is the original
-    filing date (root_filing_date), the day the sale became public; a later 4/A does not move it.
+    filing date (root_filing_date): the sale is drawn on the day it first became public, but shares
+    and value are the latest version, which a later 4/A may have changed or added after that day.
+    corrected_later marks those lines: this version was filed after the original.
     Owners are aggregated per filing first, so a joint filing does not repeat its lines.
     """
     return f"""WITH owners AS (
@@ -249,6 +251,7 @@ def insider_sales_sql(cik: str, rules: TimelineRules) -> str:
 SELECT t.root_filing_date AS public_date,
        t.transaction_date,
        t.filing_date,
+       t.filing_date > t.root_filing_date AS corrected_later,
        t.document_type,
        o.insiders,
        o.officer_titles,

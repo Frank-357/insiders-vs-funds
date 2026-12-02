@@ -30,8 +30,9 @@ st.set_page_config(page_title="Company timeline · Insiders vs. funds", layout="
 st.title("Company timeline")
 st.caption(
     "One company's insider selling, the number of 13F funds holding it, and its stock price on one time "
-    "axis. Each point sits on the day it became public: a Form 4 sale on its original filing date, a "
-    "quarter's 13F holder count on that quarter's 13F deadline (only filings made by then are counted). "
+    "axis. A Form 4 sale sits on its original filing date; its shares and value are the latest version, "
+    "which a later 4/A may have changed or added (marked 'Corrected later'). A quarter's 13F holder count "
+    "sits on that quarter's 13F deadline (only filings made by then are counted). "
     "Rules: docs/signal_spec.md; thresholds: config/signals.yaml."
 )
 
@@ -112,9 +113,13 @@ with st.expander("Insider sales: one row per Form 4 sale line"):
         sales,
         hide_index=True,
         column_config={
-            "public_date": st.column_config.DateColumn("Filed (original)", help="The day the sale became public"),
+            "public_date": st.column_config.DateColumn("Filed (original)", help="The day the sale first became public"),
             "transaction_date": st.column_config.DateColumn("Transaction date"),
             "filing_date": st.column_config.DateColumn("Filed (this version)"),
+            "corrected_later": st.column_config.CheckboxColumn(
+                "Corrected later",
+                help="This version is a 4/A filed after the original: shares and value may differ from what "
+                     "was public on the original filing date"),
             "document_type": st.column_config.TextColumn("Form"),
             "insiders": st.column_config.TextColumn("Insiders (as filed)"),
             "officer_titles": st.column_config.TextColumn("Officer title"),

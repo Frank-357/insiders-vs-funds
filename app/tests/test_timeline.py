@@ -100,6 +100,8 @@ def test_sales_table_and_count_use_the_same_line_filter():
     # 10b5-1 sales are shown and flagged, not dropped; the x position is the original filing date.
     assert "t.is_10b5_1," in table and "NOT t.is_10b5_1" not in table
     assert "t.root_filing_date AS public_date" in table
+    # numbers are the latest version: lines a later 4/A changed or added are marked (Frank, #67)
+    assert "t.filing_date > t.root_filing_date AS corrected_later" in table
 
 
 def test_roles_must_be_officer_or_director():
@@ -146,18 +148,20 @@ def _sales():
         "value_usd": [22000.0, 11000.0, 2200.0, None],   # price only in a footnote on the last line
         "is_10b5_1": [True, True, False, False],
         "accession": ["a1", "a1", "a2", "a3"],
+        "corrected_later": [True, False, None, False],   # None: a live 4/A without filing_date yet
     })
 
 
 def test_sales_by_day_sums_per_date_and_plan():
     out = sales_by_day(_sales())
-    assert list(out.columns) == ["public_date", "plan", "n_lines", "shares", "value_usd", "insiders"]
+    assert list(out.columns) == ["public_date", "plan", "n_lines", "n_corrected", "shares", "value_usd", "insiders"]
     assert len(out) == 3
     plan = out[(out["public_date"] == pd.Timestamp("2025-07-03")) & (out["plan"] == PLAN_YES)].iloc[0]
-    assert (plan["n_lines"], plan["shares"], plan["value_usd"]) == (2, 150.0, 33000.0)
+    assert (plan["n_lines"], plan["n_corrected"], plan["shares"], plan["value_usd"]) == (2, 1, 150.0, 33000.0)
     assert plan["insiders"] == "BEZOS JEFFREY P"
     no_plan = out[(out["public_date"] == pd.Timestamp("2025-07-03")) & (out["plan"] == PLAN_NO)].iloc[0]
     assert no_plan["insiders"] == "Jassy Andrew R"
+    assert no_plan["n_corrected"] == 0
 
 
 def test_a_day_without_any_price_has_no_value_not_zero():

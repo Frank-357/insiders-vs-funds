@@ -8,9 +8,10 @@ Two pages:
   `MART.DIM_COMPANY` (the version valid on the event date).
 * **Company timeline** (`pages/1_Company_timeline.py`, CLO-82): pick a ticker (AMZN by default) and see
   the company's insider sales, the number of 13F funds holding it and its stock price on one shared time
-  axis. Every point sits on the day it became public: Form 4 sales on the original filing date, a
-  quarter's 13F holder count on its 13F deadline (quarter end + 45 days, next trading day; only filings
-  made by then count). Sales are Form 4 Table I code `S` by officers and directors, 10b5-1 sales shown
+  axis. Form 4 sales sit on the original filing date, with shares and value from the latest version,
+  which a later 4/A may have changed or added (the tooltip and the table mark those lines as corrected
+  later); a quarter's 13F holder count sits on its 13F deadline (quarter end + 45 days, next trading
+  day; only filings made by then count). Sales are Form 4 Table I code `S` by officers and directors, 10b5-1 sales shown
   apart; holders are distinct 13F filers over the company's eligible common CUSIPs, tied to the company
   by the id_map version valid at the quarter end (`FACT_FUND_HOLDING.security_sk`). The rules are read
   from `config/signals.yaml` (the AGENT role cannot read `OPS.SIGNAL_CONFIG`), so `config/` has to ship
