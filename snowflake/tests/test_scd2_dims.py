@@ -121,7 +121,7 @@ def _day_pick(dim: str, key: str):
     daily = re.search(r"daily AS \((.*?)\n\), versions AS", _select(dim), re.S).group(1)
     m = re.search(r"QUALIFY ROW_NUMBER\(\) OVER \(PARTITION BY (.*?)\s+ORDER BY (.*)\) = 1$", daily.strip(), re.S)
     assert m, f"{dim}: no per-day QUALIFY"
-    assert [c.split(".")[-1] for c in _split_top(m.group(1), ",")] == [key, "filing_date"]
+    assert [c.split(".")[-1] for c in _split_top(m.group(1), ",")] == [key, "public_date"]
     order = []
     for item in _split_top(" ".join(m.group(2).split()), ","):
         desc = item.endswith(" DESC")
