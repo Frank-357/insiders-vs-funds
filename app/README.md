@@ -44,3 +44,10 @@ Streamlit in Snowflake or Cloud Run is not decided yet (Linear CLO-80). `st.conn
 works in both: in Streamlit in Snowflake it uses the app's own session, on Cloud Run it reads
 `[connections.snowflake]` from the secrets. The pages should not need to change; anything about the
 connection stays in `db.py` and the secrets.
+
+## Data checks page (CLO-84)
+
+`pages/2_Data_checks.py` shows the newest batch of each layer in `OPS.RECON_CHECK` (MATCH / DIFF counts
+and the DIFF rows) and the id_map coverage of the quarter; its SQL is in `data_checks.py`, its tests in
+`tests/test_data_checks.py` and `tests/test_data_checks_page.py`. The `AGENT` role reads only MART
+(`snowflake/00_setup.sql`), so this page needs read access to `OPS.RECON_CHECK` (not granted yet).
