@@ -105,3 +105,33 @@ def test_extract_pages_children_and_overlap(conn):
     later = [f["accession"] for b, _ in S.extract(conn, newest + S.OVERLAP) for f in b["filing"]]
     assert later[-1] == accs[0]              # the updated one, now the newest
     assert set(later) <= {accs[0], accs[-1]}  # + the row stamped exactly at the old watermark (>=)
+
+
+def test_no_ddl_inside_the_snowflake_transaction(monkeypatch):
+    """Tianrun, PR #48: Snowflake commits the open transaction on DDL (CREATE TEMPORARY TABLE too), so
+    everything between BEGIN and COMMIT must be DML; the batch's accession list is created before BEGIN."""
+    seen = []
+
+    class Cur:
+        def execute(self, sql, args=None):
+            seen.append(" ".join(sql.split()))
+
+        def fetchone(self):
+            return (None,)
+
+    class SF:
+        def cursor(self):
+            return Cur()
+
+    batch = {t: [] for t in S.TABLES}
+    batch["filing"] = [{"accession": "0000000000-26-000001", "source": "dataset"}]
+    monkeypatch.setattr(S, "last_watermark", lambda sf: None)
+    monkeypatch.setattr(S, "target_types", lambda sf: {v[0]: {} for v in S.TABLES.values()})
+    monkeypatch.setattr(S, "extract", lambda mysql, since, page: iter([(batch, datetime(2026, 12, 1))]))
+    monkeypatch.setattr(S, "upload", lambda sf, tmp, rows, cols: None)
+    monkeypatch.setattr(S, "merge_sql", lambda *a, **k: "MERGE INTO t")
+    monkeypatch.setattr(S, "replace_sql", lambda *a, **k: ["DELETE FROM t"])
+    S.sync(None, SF())
+    begin, commit = seen.index("BEGIN"), seen.index("COMMIT")
+    assert any(s.startswith("CREATE") and "TMP_ACCESSIONS" in s for s in seen[:begin])
+    assert not [s for s in seen[begin:commit] if s.split()[0] in ("CREATE", "DROP", "ALTER", "TRUNCATE")]

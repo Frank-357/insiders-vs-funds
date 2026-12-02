@@ -194,10 +194,12 @@ def sync(mysql, sf, page: int = PAGE) -> dict:
     stats = {"run_id": run_id, "watermark_from": (since - OVERLAP) if since else None, "watermark_to": newest,
              "rows_by_table": counts}
     cur = sf.cursor()
+    if counts["filing"]:
+        # DDL commits the open transaction in Snowflake (also CREATE TEMPORARY TABLE), so it must come before BEGIN.
+        cur.execute("CREATE OR REPLACE TEMPORARY TABLE TMP_ACCESSIONS AS SELECT DISTINCT accession FROM TMP_FILING")
     cur.execute("BEGIN")
     try:
         if counts["filing"]:
-            cur.execute("CREATE TEMPORARY TABLE IF NOT EXISTS TMP_ACCESSIONS AS SELECT DISTINCT accession FROM TMP_FILING")
             for t, (target, keys, mode) in TABLES.items():
                 if t not in cols:
                     continue
