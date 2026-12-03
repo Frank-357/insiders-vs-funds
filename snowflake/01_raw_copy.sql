@@ -17,8 +17,14 @@
 --     -D "FORM13F_PERIODS=01jun2025-31aug2025|01sep2025-30nov2025" \
 --     -D "ID_MAP_QUARTERS=2025Q3"
 -- The periods are regex alternatives matched against the folder names, so a new quarter is one
--- more "|...". For check-in, 2024q4-2025q2 only have SUBMISSION staged (CLO-37), which is all the
--- "filed a Form 3/4/5 in the last 4 quarters" rule needs; COPY simply finds no other files there.
+-- more "|...". All history (CLO-61; CLO-111 staged every period, 8 Form 3/4/5 tables per period):
+--     -D "FORM345_PERIODS=201[7-9]q[1-4]|202[0-5]q[1-4]"   (2017q1-2025q4, the quarters Cloud SQL has)
+--     -D "FORM13F_PERIODS=[^/]+"                            (all 54 13F periods)
+-- Form 3/4/5 in RAW is only read by 02_staging.sql with FORM345_SOURCE=dataset; with cloudsql, STAGING
+-- comes from RAW.CLOUDSQL_* and the periods above only feed the file -> RAW check (07, layer 1).
+-- SUBMISSION has 13 columns in 2006q1-2022q4 and 14 from 2023q1 (AFF10B5ONE added at the end,
+-- CLO-111). The header check accepts the 13-column header for SUBMISSION, and COPY reads the missing
+-- 14th column as NULL (checked on 2017q1: $14 is NULL on all 70,217 rows).
 --
 -- Re-runnable: COPY keeps load metadata per table (which files, with which checksum) and skips
 -- files it has already loaded, so a second run loads 0 files and adds 0 rows. A file that was re-uploaded with new
@@ -30,8 +36,19 @@
 --   ESCAPE_UNENCLOSED_FIELD = NONE  SEC text contains backslashes (2025q3 SUBMISSION: 61 lines).
 --                                   Snowflake's default treats "\" as an escape character, and a
 --                                   field ending in "\" would swallow the next tab.
---   FIELD_OPTIONALLY_ENCLOSED_BY = NONE  SEC files are not quoted; double quotes are literal text
---                                   (2025q3 FOOTNOTES: 13,827 lines contain one).
+--   FIELD_OPTIONALLY_ENCLOSED_BY    SEC quotes a value that contains a double quote the CSV way:
+--                                   the whole value in double quotes, each quote inside doubled,
+--                                   e.g. "/s/ ... Hamlet Holdings LLC (""HH"") ..." (2017q4
+--                                   OWNER_SIGNATURE). No other field has a double quote in it.
+--     = '"' for Form 345 (FORM345_TSV), so RAW holds the value as filed: /s/ ... ("HH") ...
+--           All staged quarters (2006q1-2026q3) have 1,058,004 such values (2025q3 FOOTNOTES:
+--           13,827), and reading them this way changes no row or column count.
+--     = NONE for 13F (SEC_TSV), so the quotes stay in RAW as text. 13F files are quoted the same
+--           way (7,922 values in 54 periods), but Databricks Bronze (CLO-52, PR #50) also reads
+--           them with quoting off, so RAW and Bronze hold the same text; switching 13F means
+--           switching both.
+--   Form 345 RAW tables loaded before FORM345_TSV still hold the quoted text. COPY skips files it
+--   has already loaded, whatever the format, so drop those tables and re-run to reload them.
 -- COPY with a column list cannot check the number of columns, so section 3 compares every
 -- staged file's header with its RAW table before anything is loaded, and stops on a mismatch.
 
@@ -43,11 +60,19 @@ USE SCHEMA INSIDERS.RAW;
 -- =====================================================================
 -- 1. File formats
 -- =====================================================================
+-- 13F: double quotes are kept as text (header note above).
 CREATE OR REPLACE FILE FORMAT SEC_TSV
   TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
   FIELD_OPTIONALLY_ENCLOSED_BY = NONE ESCAPE_UNENCLOSED_FIELD = NONE
   EMPTY_FIELD_AS_NULL = TRUE NULL_IF = () TRIM_SPACE = FALSE
   COMMENT = 'SEC data set tables as gzip TSV (CLO-37); see snowflake/01_raw_copy.sql';
+
+-- Form 345: SEC_TSV, except that a value in double quotes is read the CSV way (header note above).
+CREATE OR REPLACE FILE FORMAT FORM345_TSV
+  TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
+  FIELD_OPTIONALLY_ENCLOSED_BY = '"' ESCAPE_UNENCLOSED_FIELD = NONE
+  EMPTY_FIELD_AS_NULL = TRUE NULL_IF = () TRIM_SPACE = FALSE
+  COMMENT = 'SEC Form 345 data set tables as gzip TSV (CLO-37), CSV quoting; see snowflake/01_raw_copy.sql';
 
 CREATE OR REPLACE FILE FORMAT ID_MAP_CSV
   TYPE = CSV FIELD_DELIMITER = ',' SKIP_HEADER = 1 COMPRESSION = AUTO ENCODING = 'UTF8'
@@ -166,11 +191,13 @@ CREATE TABLE IF NOT EXISTS FORM13F_INFOTABLE (
   _SOURCE_FILE VARCHAR, _FILE_ROW_NUMBER NUMBER, _FILE_LAST_MODIFIED TIMESTAMP_NTZ, _LOADED_AT TIMESTAMP_LTZ
 );
 
+-- CHECK_DIGIT_OK and TICKER_SOURCE: the id_map file has them since 2026-11-16 (CLO-49, PR #44). An
+-- ID_MAP_V1 created before that has 18 columns; drop it and re-run (header note above).
 CREATE TABLE IF NOT EXISTS ID_MAP_V1 (
   QUARTER VARCHAR, CUSIP VARCHAR, CUSIP6 VARCHAR, CIK VARCHAR, TICKER VARCHAR, CATEGORY VARCHAR,
   METHOD VARCHAR, NAME_13F VARCHAR, TITLE_13F VARCHAR, CIK_NAME VARCHAR, NAME_SIM VARCHAR,
-  NEEDS_REVIEW VARCHAR, FIGI_NAME VARCHAR, SECURITY_TYPE VARCHAR, COMPOSITE_FIGI VARCHAR,
-  HOLDERS VARCHAR, "ROWS" VARCHAR, VALUE VARCHAR,
+  NEEDS_REVIEW VARCHAR, CHECK_DIGIT_OK VARCHAR, FIGI_NAME VARCHAR, SECURITY_TYPE VARCHAR, COMPOSITE_FIGI VARCHAR,
+  HOLDERS VARCHAR, "ROWS" VARCHAR, VALUE VARCHAR, TICKER_SOURCE VARCHAR,
   _SOURCE_FILE VARCHAR, _FILE_ROW_NUMBER NUMBER, _FILE_LAST_MODIFIED TIMESTAMP_NTZ, _LOADED_AT TIMESTAMP_LTZ
 );
 
@@ -212,6 +239,9 @@ expected AS (
 SELECT s.file_name, s.raw_table,
        CASE WHEN e.raw_table IS NULL THEN 'skipped: no RAW table'
             WHEN s.file_header = e.expected_header THEN 'ok'
+            -- SUBMISSION before 2023q1: the same columns without the last one, AFF10B5ONE (header note)
+            WHEN s.raw_table = 'FORM345_SUBMISSION' AND s.file_header || '\tAFF10B5ONE' = e.expected_header
+                 THEN 'ok: no AFF10B5ONE'
             ELSE 'MISMATCH' END AS status,
        s.file_header, e.expected_header
 FROM staged s LEFT JOIN expected e USING (raw_table);
@@ -227,7 +257,7 @@ DECLARE
   n_ok INTEGER;
 BEGIN
   n_bad := (SELECT COUNT(*) FROM HEADER_CHECK WHERE status = 'MISMATCH');
-  n_ok := (SELECT COUNT(*) FROM HEADER_CHECK WHERE status = 'ok');
+  n_ok := (SELECT COUNT(*) FROM HEADER_CHECK WHERE STARTSWITH(status, 'ok'));
   IF (n_bad > 0) THEN
     RAISE header_mismatch;
   END IF;
@@ -245,49 +275,49 @@ COPY INTO FORM345_SUBMISSION
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/SUBMISSION[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_REPORTINGOWNER
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/REPORTINGOWNER[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_NONDERIV_TRANS
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/NONDERIV_TRANS[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_NONDERIV_HOLDING
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/NONDERIV_HOLDING[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_DERIV_TRANS
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/DERIV_TRANS[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_DERIV_HOLDING
   FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/DERIV_HOLDING[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM345_FOOTNOTES
   FROM (SELECT $1, $2, $3,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/form345/)
   PATTERN = '.*form345/(<% FORM345_PERIODS %>)/FOOTNOTES[.]tsv[.]gz'
-  FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
+  FILE_FORMAT = (FORMAT_NAME = 'FORM345_TSV');
 
 COPY INTO FORM13F_SUBMISSION
   FROM (SELECT $1, $2, $3, $4, $5,
@@ -311,7 +341,7 @@ COPY INTO FORM13F_INFOTABLE
   FILE_FORMAT = (FORMAT_NAME = 'SEC_TSV');
 
 COPY INTO ID_MAP_V1
-  FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+  FROM (SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
                METADATA$FILENAME, METADATA$FILE_ROW_NUMBER, METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM <% STAGED %>/id_map/)
   PATTERN = '.*id_map/(<% ID_MAP_QUARTERS %>)/id_map_v1_[0-9]{4}Q[1-4][.]csv'
