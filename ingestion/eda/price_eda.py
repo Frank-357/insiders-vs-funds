@@ -429,6 +429,7 @@ def summarize(d: dict[str, pd.DataFrame], windows: list[int], exit_lookback: int
     u = d["universe_no_price"].copy()
     out["uni"] = u
     out["uni_n"] = int(u.n.sum())
+    out["uni_gap_n"] = int(u.loc[u.reason == "gap_at_entry", "n"].sum())
     out["uni_base"] = int(u.n_passed_other_rules.iloc[0]) if len(u) else 0
     out["uni_version"] = int(u.config_version.iloc[0]) if len(u) else None
     ex = u.loc[u.reason == "gap_at_entry", "examples"]
@@ -652,9 +653,14 @@ def report(s: dict, prm, windows: list[int]) -> str:
            f"3. **按日期限定 ticker**（spec 5.4）：超过 {REUSE_GAP_DAYS} 天的缺口后面可能是别的证券，这里切段处理；"
            f"{checkin_q} 的 universe 里也有 id_map 给了后来 ticker 的公司。", "",
            "要 Frank 定的：", "",
-           f"4. **入场日要不要也往后找几天**。现在只看入场那天：{s['late_n']:,} 个公司 × 季度因为那天正好没成交被丢掉，"
-           f"其中 {_pct(s['late_within'] / s['late_n'])} 在 {lb} 个交易日内就有价。往后找不会偷看未来（信息早就公开了），"
-           "但入场日会因股票而异。不改的话，至少在报告里写明丢了多少。",
+           f"4. **入场日要不要也往后找几天**。现在只看入场那天。在\"我们的公司\"（交过 Form 3/4/5 的发行公司，"
+           f"不是 universe，见口径）里，{s['late_n']:,} 个公司 × 季度因为那天正好没成交、入场日没价，"
+           f"其中 {_pct(s['late_within'] / s['late_n'])} 在 {lb} 个交易日内就有价；这里面很多公司 13F 持有家数不够，"
+           "本来就进不了 universe。"
+           + (f"universe 里只因为这一条被排除的，{checkin_q} 是 {s['uni_gap_n']:,} / {s['uni_base']:,} 家"
+              f"（{_pct(s['uni_gap_n'] / s['uni_base'])}，第 2 节交叉核对的\"{UNIVERSE_ZH['gap_at_entry']}\"）。"
+              if s["uni_base"] else "")
+           + "往后找不会偷看未来（信息早就公开了），但入场日会因股票而异。不改的话，至少在报告里写明丢了多少。",
            f"5. **以 W 结尾、像是权证的 ticker 进了 {checkin_q} 的 universe**（见第 2 节，未逐个核实），"
            "和 CLO-116 可能是同一个问题。", ""]
     return "\n".join(md)

@@ -102,6 +102,7 @@ def test_summarize_numbers():
     assert (s["se_total"], s["se_still"], s["se_ended_n"], s["se_renamed"]) == (100, 88, 12, 5)
     assert (s["se_filed_after"], s["se_filed_after_base"]) == (1, 12)
     assert (s["uni_n"], s["uni_base"], s["uni_gap_warrants"]) == (5, 50, ["ABCW"])
+    assert s["uni_gap_n"] == 2                                       # gap_at_entry only, not no_price_ticker
 
 
 def test_charts_and_report(tmp_path):
@@ -120,3 +121,8 @@ def test_charts_and_report(tmp_path):
     assert "| 申报上没有 ticker | 10 | 5.0% |" in md
     assert "5 家（10.0%）" in md                                      # 2018Q2 universe cross-check
     assert "ABCW" in md and "v9" in md and "季度末 + 41 天" in md
+    # Frank's PR #73 review (12/2): design item 4 says its count is our companies, not the universe,
+    # and gives the universe's count next to it
+    item4 = next(line for line in md.splitlines() if line.startswith("4. **入场日要不要也往后找几天**"))
+    assert "不是 universe" in item4 and "10 个公司 × 季度" in item4
+    assert "universe 里只因为这一条被排除的，2018Q2 是 2 / 50 家（4.0%" in item4
