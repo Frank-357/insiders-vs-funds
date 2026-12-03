@@ -8,7 +8,9 @@ Outputs:
   DATA_DIR/id_map/id_map_v2_by_quarter.csv   all quarters stacked (one row per CUSIP x quarter); the join
                                              table for the backtest: match on (cusip, quarter)
   DATA_DIR/id_map/id_map_v2_ranges.csv       one row per CUSIP x run of consecutive quarters with the same
-                                             cik + ticker: valid_from / valid_to (quarter-end dates)
+                                             cik + ticker: valid_from / valid_to (quarter-end dates, BOTH
+                                             inclusive: a range seen only in 2018Q1 is 2018-03-31 .. 2018-03-31,
+                                             so join with valid_from <= d AND d <= valid_to, not d < valid_to)
   docs/id_map_coverage.md                    coverage by year and by quarter (CLO-50 done criterion)
 
 Why ranges are per quarter: a CUSIP's ticker can change (FB -> META in 2022) and a ticker can later belong
