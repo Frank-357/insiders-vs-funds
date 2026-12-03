@@ -52,7 +52,9 @@ that `server.py` imports.
    column alias). Comments are stripped before the statement runs.
 3. **Limits.** At most 500 rows per result (the cursor never fetches more than one row past the cap),
    and `STATEMENT_TIMEOUT_IN_SECONDS = 60` on the session. Queries are tagged `ivf-mcp` in
-   `QUERY_HISTORY`.
+   `QUERY_HISTORY`. `MULTI_STATEMENT_COUNT = 1` is set on the session too, so Snowflake itself
+   refuses a second statement (000008) if one ever gets past the guard; it is the connector's
+   default, but an account or user setting could change it.
 
 ## Set up
 

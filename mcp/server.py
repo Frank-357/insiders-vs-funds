@@ -51,7 +51,10 @@ def _connect():
     conn = snowflake.connector.connect(
         connection_name=name, role=ROLE, warehouse=WAREHOUSE, application=QUERY_TAG,
         session_parameters={"QUERY_TAG": QUERY_TAG,
-                            "STATEMENT_TIMEOUT_IN_SECONDS": T.STATEMENT_TIMEOUT_SECONDS})
+                            "STATEMENT_TIMEOUT_IN_SECONDS": T.STATEMENT_TIMEOUT_SECONDS,
+                            # one statement per call even if the account or user default changes
+                            # (Frank's review of PR #70, 12/1); the guard checks this too
+                            "MULTI_STATEMENT_COUNT": 1})
     cur = conn.cursor()
     try:
         cur.execute("USE SECONDARY ROLES NONE")
