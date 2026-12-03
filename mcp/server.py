@@ -144,7 +144,8 @@ def run_readonly_sql(
     (INSERT, UPDATE, DELETE, MERGE, CREATE, DROP, GRANT, USE, SET, CALL, ...) is refused. Also refused,
     even as quoted names: SYSTEM$ functions, RESULT_SCAN, *_HISTORY (QUERY_HISTORY, LOGIN_HISTORY, ...)
     and stages (@). The session's role (AGENT) can SELECT only from MART, but query history, RESULT_SCAN
-    and stages follow the Snowflake user, not the role. INFORMATION_SCHEMA.COLUMNS and TABLES are allowed
+    and stages follow the Snowflake user, not the role. IDENTIFIER(...) and TABLE('...') are refused too:
+    they take a table or function name from a string. INFORMATION_SCHEMA.COLUMNS and TABLES are allowed
     (they show only what AGENT can see). Statements running longer than 60 seconds are cancelled.
     Prefer flagged_companies or company_timeline when they answer the question.
     The result includes the SQL that ran, row_count, truncated, elapsed_seconds and the Snowflake query_id.
