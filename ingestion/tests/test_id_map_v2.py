@@ -78,3 +78,36 @@ def test_shipped_overrides_file_is_valid():
     ov = pd.read_csv(p, dtype=str)
     assert list(ov.columns) == OV
     rules.apply_overrides(pd.DataFrame(columns=["cusip", "cik", "ticker", "method", "ticker_source"]), ov, "2020Q1")
+
+
+def test_override_of_cik_clears_the_old_name_and_ticker_only_keeps_it():
+    # PR #58 review: 913017109 kept Otis's cik_name after the CIK was set to RTX's.
+    sel = pd.DataFrame({"cusip": ["A1", "B2"], "cik": ["0000000001", "0000000002"], "ticker": ["AAA", "BBB"],
+                        "cik_name": ["OTIS WORLDWIDE", "BEE CORP"], "method": ["exact_name", "pit_form4"],
+                        "ticker_source": ["resolved", "resolved"]})
+    ov = pd.DataFrame([("A1", "2018Q1", "", "0000000009", "NONE", "checked", "jw"),
+                       ("B2", "2018Q1", "", "", "BEE", "ticker only", "jw")], columns=OV)
+    out = rules.apply_overrides(sel, ov, "2019Q1").set_index("cusip")
+    assert out.at["A1", "cik"] == "0000000009" and pd.isna(out.at["A1", "cik_name"]) and pd.isna(out.at["A1", "ticker"])
+    assert out.at["B2", "cik_name"] == "BEE CORP" and out.at["B2", "ticker"] == "BEE"   # CIK untouched -> name kept
+
+
+def test_ticker_cik_conflicts_flags_two_ciks_not_two_cusips_of_one_cik():
+    sel = pd.DataFrame({
+        "cusip":  ["G9108L108", "G9108L173", "F21107101", "N22035104", "X1"],
+        "cik":    ["0001166663", "0001024725", "0001691377", "0001691377", None],
+        "ticker": ["TEN", "TEN", "CSTM", "CSTM", "TEN"],
+    })
+    clash = rules.ticker_cik_conflicts(sel)
+    assert list(clash.cusip) == ["G9108L108", "G9108L173"]          # Tsakos vs Tenneco on TEN
+    assert rules.ticker_cik_conflicts(sel[sel.cusip != "G9108L173"]).empty   # same-CIK CUSIPs may share
+
+
+def test_shipped_overrides_have_no_ticker_clash_between_rows():
+    # Two override rows that cover the same quarter must not give one ticker to two CIKs.
+    from pathlib import Path
+    ov = pd.read_csv(Path(rules.__file__).with_name("overrides.csv"), dtype=str).fillna("")
+    for q in v2.quarters("2017Q4", "2025Q3"):
+        live = ov[(ov.quarter_from <= q) & ((ov.quarter_to == "") | (q <= ov.quarter_to))
+                  & (ov.ticker != "") & (ov.ticker.str.upper() != "NONE") & (ov.cik != "")]
+        assert (live.groupby("ticker").cik.nunique() <= 1).all(), q

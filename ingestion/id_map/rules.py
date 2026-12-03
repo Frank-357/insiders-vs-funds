@@ -374,6 +374,20 @@ def apply_overrides(sel: pd.DataFrame, overrides: pd.DataFrame, quarter: str) ->
             v = o[col]
             if isinstance(v, str) and v.strip():
                 out.loc[hit, col] = None if v.strip().upper() == "NONE" else v.strip()
+                if col == "cik" and "cik_name" in out.columns:
+                    out.loc[hit, "cik_name"] = None   # the computed name belonged to the CIK it replaced
         out.loc[hit, "method"] = "override"
         out.loc[hit, "ticker_source"] = "override"
     return out
+
+
+def ticker_cik_conflicts(sel: pd.DataFrame) -> pd.DataFrame:
+    """Rows whose ticker is used by more than one CIK in the same quarter (one quarter per call).
+
+    Several CUSIPs of the same CIK may share a ticker (old and new CUSIP after a redomicile or reverse
+    split are both held in that quarter): that is fine for prices. Two different CIKs on one ticker
+    means one of them is wrong (e.g. TEN = Tenneco until 2022, Tsakos after), and override tickers do
+    not go through resolve_tickers' taken-check, so build.py stops on this."""
+    t = sel[sel.ticker.notna() & sel.cik.notna()]
+    n = t.groupby("ticker").cik.transform("nunique")
+    return t[n > 1].sort_values(["ticker", "cusip"])

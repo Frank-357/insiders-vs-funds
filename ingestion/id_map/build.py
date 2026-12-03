@@ -128,10 +128,14 @@ def build(q: str, min_holders: int = 2, sample: int | None = None, seed: int = 4
     ov_path = Path(__file__).with_name("overrides.csv")
     overrides = pd.read_csv(ov_path, dtype=str) if ov_path.exists() else None
     sel = rules.apply_overrides(sel, overrides, q)
+    clash = rules.ticker_cik_conflicts(sel)
+    if len(clash):
+        raise SystemExit(f"{q}: a ticker maps to more than one CIK; fix it in overrides.csv:\n"
+                         + clash[["ticker", "cusip", "cik", "name_13f", "method"]].to_string(index=False))
 
     sel["name_sim"] = [round(rules.name_sim(a, b), 3) if pd.notna(b) else None
                        for a, b in zip(sel.name_13f, sel.cik_name)]
-    sel["needs_review"] = sel.cik.notna() & (sel.name_sim < rules.REVIEW_BELOW_SIM)
+    sel["needs_review"] = sel.cik.notna() & (sel.name_sim < rules.REVIEW_BELOW_SIM) & (sel.method != "override")
     sel.insert(0, "quarter", q)
     sel.attrs["ambiguous"] = {"cusip6_groups": len(conflict6), "cusip6_blocked": blocked6,
                               "name_keys": len(conflict_keys), "name_blocked": blocked_name}

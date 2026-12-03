@@ -416,7 +416,7 @@ CREATE TABLE IF NOT EXISTS ID_MAP (
   holders          NUMBER(38,0),           -- filings holding it, incl. PRN; not the signal's holder count (data_model.md)
   n_infotable_rows NUMBER(38,0),           -- "rows" in the file
   value            NUMBER(38,0),
-  ticker_source    VARCHAR(16),            -- how ticker was found: resolved, figi_format, cik_form4, figi, cik_sec (CLO-49)
+  ticker_source    VARCHAR(16),            -- how ticker was found: resolved, figi_format, cik_form4_asof, cik_form4, figi, cik_sec, override (CLO-49/50)
   PRIMARY KEY (cusip, quarter)
 ) COMMENT = 'CUSIP -> CIK -> ticker per quarter, from staged/id_map (CLO-49)';
 
