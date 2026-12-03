@@ -48,6 +48,9 @@ def test_versions_joins_and_chain_use_the_public_date():
     assert "p.public_date >= i.valid_from AND p.public_date < i.valid_to" in bridge
 
 
-def test_fact_keeps_the_filing_date_as_staging_has_it():
-    # The column itself is not replaced: a live line shows filing_date NULL and accepted_at_utc.
-    assert re.search(r"t\.transaction_date, f\.filing_date, f\.accepted_at_utc,", _body("FACT_INSIDER_TXN_NEW"))
+def test_fact_filing_date_is_the_public_date():
+    # Frank, PR #75 review (12/2): the fact's filing_date is the public date, so a live line has one and
+    # 06, 15 and app/queries.py need no public-date rule of their own. STAGING.FILING keeps the original.
+    fact = _body("FACT_INSIDER_TXN_NEW")
+    assert re.search(r"t\.transaction_date, p\.public_date AS filing_date, f\.accepted_at_utc,", fact)
+    assert not re.search(r"\bf\.filing_date\b", fact)

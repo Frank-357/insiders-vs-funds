@@ -239,8 +239,9 @@ CREATE TABLE IF NOT EXISTS DIM_FUND LIKE DIM_FUND_NEW;
 --    date_of_original_submission). In a family with at most one original, versions are ordered
 --    original first, then by public date: root_accession = the first, amends_accession = the one
 --    before, superseded_filing_date = the next one's public date, is_current_version = the last.
---    Public date: FILING_PUBLIC_DATE (section 2). root_filing_date and superseded_filing_date are
---    public dates; filing_date stays STAGING's (NULL on a live filing until a data set fills it in).
+--    Public date: FILING_PUBLIC_DATE (section 2). filing_date, root_filing_date and
+--    superseded_filing_date are public dates (Frank, PR #75 review, 12/2), so a live filing has a
+--    filing_date before a data set fills one in; STAGING.FILING keeps the original value.
 --    Families with several originals the same day are not linked (each filing is its own root).
 --    10b5-1 (D8, spec 3.1): the checkbox when the filing has one; when it is NULL, a footnote or the
 --    remarks mention Rule 10b5-1 without a "not ..." before it in the same sentence.
@@ -285,7 +286,7 @@ SELECT MD5(t.accession || '|' || t.table_kind || '|' || TO_VARCHAR(t.is_holding)
        t.accession, t.table_kind, t.is_holding, t.line_no,
        f.issuer_cik, c.company_sk,
        YEAR(t.transaction_date) || 'Q' || QUARTER(t.transaction_date) AS quarter,
-       t.transaction_date, f.filing_date, f.accepted_at_utc, f.document_type,
+       t.transaction_date, p.public_date AS filing_date, f.accepted_at_utc, f.document_type,
        t.transaction_code, t.acquired_disposed, t.shares, t.price_per_share_usd,
        t.shares * t.price_per_share_usd AS value_usd,
        t.shares_owned_after, t.direct_indirect,
