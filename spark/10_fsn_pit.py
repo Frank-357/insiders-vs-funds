@@ -23,9 +23,9 @@ dbutils.widgets.text("bucket", "")
 dbutils.widgets.text("quarters", "2009q4,2010q4")
 dbutils.widgets.dropdown("export_gold", "no", ["no", "yes"])   # yes needs write access on gold/ (CLO-56)
 
-BUCKET = dbutils.widgets.get("bucket").strip()
+BUCKET = dbutils.widgets.get("bucket").strip() or dbutils.secrets.get("team6", "gcs-bucket")   # as 01_bronze_13f
 QUARTERS = [q.strip() for q in dbutils.widgets.get("quarters").split(",") if q.strip()]
-assert BUCKET, "fill the `bucket` widget"
+assert BUCKET, "fill the `bucket` widget or store team6/gcs-bucket"
 
 CATALOG, SCHEMA, VOLUME = "workspace", "default", "fsn"
 VOL = f"/Volumes/{CATALOG}/{SCHEMA}/{VOLUME}"
