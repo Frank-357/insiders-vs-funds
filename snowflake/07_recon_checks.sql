@@ -34,7 +34,7 @@
 --                               SPY's whole range in the Marketplace table. Expected DIFF by 1 day:
 --                               2025-04-14 is a trading day with no price data at all (Linear CLO-60).
 --                               This compares counts only; OPS.RECON_TRADING_CALENDAR lists the days.
---   5 13F SUMMARYPAGE vs INFOTABLE (filings)  CLO-67. A 13F's summary page states how many rows its
+--   7 13F SUMMARYPAGE vs INFOTABLE (filings)  CLO-67. A 13F's summary page states how many rows its
 --                               information table has (TABLEENTRYTOTAL) and their total value
 --                               (TABLEVALUETOTAL). OPS.RECON_13F_SUMMARYPAGE (section 2) compares both,
 --                               one row per filing, with that filing's rows and SUM(VALUE) in
@@ -50,7 +50,8 @@
 --                               diff_kind. This layer checks the source data, not the load: DIFFs are
 --                               expected, because for those filings the two SEC files already disagree.
 --                               The view's diff_kind says what each DIFF is (Linear CLO-67's groups).
--- CLO-68 (Form 4 via Cloud SQL) adds its checks as more UNION ALL branches.
+-- Layers 5 and 6 are CLO-68's (Form 4 via Cloud SQL): ingestion/recon/form4_three_way.py writes its own
+-- batch to OPS.RECON_CHECK (5 SEC file -> Cloud SQL, 6 Cloud SQL -> Snowflake), so 13F here is layer 7.
 
 USE ROLE TRANSFORMER;
 USE WAREHOUSE TEAM6_WH;
@@ -73,7 +74,7 @@ CREATE TABLE IF NOT EXISTS INSIDERS.OPS.RECON_CHECK (
 
 
 -- =====================================================================
--- 2. Layer 5 detail (CLO-67): one row per 13F filing that has a summary page or information table
+-- 2. Layer 7 detail (CLO-67): one row per 13F filing that has a summary page or information table
 --    rows. A missing summary page gives NULL totals (DIFF); missing table rows count as 0 rows, $0.
 --    Most 13F-NT notices have neither and are not here; the few with a summary page say 0 / 0.
 --    diff_kind: why a filing is DIFF, the groups of Linear CLO-67 (11/30), tested in this order, the
@@ -208,7 +209,7 @@ checks AS (
          (SELECT COUNT_IF(is_trading_day) FROM INSIDERS.MART.DIM_DATE
           WHERE date BETWEEN (SELECT MIN(date) FROM spy) AND (SELECT MAX(date) FROM spy))
   UNION ALL
-  SELECT '5 13F SUMMARYPAGE vs INFOTABLE (filings) | 13f/' || source_period
+  SELECT '7 13F SUMMARYPAGE vs INFOTABLE (filings) | 13f/' || source_period
          || ': filings vs filings whose TABLEENTRYTOTAL and TABLEVALUETOTAL equal their INFOTABLE rows and SUM(VALUE)',
          COUNT(*), COUNT_IF(result = 'MATCH')
   FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE
@@ -221,7 +222,7 @@ FROM checks;
 
 
 -- =====================================================================
--- 4. The newest batch: one line per layer (for the slide), then every check, then layer 5's filings
+-- 4. The newest batch: one line per layer (for the slide), then every check, then layer 7's filings
 --    per period and diff_kind. duplicate_names should be 0 (check names are the key within a run).
 --    Last: checks whose numbers differ from the batch before. After re-running 01-06 on the same
 --    inputs (CLO-61: a re-run gives the same rows), and running this file twice, it returns no rows.
@@ -240,7 +241,7 @@ FROM INSIDERS.OPS.RECON_CHECK
 WHERE checked_at_utc = (SELECT MAX(checked_at_utc) FROM INSIDERS.OPS.RECON_CHECK)
 ORDER BY check_name;
 
--- Layer 5: filings per period and diff_kind (why a filing is DIFF; '00 MATCH' are the MATCHes). The
+-- Layer 7: filings per period and diff_kind (why a filing is DIFF; '00 MATCH' are the MATCHes). The
 -- DIFF filings themselves:
 --   SELECT * FROM INSIDERS.OPS.RECON_13F_SUMMARYPAGE WHERE result = 'DIFF' ORDER BY source_period, diff_kind, accession_number;
 SELECT source_period, diff_kind, COUNT(*) AS filings

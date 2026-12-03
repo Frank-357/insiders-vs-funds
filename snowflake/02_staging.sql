@@ -393,7 +393,7 @@ FROM INSIDERS.RAW.FORM13F_INFOTABLE
 QUALIFY _FILE_LAST_MODIFIED = MAX(_FILE_LAST_MODIFIED) OVER (PARTITION BY _SOURCE_FILE);
 
 -- One row per filing that has a summary page (most 13F-NT notices have none). The two totals are what
--- the filer says its information table holds; 07_recon_checks.sql (layer 5, CLO-67) compares them with
+-- the filer says its information table holds; 07_recon_checks.sql (layer 7, CLO-67) compares them with
 -- FORM13F_INFOTABLE. Checked 2026-11-30 on all 54 staged periods (326,126 rows): every value parses with
 -- these casts and no accession repeats; blanks stay NULL (TABLEENTRYTOTAL 4, TABLEVALUETOTAL 6,
 -- OTHERINCLUDEDMANAGERSCOUNT 4, ISCONFIDENTIALOMITTED 98,241 rows).
