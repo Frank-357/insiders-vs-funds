@@ -1,6 +1,18 @@
 # spark/
 
-Databricks（PySpark）的 notebook 和作业。notebook 用 Databricks 的 `.py` 源码格式存（第一行 `# Databricks notebook source`），diff 里只有代码，没有输出。
+Databricks（PySpark）的 notebook 和作业。
+
+## 目录怎么分
+
+| 放什么 | 在哪 | 测试和 lint |
+|---|---|---|
+| notebook | `spark/NN_*.py`（Databricks 源码格式，第一行 `# Databricks notebook source`） | 不进 pytest、不进 ruff：它们用 `spark` / `dbutils` / `display` 这些只有集群上才有的全局名 |
+| notebook 调用的逻辑 | `spark/jobs/` | 普通 Python，照常 lint 和测试 |
+| 这些逻辑的测试 | `spark/tests/` | `python -m pytest spark/tests` |
+
+规矩（CLO-52 定）：**能不靠集群判断的事，都写进 `spark/jobs/`**。notebook 里只留 Databricks 特有的胶水——widget、`dbutils.secrets`、从 GCS 下载。这样路径怎么拼、加载哪些季度、行数对不对，本地 pytest 就能查出来，不用每次都起一个 workspace。
+
+notebook 存成 `.py` 源码格式，diff 里只有代码、没有输出。提交前清掉输出。
 
 ## 怎么在自己的 workspace 里用（Free Edition 不能共用，每人一个）
 
@@ -8,15 +20,54 @@ Databricks（PySpark）的 notebook 和作业。notebook 用 Databricks 的 `.py
 2. 左边 **Workspace** → 创建 **Git folder**，URL 填 `https://github.com/Frank-357/insiders-vs-funds`。第一次要在 Databricks 里关联自己的 GitHub 账号。
 3. 打开 `spark/00_smoke_test.py`，计算资源选 **Serverless**，运行。输出 `id` 一列，值 0 到 9，就算通了。
 
-改 notebook 时在自己的 branch 上改，通过 Git folder 里的 Git 菜单 commit / push，开 PR 的规则和别的代码一样（见 `docs/WORKFLOW.md`）。提交前不要带输出。
+改 notebook 时在自己的 branch 上改，通过 Git folder 里的 Git 菜单 commit / push，开 PR 的规则和别的代码一样（见 `docs/WORKFLOW.md`）。
 
 > 第 2 步的界面是按 Databricks 文档写的，还没有另外三人实际走过一遍。谁走通或卡住了，请在 CLO-29 下说一声，这里再改。
 
-## notebook 列表
+## 读 GCS 要先配凭证（每人一次）
 
-| 文件 | 做什么 | issue |
+CLO-51 的结论：serverless **不能**配 `gs://` connector，也**连不上 Snowflake**（account 域名 DNS 失败）。所以读 GCS 走 Python 客户端下载到 UC volume，再用 Spark 读 volume。
+
+1. 找 Frank 要 service account `databricks-gcs` 的一把 key。
+2. `databricks secrets create-scope team6`
+3. `databricks secrets put-secret team6 gcs-sa-key`，把 JSON 内容存进去。
+4. 删掉本地那个 JSON 文件。
+
+key 不进 repo、不进 notebook、不经过聊天记录（`CLAUDE.md` 的"密钥"一节）。bucket 名不是密钥但也不写进代码：填 notebook 的 `bucket` widget，或者在同一个 scope 里存一个 `gcs-bucket`。值在 Linear CLO-27 的评论里。
+
+## notebook
+
+### `00_smoke_test.py`
+
+最小测试，确认能连上 Serverless（CLO-29）。
+
+### `01_bronze_13f.py` · Bronze：13F 原始表存成 Delta（CLO-52）
+
+把 `staged/13f/<period>/<表名>.tsv.gz` 原样读进 Delta，加上四列加载信息。
+
+| widget | 默认 | 说明 |
 |---|---|---|
-| `00_smoke_test.py` | 确认 Serverless 能跑 | CLO-29 |
-| `10_fsn_pit.py` | FSN `sub` + `num` → Bronze / Silver / Gold，`gold_fundamental_pit` 每个版本一行；SQL 在 `fsn_pit_sql.py`，本地用 sqlite 测（`ingestion/tests/test_fsn_pit_sql.py`） | CLO-55 |
+| `catalog` / `schema` / `volume` | `workspace` / `bronze` / `staged13f` | Delta 表写到 `<catalog>.<schema>.thirteenf_<表名>`，文件落在 `/Volumes/<catalog>/<schema>/<volume>/<period>/` |
+| `bucket` | 空 | 空就去 `team6/gcs-bucket` 这个 secret 里取 |
+| `periods` | 空 | 逗号分隔；空 = manifest 里有的所有季度 |
+| `tables` | `bronze` | `bronze` = CLO-52 要的 4 张（COVERPAGE、INFOTABLE、SUBMISSION、SUMMARYPAGE）；`all` = 连 OTHERMANAGER、OTHERMANAGER2、SIGNATURE 一共 7 张 |
+| `dry_run` | `false` | `true` 只打印计划表（每张表的 GCS 对象、volume 路径、Delta 表名、manifest 行数）就退出 |
 
-`10_fsn_pit.py` 需要自己 workspace 里的 secret scope `team6` / `gcs-sa-key`（CLO-51），`bucket` 填在 widget 里，不写进代码。
+几个会咬人的地方，都在 `spark/jobs/bronze_13f.py` 里有注释和测试：
+
+- **volume 里按季度分目录**。每个季度的文件名都一样（都叫 `INFOTABLE.tsv.gz`），放平了后一个季度会盖掉前一个。
+- **Spark 的 CSV reader 要关掉引号和转义**（`quote=""`、`escape=""`）。理由和 `snowflake/01_raw_copy.sql` 里 `ESCAPE_UNENCLOSED_FIELD = NONE` / `FIELD_OPTIONALLY_ENCLOSED_BY = NONE` 一样（CLO-110）：SEC 的文本里有反斜杠和双引号，按默认值读会把分隔符吞掉，行数就和 manifest 对不上了。
+- **可重跑**：表按 `_source_period` 分区，每个季度用 `replaceWhere` 原地替换。直接 `mode("overwrite")` 会把其他 30 个季度删掉。
+- **行数对照**是完成标准：拿 `manifests/staged_13f.jsonl` 的 `rows` 字段按（季度，表）逐个比，有一条 DIFF 就抛错。不是比整张表的总行数——那样"一个季度载了两遍、另一个没载"也会显示通过。
+
+本地跑测试（不需要 Spark，也不需要 Databricks）：
+
+```
+python -m pytest spark/tests -q
+```
+
+### `10_fsn_pit.py` · FSN → 按时间点的财报值（CLO-55）
+
+FSN 的 `sub` + `num` → Bronze / Silver / Gold。`gold_fundamental_pit` 每个版本一行（`version_no` / `n_versions` / `is_first_report`），主键 `(cik, tag, ddate, qtrs, adsh)`。SQL 在 `spark/fsn_pit_sql.py`，本地用 sqlite 测：`python -m pytest ingestion/tests/test_fsn_pit_sql.py -q`。
+
+需要上面"读 GCS 要先配凭证"那一步的 `team6` / `gcs-sa-key`；`bucket` 填 widget 或用 `team6/gcs-bucket`。

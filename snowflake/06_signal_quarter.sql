@@ -14,6 +14,9 @@
 --   * One id_map quarter, so the current and the previous quarter use the same primary CUSIP: the
 --     company's eligible CUSIP most held in the previous quarter (D10). Spec 3.2 wants each quarter's
 --     own primary CUSIP; that needs the previous quarter's id_map (M2, CLO-50).
+--   * D10 here is the v3 rule, universe.multi_class = most_held_cusip. If the latest config has any
+--     other multi_class (signals.yaml v4, CLO-54 / PR #55), the run stops after section 1, before
+--     any row is deleted or written, until this file is rewritten for it.
 --   * D9 (bad CUSIP check digit) applies once dim_security.check_digit_ok is filled (CLO-49).
 --   * The Form 3/4/5 look-back reads STAGING.FILING: MART has no filing-level table, and the
 --     2024q4-2025q2 data sets were loaded as SUBMISSION only.
@@ -70,6 +73,23 @@ SELECT q.quarter, q.q_start, q.q_end,
 FROM q CROSS JOIN ev CROSS JOIN cfg;
 
 SELECT quarter, prev_quarter, q_end, event_date, entry_date, form345_from, config_version FROM SQ_PARAMS;
+
+-- Sections 2-4 compute universe.multi_class = most_held_cusip (v3) only. Any other value, a v4
+-- mapping or a missing key, stops the run here (snow sql exits at the first error), so v3 numbers
+-- are never written under another config_version. AS_VARCHAR is NULL for anything but a string.
+EXECUTE IMMEDIATE $$
+DECLARE
+  multi_class_not_v3 EXCEPTION (-20003, '06_signal_quarter.sql computes only universe.multi_class = most_held_cusip (signals.yaml v3); the latest OPS.SIGNAL_CONFIG has another value (v4, D10: CLO-54 / PR #55) that 06 is not rewritten for yet. No rows were deleted or written.');
+  n_bad INTEGER;
+BEGIN
+  n_bad := (SELECT COUNT(*) FROM SQ_PARAMS p
+            WHERE NOT IFNULL(AS_VARCHAR(p.c:universe:multi_class) = 'most_held_cusip', FALSE));
+  IF (n_bad > 0) THEN
+    RAISE multi_class_not_v3;
+  END IF;
+  RETURN 'multi_class ok: most_held_cusip';
+END;
+$$;
 
 
 -- =====================================================================
