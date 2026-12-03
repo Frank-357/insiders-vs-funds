@@ -6,7 +6,8 @@
 
 Feed (CLO-40): `browse-edgar?action=getcurrent&type=4&owner=only&count=100&output=atom`. `type=4` is a prefix
 match, so forms are filtered to 4 / 4/A here; each filing is listed twice (Issuer + Reporting rows), so rows
-are deduped by accession. 100 entries cover about 6 hours, so a 5-minute schedule never overflows in normal
+are deduped by accession. 100 entries are about 50 filings, which covered ~1.5 hours on a weekday evening
+(measured 2026-11-30; daytime peaks not measured yet), so a 5-minute schedule should not overflow in normal
 operation; if a page has nothing we already have, the run logs `overflow` and the next backfill catches up.
 
 Per filing: index.json -> the raw .xml (not the rendered one under xslF345X06/, which index.json lists as a
@@ -124,7 +125,7 @@ def run(conn, sec, items: list[dict], *, pass_name: str) -> dict:
     stats = {"pass": pass_name, "listed": len(items), "already_loaded": len(have), "inserted": 0, "skipped": 0,
              "failed": 0, "overflow": False}
     # A feed page with nothing we already have may mean filings slid off between two runs (the page covers
-    # ~6 hours and the job runs every 5 minutes, so normally it overlaps the last run). Also true on the very
+    # ~1.5 hours in the evening, less at peaks, and the job runs every 5 minutes, so normally it overlaps the last run). Also true on the very
     # first run, which is harmless: the warning just says to backfill.
     stats["overflow"] = pass_name == "feed" and bool(items) and not have
     for item in todo:
