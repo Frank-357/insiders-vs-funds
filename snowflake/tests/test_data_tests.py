@@ -140,6 +140,18 @@ def test_every_er_line_has_an_fk_test_or_a_report():
     assert checked >= 8
 
 
+def test_bridge_insider_sk_uses_the_public_date_of_05():
+    # Frank, PR #74 review (12/2): the bridge has no date column, so its insider_sk test takes the
+    # filing's public date with the same SQL as 05's FILING_PUBLIC_DATE (CLO-47, PR #75) and requires
+    # the version valid on it. Changing the rule on one side only fails here.
+    mart = " ".join(_code(BUILDERS[0].read_text(encoding="utf-8")).split())
+    m = re.search(r"CREATE OR REPLACE TEMPORARY TABLE FILING_PUBLIC_DATE AS (SELECT accession, .*? FROM INSIDERS\.STAGING\.FILING);", mart)
+    assert m, "05_mart.sql has no FILING_PUBLIC_DATE (CLO-47, PR #75)"
+    body = next(b for k, t, x, b in TESTS if (k, t) == ("fk", "BRIDGE_FILING_OWNER") and x.startswith("insider_sk "))
+    assert f"FROM BRIDGE_FILING_OWNER b JOIN ({m.group(1)}) p ON p.accession = b.accession WHERE" in body
+    assert "p.public_date >= i.valid_from AND p.public_date < i.valid_to" in body
+
+
 def test_labels_say_what_the_sql_does():
     for kind, table, test, body in TESTS:
         if kind == "pk":
