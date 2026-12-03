@@ -24,14 +24,15 @@
 --   not_null  key columns: primary and natural keys, the SCD2 columns, and the *_sk a fact or bridge row
 --             must carry (05 links them as of the filing date, data_model.md "键").
 --   fk        the lines of the ER diagram in data_model.md that exist on main. A *_sk must point to the
---             version of the same natural key that is valid on the row's date. Nullable columns are
---             tested only where they are not NULL. Three lines of the diagram do not hold as MART is
---             built now, so they are reports (section 3), not tests (Tianrun, 12/1, Linear CLO-69):
---             dim_security.issuer_cik -> dim_company and signal_company_quarter rows outside the
---             universe -> dim_company (dim_company has only issuers with a Form 3/4/5 in STAGING.FILING;
---             the universe requires one, so the universe rows are tested), and
---             fact_insider_txn.transaction_date -> dim_date (dates as filed, e.g. 0025-07-25; how to
---             fix them is open).
+--             version of the same natural key that is valid on the row's date. The bridge has no date
+--             column, so its insider_sk test takes the filing's public date from STAGING.FILING by the
+--             rule of 05's FILING_PUBLIC_DATE (CLO-47). Nullable columns are tested only where they are
+--             not NULL. Three counts are reports (section 3), not tests (Tianrun, 12/1; Frank, 12/2,
+--             PR #74): dim_security.issuer_cik -> dim_company and signal_company_quarter rows outside
+--             the universe -> dim_company (dim_company has only issuers with a Form 3/4/5 in
+--             STAGING.FILING; both lines are optional in the diagram, and the universe requires a
+--             Form 3/4/5, so the universe rows are tested), and fact_insider_txn.transaction_date ->
+--             dim_date (dates as filed, e.g. 0025-07-25, kept as filed).
 --   scd2      dim_company, dim_insider, dim_security: valid_from before valid_to; a version does not
 --             overlap the next one of the same key; exactly one current version per key; is_current
 --             is the version with valid_to 9999-12-31 (data_model.md "SCD2 的列").
@@ -135,10 +136,12 @@ UNION ALL SELECT 'fk', 'FACT_INSIDER_TXN', 'company_sk -> DIM_COMPANY.company_sk
 UNION ALL SELECT 'fk', 'FACT_INSIDER_TXN', 'accession -> BRIDGE_FILING_OWNER.accession',
        COUNT(*) FROM FACT_INSIDER_TXN t
        WHERE NOT EXISTS (SELECT 1 FROM BRIDGE_FILING_OWNER b WHERE b.accession = t.accession)
-UNION ALL SELECT 'fk', 'BRIDGE_FILING_OWNER', 'insider_sk -> DIM_INSIDER.insider_sk (same owner_cik)',
+UNION ALL SELECT 'fk', 'BRIDGE_FILING_OWNER', 'insider_sk -> DIM_INSIDER.insider_sk (same owner_cik, valid on the public date)',
        COUNT(*) FROM BRIDGE_FILING_OWNER b
+       JOIN (SELECT accession, COALESCE(filing_date, CONVERT_TIMEZONE('UTC', 'America/New_York', accepted_at_utc)::DATE) AS public_date FROM INSIDERS.STAGING.FILING) p ON p.accession = b.accession
        WHERE b.insider_sk IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM DIM_INSIDER i WHERE i.insider_sk = b.insider_sk AND i.owner_cik = b.owner_cik)
+         AND NOT EXISTS (SELECT 1 FROM DIM_INSIDER i WHERE i.insider_sk = b.insider_sk AND i.owner_cik = b.owner_cik
+                           AND p.public_date >= i.valid_from AND p.public_date < i.valid_to)
 UNION ALL SELECT 'fk', 'FACT_FUND_HOLDING', 'fund_sk -> DIM_FUND.fund_sk (same fund_cik)',
        COUNT(*) FROM FACT_FUND_HOLDING h
        WHERE h.fund_sk IS NOT NULL
@@ -199,7 +202,7 @@ ORDER BY n_bad = 0, kind, table_name, test;
 
 
 -- =====================================================================
--- 3. Reports: lines of the ER diagram that do not hold as MART is built now (see the header).
+-- 3. Reports: rows the ER diagram allows to have no match, and dates kept as filed (see the header).
 --    Printed only; they do not fail the run.
 -- =====================================================================
 SELECT 'report: DIM_SECURITY versions whose issuer_cik is not in DIM_COMPANY' AS item, COUNT(*) AS n

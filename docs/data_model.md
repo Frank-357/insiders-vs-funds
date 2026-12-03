@@ -126,11 +126,11 @@ erDiagram
   dim_fund ||--o{ fact_fund_holding : "fund_cik"
   dim_security ||--o{ fact_fund_holding : "cusip (当时的版本)"
   dim_date ||--o{ fact_fund_holding : "period_end_date"
-  dim_company ||--o{ dim_security : "issuer_cik"
+  dim_company |o--o{ dim_security : "issuer_cik（没交过 Form 3/4/5 的发行人没有）"
   dim_security }o..o{ fact_daily_price : "ticker, 限定在有效期内"
   dim_date ||--o{ fact_daily_price : "date"
   dim_company ||--o{ fact_fundamental_pit : "cik"
-  dim_company ||--o{ signal_company_quarter : "issuer_cik"
+  dim_company |o--o{ signal_company_quarter : "issuer_cik（universe 内的行必须有）"
   signal_company_quarter ||--|{ event_return : "issuer_cik, quarter"
 ```
 
@@ -209,6 +209,7 @@ erDiagram
 - **4/A**【Q2】：所有版本都进，不覆盖。`root_accession` 顺着 `amends_accession` 找到最早的原始申报；同一条链上最晚的那份 `is_current_version = true`，其余是 false（和 Cloud SQL 的 `filing_current` 一样）。对账用全部版本，和 SEC 的行数比
   - **算信号要用"事件日当时"的版本，不能用 `is_current_version`**：`is_current_version` 是到现在为止最新的，会用到事件日以后才交的 4/A（spec 3.1）。条件是 `filing_date <= event_date AND (superseded_filing_date IS NULL OR superseded_filing_date > event_date)`。app 展示"现在知道的情况"时才用 `is_current_version`
   - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条。CLO-61 换了来源，链条的规则没换：`05_mart.sql` 还是按上面的族规则连，`STAGING.FILING.amends_accession`（Cloud SQL 的链）有值了但还没用
+- **交易日期照申报原样**：`transaction_date` 不纠正。不在 `dim_date` 范围里的行（12/2：201 行、110 份申报，例如交易日写成 `0025-07-25` 的），`quarter` 也落在 `dim_date` 的季度之外；06 和 11 都按 `dim_date` 的季度取行，不算它们。`15_data_tests.sql` 的报告行会打印这个数（Frank，12/2，PR #74）
 - **谁产出**：CLO-60 · Tianrun。来源 check-in 是 GCS 上的 SEC 数据集（CLO-37 / CLO-59）；M2 是 Cloud SQL 同步（CLO-47 · Jonathan），全部历史 MERGE（CLO-61）。Cloud SQL 里有 2017Q1–2025Q4 的 36 个数据集（CLO-114）
 - **谁在用**：高管信号（CLO-71 / 72）、公司时间线（CLO-82）、实时名单（CLO-81）、MCP（CLO-85）
 - **怎么对账**：每个季度、每个 `transaction_code` 的行数和股数，和 SEC 数据集的 NONDERIV_TRANS / DERIV_TRANS 比（CLO-68）

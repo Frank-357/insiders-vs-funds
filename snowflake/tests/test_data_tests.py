@@ -121,7 +121,8 @@ def test_every_scd2_dimension_has_the_scd2_rules():
 
 def test_every_er_line_has_an_fk_test_or_a_report():
     # Lines of the mermaid erDiagram whose two tables main builds. "A ||--o{ B": B needs its A;
-    # "A }o--|{ B": A needs its B; "}o..o{" (both sides optional) needs nothing.
+    # "A }o--|{ B": A needs its B; "}o..o{" and "|o--o{" (both sides optional) need nothing. The two
+    # "|o--o{" lines to dim_company (Frank, 12/2, PR #74) are kept as reports in 15, section 3.
     diagram = re.search(r"```mermaid\nerDiagram\n(.*?)```", DATA_MODEL, flags=re.S).group(1)
     edges = re.findall(r"^\s*(\w+) (\S+) (\w+) :", diagram, flags=re.M)
     assert len(edges) >= 10
@@ -136,7 +137,7 @@ def test_every_er_line_has_an_fk_test_or_a_report():
         has_report = any(child in r and parent in r for r in reports)
         assert has_fk or has_report, f"ER line {left} {rel} {right}: no fk test on {child} -> {parent} and no report"
         checked += 1
-    assert checked >= 9
+    assert checked >= 8
 
 
 def test_labels_say_what_the_sql_does():
@@ -148,7 +149,9 @@ def test_labels_say_what_the_sql_does():
             assert body == f"COUNT_IF({test} IS NULL) FROM {table}", (kind, table, test, body)
         elif kind == "fk":
             col, target = re.match(r"([\w, ]+?) -> (\w+)\.", test).groups()
-            assert re.search(rf"FROM {table} \w+ WHERE", body), (table, test, body)
+            # the only join allowed before WHERE: the filing's public date, for a table with no date column
+            assert re.search(rf"FROM {table} (\w+) (?:JOIN \(SELECT accession, .*?\) p ON p\.accession = \1\.accession )?WHERE",
+                             body), (table, test, body)
             assert f"FROM {target} " in body, (table, test, body)
             for c in col.split(", "):
                 assert re.search(rf"\.{c}\b", body), (table, test, c)
