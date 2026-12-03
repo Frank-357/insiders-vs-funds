@@ -66,8 +66,9 @@ def fetch(q: str) -> dict:
 
 
 def read_tsv(path: str, cols: list[str]):
-    # FSN TSVs are not quoted; an empty field is null (Spark's default nullValue).
-    df = spark.read.csv(path, sep="\t", header=True, quote="\u0000", inferSchema=False)
+    # No quoting and no escaping, as in spark/jobs/bronze_13f.py (CLO-110): SEC text has backslashes and
+    # double quotes, and with Spark's defaults a field can swallow the tab after it. Empty field -> null.
+    df = spark.read.csv(path, sep="\t", header=True, quote="", escape="", inferSchema=False)
     return df.select(*cols)
 
 
@@ -79,6 +80,10 @@ def load_bronze(q: str) -> dict:
         (df.write.format("delta").mode("overwrite").option("replaceWhere", f"src_quarter = '{q}'")
            .partitionBy("src_quarter").saveAsTable(f"bronze_fsn_{name}"))
         out[f"{name}_rows"] = spark.table(f"bronze_fsn_{name}").where(F.col("src_quarter") == q).count()
+        with open(f"{VOL}/{q}/{name}.tsv", encoding="utf-8", errors="replace") as fh:
+            out[f"{name}_file_rows"] = sum(1 for _ in fh) - 1        # minus the header line
+        if out[f"{name}_rows"] != out[f"{name}_file_rows"]:
+            raise ValueError(f"{q} {name}: {out[f'{name}_rows']} rows in Delta vs {out[f'{name}_file_rows']} in the file")
     out["bronze_s"] = time.time() - t0
     return out
 
