@@ -49,6 +49,15 @@ def valid_response(resp) -> bool:
     return isinstance(resp, dict) and ("data" in resp or "warning" in resp) and "error" not in resp
 
 
+def definite_not_found(resp):
+    """OpenFIGI's "Invalid idValue format" is deterministic (it never accepts that string, e.g. a CUSIP with a bad
+    check digit), so it is a definite "not found" and may be cached, unlike a transient per-job error. Without
+    this, build() would wait on such a CUSIP forever (CLO-50: 427 of them over 2024Q4-2025Q3)."""
+    if isinstance(resp, dict) and "Invalid idValue" in str(resp.get("error", "")):
+        return {"warning": f"No identifier found (OpenFIGI: {resp['error']})"}
+    return resp
+
+
 def _post(jobs, headers):
     for attempt in range(8):
         try:
@@ -76,6 +85,7 @@ def _run(cusips, path: Path, exch: str | None, log_every=500):
             jobs = [{"idType": id_type(c), "idValue": c, **({"exchCode": exch} if exch else {})}
                     for c in chunk]
             for c, resp in zip(chunk, _post(jobs, headers), strict=True):
+                resp = definite_not_found(resp)
                 if not valid_response(resp):   # a per-job error must not be cached as "not found"
                     print(f"  openfigi: no usable answer for {c}: {str(resp)[:120]}", flush=True)
                     continue

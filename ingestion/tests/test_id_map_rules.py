@@ -316,3 +316,41 @@ def test_cik_ticker_from_pit_prefers_active_and_most_used():
                         "issuer_name": ["x"] * 3, "dist_days": [0, 0, 30], "n": [50, 2, 9]}).set_index("ticker")
     s = rules.cik_ticker_from_pit(pit)
     assert s["1"] == "OKE" and "2" not in s.index
+
+
+def test_sec_current_ticker_replaced_by_as_of_form4_ticker():
+    # Facebook's CUSIP in 2019: resolved via SEC's current list as META; its 2019 Form 4s said FB.
+    sel = pd.DataFrame([
+        ("30303M102", "0001326801", "META", "META", "common", True, "CL A", "sec_current"),
+        ("12345X101", "0000000012", "ABC", None, "common", True, "COM", "pit_form4"),   # pit-resolved: kept
+    ], columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f", "method"])
+    pit = pd.Series({"0001326801": "FB", "0000000012": "XYZ"})
+    out = rules.resolve_tickers(sel, pit, pd.Series(dtype=str)).set_index("cusip")
+    assert (out.at["30303M102", "ticker"], out.at["30303M102", "ticker_source"]) == ("FB", "cik_form4_asof")
+    assert (out.at["12345X101", "ticker"], out.at["12345X101", "ticker_source"]) == ("ABC", "resolved")
+
+
+def test_mlp_units_are_stock_but_dated_and_spac_units_are_not():
+    rows = [("A00000001", "COM UNIT REP LTD"), ("A00000002", "UNIT LTD PARTN"),
+            ("A00000003", "UNIT 06/01/2027"), ("A00000004", "UNITS"), ("A00000005", "COM")]
+    sel = pd.DataFrame([(c, f"00000000{k}", None, f"T{k}", "common", True, t) for k, (c, t) in enumerate(rows)],
+                       columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
+    out = rules.resolve_tickers(sel, pd.Series(dtype=str), pd.Series(dtype=str)).set_index("cusip")
+    got = {c: out.at[c, "ticker"] for c in out.index}
+    assert got["A00000001"] == "T0" and got["A00000002"] == "T1" and got["A00000005"] == "T4"
+    assert pd.isna(got["A00000003"]) and pd.isna(got["A00000004"])
+
+
+def test_figi_step_skips_a_ticker_already_taken():
+    sel = pd.DataFrame([("B00000001", "0000000001", "DUP", None, "common", True, "COM"),
+                        ("B00000002", "0000000002", None, "DUP", "common", True, "COM")],
+                       columns=["cusip", "cik", "ticker", "figi_ticker", "category", "check_digit_ok", "title_13f"])
+    out = rules.resolve_tickers(sel, pd.Series(dtype=str), pd.Series(dtype=str)).set_index("cusip")
+    assert out.at["B00000001", "ticker"] == "DUP" and pd.isna(out.at["B00000002", "ticker"])
+
+
+def test_invalid_idvalue_is_a_cacheable_not_found_but_other_errors_are_not():
+    from ingestion.id_map.openfigi import definite_not_found, valid_response
+    r = definite_not_found({"error": "Invalid idValue format."})
+    assert valid_response(r) and "data" not in r
+    assert not valid_response(definite_not_found({"error": "Too many requests"}))

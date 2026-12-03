@@ -1,0 +1,5 @@
+cusip,quarter_from,quarter_to,cik,ticker,reason,author
+913017109,2017Q4,2020Q1,0000101829,UTX,"CUSIP of United Technologies Corp; SEC submissions for CIK 101829 list it as formerly UNITED TECHNOLOGIES CORP /DE/ (now RTX Corp). Was unmapped.",jonathan
+913017109,2020Q2,,0000101829,,"Same CUSIP after the Apr 2020 Raytheon merger (CIK 101829, renamed Raytheon Technologies / RTX). 2021Q1-Q2 wrongly matched to Otis Worldwide (CIK 1781335) by name. Ticker left empty: RTX belongs to the new CUSIP 75513E101.",jonathan
+09247X101,2017Q4,2024Q2,0001364742,BLK,"BlackRock Inc. SEC submissions for CIK 1364742 list formerNames BlackRock Inc. / BlackRock, Inc. (the pre-Oct-2024 holding company, now BlackRock Finance, Inc.). Was unmapped; 2024Q3+ already maps to the new CIK 2012383.",jonathan
+30303M102,2021Q3,2021Q3,0001326801,FB,"Facebook Inc (renamed Meta Platforms Oct 2021, CIK 1326801; ticker FB until Jun 2022). Missing from this quarter only, the quarters before and after map to the same CIK.",jonathan
