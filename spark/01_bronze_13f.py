@@ -85,7 +85,12 @@ gcs = storage.Client.from_service_account_info(_key_info)
 del _key_info  # not printed, not kept in the notebook state
 
 bucket = gcs.bucket(BUCKET_NAME)
-print("bucket ok:", bucket.exists())
+# No bucket.exists() here. It sends GET bucket, which needs storage.buckets.get,
+# and databricks-gcs has roles/storage.objectViewer, which does not include it;
+# the client raises on the 403 rather than returning False, so the very first
+# real run would stop in this cell -- dry run included (Tianrun's review of PR
+# #50, 11/21). Section 2's manifest_blob.exists() is an object GET, which
+# objectViewer does cover, and it is the connectivity check.
 
 # COMMAND ----------
 
@@ -107,6 +112,25 @@ print("manifest has {} staged table(s) over {} period(s): {}".format(
 ))
 
 entries = bronze.select_tables(entries_all, periods=PERIODS, tables=TABLES)
+
+# A ragged row would be read into the wrong columns and still be counted, so
+# section 5 would report MATCH. Stop here, where nothing has been written yet.
+ragged = bronze.ragged_entries(entries)
+if ragged:
+    raise AssertionError(
+        "{} staged table(s) have rows whose field count differs from the "
+        "header: {}. Spark would shift those values into the wrong columns and "
+        "still count the right number of rows, and Snowflake's COPY refuses the "
+        "same files. Re-stage them (ingestion/sec_stage.py prints the same "
+        "warning) before loading Bronze.".format(
+            len(ragged),
+            ", ".join(
+                "{}/{} ({} row(s))".format(e.period, e.table, format(e.ragged_rows, ","))
+                for e in ragged
+            ),
+        )
+    )
+
 plan = bronze.load_plan(entries, CATALOG, SCHEMA, VOLUME_ROOT)
 display(spark.createDataFrame(plan))
 
@@ -136,7 +160,7 @@ for entry in entries:
                 BUCKET_NAME, bronze.staged_blob(entry.period, entry.table)
             )
         )
-    if os.path.exists(target) and os.path.getsize(target) == blob.size:
+    if bronze.volume_copy_is_current(target, entry, blob.size):
         print("skip     {}/{} (already in the volume)".format(entry.period, entry.table))
         continue
     print("download {}/{} ({} bytes)".format(entry.period, entry.table, format(blob.size, ",")))

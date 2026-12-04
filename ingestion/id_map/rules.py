@@ -131,7 +131,8 @@ def category(f: Figi, prn_share: float = 0.0, title_13f: str | None = None) -> s
         return "adr"
     if "Pfd" in st2 or "Preferred" in st:
         return "preferred"
-    if "Warrant" in st or "Right" in st:
+    # OpenFIGI calls warrants 'Equity WRT' (securityType2 'Warrant'); CLO-116 found 27 in 2025Q3 as common.
+    if "Warrant" in st or "Right" in st or "WRT" in st or st2 in ("Warrant", "Right"):
         return "warrant_right"
     return "common"
 
@@ -259,6 +260,9 @@ def resolve_tickers(sel: pd.DataFrame, cik_ticker_pit: pd.Series, cik_ticker_sec
                    the ticker *as of the quarter* (OpenFIGI's is today's: BNY Mellon was BK in 2025).
                    If OpenFIGI has the same symbol with a class separator (`BRKB` vs `BRK-B`), its
                    form is used (source `figi_format`), since price tables write class shares that way.
+                   Exception: a CIK resolved via SEC's *current* list (method sec_current) carries today's
+                   ticker; a single-class issuer gets its as-of Form 4 ticker instead (`cik_form4_asof`,
+                   e.g. Facebook in 2019 -> FB, not META).
     2. cik_form4   no resolved ticker, common / adr / unknown only (CIK found by cusip6 or exact_name,
                    e.g. ONEOK): the ticker the issuer used on its Form 4s around the quarter (as-of).
     3. figi        still none: OpenFIGI's US ticker for this CUSIP (today's symbol; later renames such
@@ -268,7 +272,9 @@ def resolve_tickers(sel: pd.DataFrame, cik_ticker_pit: pd.Series, cik_ticker_sec
     Steps 2 and 4 use the issuer's ticker, so they are skipped when the issuer has more than one stock
     CUSIP this quarter (share classes: which one has the ticker is unknown) or the ticker already belongs
     to another CUSIP. Option-style rows (check digit wrong, title PUT / CALL) and warrant / right / unit
-    rows (13F title `*W EXP ...`, `WT`, `RIGHT`, `UNIT`) are never filled and do not count as a class.
+    rows (13F title `*W EXP ...`, `WT`, `RIGHT`, a dated `UNIT 06/01/2027` or a bare `UNITS`) are never
+    filled and do not count as a class. MLP / trust units (`COM UNIT REP LTD`, `UNIT LTD PARTN`) are stock.
+    Step 3 also skips a ticker another CUSIP already has.
     """
     out = sel.copy()
     out["ticker_source"] = None
@@ -279,19 +285,34 @@ def resolve_tickers(sel: pd.DataFrame, cik_ticker_pit: pd.Series, cik_ticker_sec
     if "title_13f" in out:
         title = out.title_13f.fillna("").str.upper().str.strip()
         stock &= ~title.isin(["PUT", "CALL"])
-        stock &= ~title.str.contains(r"\*W\b|\bWTS?\b|WARRANT|\bRIGHTS?\b|\bUNITS?\b", regex=True)
+        stock &= ~title.str.contains(r"\*W\b|\bWTS?\b|WARRANT|\bRIGHTS?\b|\bUNITS?\s+\d{2}/\d{2}/\d{2,4}|^UNITS?$", regex=True)
 
     def bare(s):
         return s.fillna("").str.replace("-", "", regex=False)
 
     resolved = has_cik & out.ticker.notna()
-    fmt = resolved & out.figi_ticker.notna() & (bare(out.ticker) == bare(out.figi_ticker))         & (out.ticker != out.figi_ticker)
+    fmt = (resolved & out.figi_ticker.notna() & (bare(out.ticker) == bare(out.figi_ticker))
+           & (out.ticker != out.figi_ticker))
     out.loc[resolved, "ticker_source"] = "resolved"
     out.loc[fmt, "ticker"] = out.loc[fmt, "figi_ticker"]
     out.loc[fmt, "ticker_source"] = "figi_format"
 
     eligible = has_cik & stock
     single = out[eligible].groupby("cik").cusip.transform("size").reindex(out.index) == 1
+
+    # A CIK resolved through SEC's *current* ticker list carries today's ticker. For an old quarter
+    # that can be another security's ticker at the time (Facebook's CUSIP in 2019 -> META, which was
+    # an ETF in 2021; the price table keeps historical tickers: FB until 2022-06-08). Prefer the
+    # ticker the issuer used on its Form 4s at the quarter (as-of), single-class issuers only.
+    if "method" in out:
+        today = eligible & single & (out.method == "sec_current") & (out.ticker_source == "resolved")
+        used = set(out.ticker[~today].dropna())
+        for i in out.index[today]:
+            t = cik_ticker_pit.get(out.at[i, "cik"])
+            if isinstance(t, str) and t and t != out.at[i, "ticker"] and t not in used:
+                out.at[i, "ticker"], out.at[i, "ticker_source"] = t, "cik_form4_asof"
+                used.add(t)
+
     taken = set(out.ticker.dropna())
 
     def fill_from_cik(source, table):
@@ -303,8 +324,10 @@ def resolve_tickers(sel: pd.DataFrame, cik_ticker_pit: pd.Series, cik_ticker_sec
 
     fill_from_cik("cik_form4", cik_ticker_pit)
     for i in out.index[eligible & out.ticker.isna() & out.figi_ticker.notna()]:
-        out.at[i, "ticker"], out.at[i, "ticker_source"] = out.at[i, "figi_ticker"], "figi"
-        taken.add(out.at[i, "figi_ticker"])
+        t = out.at[i, "figi_ticker"]
+        if t not in taken:            # two CUSIPs must not share one price series (PR #44 review)
+            out.at[i, "ticker"], out.at[i, "ticker_source"] = t, "figi"
+            taken.add(t)
     fill_from_cik("cik_sec", cik_ticker_sec)
     return out
 
@@ -314,3 +337,57 @@ def cik_ticker_from_pit(pit: pd.DataFrame) -> pd.Series:
     p = pit.reset_index()
     p = p[p.dist_days == 0].sort_values("n", ascending=False).drop_duplicates("cik")
     return p.set_index("cik")["ticker"]
+
+
+# ------------------------------------------------------------------ manual corrections (CLO-50)
+
+OVERRIDE_COLUMNS = ["cusip", "quarter_from", "quarter_to", "cik", "ticker", "reason", "author"]
+
+
+def _qkey(q: str) -> int:
+    return int(q[:4]) * 4 + int(q[-1])
+
+
+def apply_overrides(sel: pd.DataFrame, overrides: pd.DataFrame, quarter: str) -> pd.DataFrame:
+    """Apply hand-checked corrections (ingestion/id_map/overrides.csv) to one quarter.
+
+    A row applies to `cusip` for quarters quarter_from..quarter_to (inclusive; empty quarter_to = open).
+    `cik` / `ticker` replace the computed values; the literal NONE clears one (a wrong match is better
+    unmapped). Every override needs a `reason`. Applied last, so method / ticker_source = "override".
+    """
+    out = sel.copy()
+    if overrides is None or overrides.empty:
+        return out
+    missing = [c for c in OVERRIDE_COLUMNS if c not in overrides.columns]
+    if missing:
+        raise ValueError(f"overrides.csv is missing columns {missing}")
+    if overrides.reason.fillna("").str.strip().eq("").any():
+        raise ValueError("every override needs a reason")
+    qk = _qkey(quarter)
+    for _, o in overrides.iterrows():
+        lo = _qkey(o.quarter_from)
+        hi = _qkey(o.quarter_to) if isinstance(o.quarter_to, str) and o.quarter_to.strip() else 10 ** 9
+        if not lo <= qk <= hi:
+            continue
+        hit = out.index[out.cusip == o.cusip]
+        for col in ("cik", "ticker"):
+            v = o[col]
+            if isinstance(v, str) and v.strip():
+                out.loc[hit, col] = None if v.strip().upper() == "NONE" else v.strip()
+                if col == "cik" and "cik_name" in out.columns:
+                    out.loc[hit, "cik_name"] = None   # the computed name belonged to the CIK it replaced
+        out.loc[hit, "method"] = "override"
+        out.loc[hit, "ticker_source"] = "override"
+    return out
+
+
+def ticker_cik_conflicts(sel: pd.DataFrame) -> pd.DataFrame:
+    """Rows whose ticker is used by more than one CIK in the same quarter (one quarter per call).
+
+    Several CUSIPs of the same CIK may share a ticker (old and new CUSIP after a redomicile or reverse
+    split are both held in that quarter): that is fine for prices. Two different CIKs on one ticker
+    means one of them is wrong (e.g. TEN = Tenneco until 2022, Tsakos after), and override tickers do
+    not go through resolve_tickers' taken-check, so build.py stops on this."""
+    t = sel[sel.ticker.notna() & sel.cik.notna()]
+    n = t.groupby("ticker").cik.transform("nunique")
+    return t[n > 1].sort_values(["ticker", "cusip"])

@@ -1,4 +1,4 @@
-# 信号门槛 v3
+# 信号门槛 v4
 # 规则和理由：Linear CLO-24（P0-5）。完整 spec：docs/signal_spec.md，逐条决定在 CLO-70（P9-1）。
 # 代码只从这里读门槛，不要写死。改这里要开 PR（Frank review），并在 CLO-24 下评论：
 # 改了什么、为什么、是看了样本数量之后改的，还是看了收益之后改的。
@@ -8,8 +8,15 @@
 #   另外加了股票范围、收益窗口、benchmark。
 # v2 → v3（11/12，CLO-60）：门槛数值一个没动。只改了 returns.trading_calendar（SPY → NYSE），
 #   和 data_model 的 dim_date 一致；两种算法只差 2025-04-14 一天，2025Q3 的结果不变。还没看任何收益。
+# v3 → v4（11/23，CLO-54 / CLO-24，Frank 定）：门槛数值一个没动。只改 D10（一家公司多种股票）：
+#   持有机构数改成所有合格普通股合起来、按基金 CIK 去重；回测取价固定用上季持有机构数最多的那只。
+#   check-in 时（CLO-71）看过 2025Q3 的收益，但这次改动的理由是信号的含义（公司层面），不是收益；
+#   两种规则的收益没有比较过。旧规则 most_held_cusip 留作稳健性检验（CLO-73）。
+# v4 收尾（11/27，PR #55 Xinran 的 review）：版本号不变，规则和门槛数值都没变。只挪了一个键：
+#   universe.multi_class.robustness → 顶层 robustness_checks.multi_class，值不变（most_held_cusip）。
+#   这样 multi_class 下只剩主结果的规则，校验这一节键的代码不用为它特判。
 
-version: 3
+version: 4
 
 insider_selling:
   min_distinct_people: 3          # 同一季度至少 3 个不同的人（按申报人 CIK 去重）
@@ -27,7 +34,7 @@ fund_buying:
   growth_percentile: 0.80         # 持有机构数的季度增长率超过 80 分位算"在买"，在 universe 里排名
   disclosure_lag_days: 45         # 13F 法定截止：季度末后第 45 天
   filing_cutoff: event_date       # 新增：只算申报日 ≤ 事件日（顺延后）的 13F，迟交的和之后的更正版不算
-  link_quarters_by: cik           # 新增：本季和上季按公司配对，各用自己季度的主 CUSIP
+  link_quarters_by: cik           # 本季和上季按公司（CIK）配对；持有数按公司合起来算，不再需要主 CUSIP【D10，v4】
   percentile_method: percentile_cont_strictly_above  # 新增：每季度在 universe 里算 PERCENTILE_CONT(0.80)，严格大于才算
   share_type: SH                  # 新增：只算股票持仓，不算 PRN
   exclude_put_call: true          # 新增：不算期权持仓
@@ -42,7 +49,13 @@ universe:                         # 新增
   include_unknown_if_mapped: true # 新增：OpenFIGI 查不到（unknown）但对上了 CIK、类别名不像优先股 / 债券 / 权证 / 基金的也算，防幸存者偏差
   require_form345_lookback_quarters: 4  # 事件日前 4 个季度内至少有 1 份 Form 3 / 4 / 5
   require_cusip_check_digit: true # 排除校验位不对的 CUSIP【D9】
-  multi_class: most_held_cusip    # 同一 CIK 多个股票类别时，取上季度持有机构数最多的那只【D10】
+  multi_class:                                   # 同一发行公司 CIK（每季用当季有效的 id_map）多个股票类别时【D10，v4 改，CLO-54】
+    # 只放主结果的规则。v3 旧规则的稳健性检验在 robustness_checks.multi_class
+    holders: combine_distinct_funds              # 持有数：所有合格普通股合起来，按基金 CIK 去重
+    price_security: prior_quarter_most_held      # 回测取价：上季能对上 ticker 的合格普通股里，持有机构数最多的那只
+    tie_break: [prior_quarter_value_usd, cusip]  # 平局：上季持有总市值大的，再按 CUSIP 字母序
+    tie_break_order: [desc, asc]                 # 和 tie_break 一一对应：市值从大到小，CUSIP 升序
+    no_entry_price: next_candidate               # 选中的那只入场日没价就换下一只，都没价就不进回测
   require_entry_price: true       # 只要求入场日有价，不要求整个窗口有价（防幸存者偏差）
 
 backtest:                         # 新增
@@ -59,12 +72,17 @@ returns:                          # 新增
   return_type: simple_buy_and_hold
   exit_price_lookback_days: 5     # 出场日没价，往前最多找 5 个交易日
   delisting: truncate             # 主结果截断【D5】
-  delisting_return_sensitivity: [-0.30, -1.00]  # 敏感性检验用的退市收益
+  delisting_return_sensitivity: [-0.30, -1.00]  # 敏感性检验用的退市收益（不进主结果；其他稳健性检验见 robustness_checks）
 
 benchmark:                        # 新增
   ticker: SPY
   excess_return: difference       # 股票收益 − SPY 收益，同一入场日和出场日
-  robustness: universe_equal_weight  # 同一季度 universe 等权平均
+  robustness: universe_equal_weight  # 第二种基准（稳健性）：同一季度 universe 等权平均。和 robustness_checks.multi_class 无关
+
+robustness_checks:                # v4 收尾新增：只做稳健性检验、不进主结果的规则。算主结果的代码不读这一节
+  multi_class: most_held_cusip    # D10 的 v3 旧规则（每家公司只看一只股票的持有数），对照 universe.multi_class（CLO-73）
+                                  # 原来是 universe.multi_class.robustness。benchmark.robustness、
+                                  # returns.delisting_return_sensitivity 这次没挪，还在原处
 
 reporting:                        # 新增
   min_cell_n: 30                  # 少于 30 只列 n，不报 t 值【D7】

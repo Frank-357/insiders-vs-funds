@@ -29,6 +29,36 @@ gcloud storage cp "$DATA_DIR/id_map/id_map_v1_2026Q2.csv" "$DATA_DIR/id_map/cove
 Re-run it after every `build` (the files are overwritten). A `--upload` switch can replace this once the
 loader (P3-3 / CLO-50) needs it.
 
+## v2: all history with validity ranges (CLO-50)
+
+```
+python -m ingestion.id_map.fetch --quarter <Q>      # each of 2017Q4..2025Q3 once (OpenFIGI cache is shared)
+python -m ingestion.id_map.build --quarter <Q>      # each quarter; applies overrides.csv last
+python -m ingestion.id_map.v2 --from 2017Q4 --to 2025Q3
+pytest ingestion/tests/test_id_map_v2.py ingestion/tests/test_id_map_rules.py -q
+```
+
+- `build` stops if, after the overrides, one ticker belongs to two CIKs in the same quarter (two CUSIPs of
+  the *same* CIK may share a ticker). Fix such a case with a row in `overrides.csv`, never by hand in the CSV.
+- `overrides.csv`: one row per CUSIP and quarter range (`quarter_to` empty = open-ended). A non-empty `cik` /
+  `ticker` replaces the computed value, `NONE` clears it, an empty cell keeps the computed value. Every row
+  needs a `reason` that says how it was checked.
+- `v2` writes `id_map_v2_by_quarter.csv` (all quarters stacked; join on `(cusip, quarter)`),
+  `id_map_v2_ranges.csv` (`valid_from` / `valid_to` are quarter-end dates and **both inclusive**) and
+  `docs/id_map_coverage.md`.
+
+Upload, so that `snowflake/01_raw_copy.sql` (which reads `staged/id_map/<Q>/id_map_v1_<Q>.csv`) finds every
+quarter, and the two v2 files next to them:
+
+```
+for q in $(python -c "from ingestion.id_map.v2 import quarters; print(*quarters('2017Q4', '2025Q3'))"); do
+  gcloud storage cp "$DATA_DIR/id_map/id_map_v1_$q.csv" "$DATA_DIR/id_map/coverage_$q.md" \
+    "$DATA_DIR/id_map/review_$q.csv" gs://$GCS_BUCKET/staged/id_map/$q/
+done
+gcloud storage cp "$DATA_DIR/id_map/id_map_v2_ranges.csv" "$DATA_DIR/id_map/id_map_v2_by_quarter.csv" \
+  gs://$GCS_BUCKET/staged/id_map/v2/
+```
+
 ## Known limits
 
 - **Form 4 data after the quarter is used.** The Form 3/4/5 data sets read for the point-in-time ticker

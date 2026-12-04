@@ -20,7 +20,9 @@ duplicated) rows rather than that the download was short.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -100,6 +102,10 @@ class StagedTable:
     rows: int
     gcs_uri: str
     sha256: str
+    # Data rows whose field count differs from the header, counted by
+    # ingestion/sec_stage.py when the file was staged. Defaults to 0 for
+    # manifest lines written before the field existed.
+    ragged_rows: int = 0
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -134,9 +140,66 @@ def parse_staged_manifest(text: str) -> List[StagedTable]:
                 # object path, which is enough to trace a row back to its file.
                 gcs_uri=str(record.get("gcs_uri") or staged_blob(record["period"], record["table"])),
                 sha256=str(record.get("sha256") or ""),
+                ragged_rows=int(record.get("ragged_rows") or 0),
             )
         )
     return sorted(entries, key=lambda entry: entry.key)
+
+
+CHUNK_BYTES = 1024 * 1024  # same as ingestion/sec_stage.py, which wrote the digest
+
+
+def sha256_of(path: str) -> str:
+    """The digest of a file on disk, read a chunk at a time."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def volume_copy_is_current(path: str, entry: StagedTable, blob_size: Optional[int]) -> bool:
+    """Whether the file already in the volume is the file the manifest names.
+
+    By digest where the manifest has one. Size alone says nothing useful: a
+    table re-staged after a correction usually comes back the same length, and
+    the run would then write last week's bytes to Delta while stamping
+    ``_source_sha256`` with this week's value -- a row that cannot be traced
+    back to the file it actually came from (Tianrun's review of PR #50, 11/21
+    and 11/28). sec_stage.py digests the .tsv.gz it uploads, which is the same
+    file this downloads, and it writes gzip with mtime=0 so staging the same
+    member twice is byte-identical.
+
+    Manifest lines written before the field existed fall back to the size, the
+    old behaviour: there is nothing better to compare, and re-downloading every
+    file every run is not the answer either.
+    """
+    if not os.path.exists(path):
+        return False
+    if entry.sha256:
+        return sha256_of(path) == entry.sha256
+    return blob_size is not None and os.path.getsize(path) == blob_size
+
+
+def ragged_entries(entries: Iterable[StagedTable]) -> List[StagedTable]:
+    """The staged tables whose field count did not match their header.
+
+    The row-count check at the end of the notebook cannot see these: Spark
+    reads a short row by filling the missing fields with NULL and a long one
+    by dropping the extra fields, so the row count matches either way and the
+    values are silently shifted into the wrong columns. Snowflake refuses the
+    whole file instead (``01_raw_copy.sql`` leaves ON_ERROR at its default
+    ABORT_STATEMENT), and Bronze is supposed to be the same bytes as RAW.
+
+    ``READ_OPTIONS`` sets FAILFAST so the read itself raises, but by then the
+    download has run and earlier periods are already written. This is the same
+    answer in the plan, before anything is written (Tianrun's review of PR #50,
+    11/21).
+    """
+    return [entry for entry in entries if entry.ragged_rows]
 
 
 def periods_in(entries: Iterable[StagedTable]) -> List[str]:
@@ -237,6 +300,14 @@ def replace_where(period: str) -> str:
 # ending in one swallows the delimiter or the newline after it. That is exactly
 # the kind of drift the row-count check is there to catch, so avoid it here.
 # An empty string is how Spark spells "no such character" (it reads it as NUL).
+#
+# FAILFAST, not PERMISSIVE, for the same parity: PERMISSIVE pads a short row
+# with NULLs and drops a long row's extra fields, so a row whose field count is
+# wrong keeps the row count right and shifts its values one column over -- the
+# one kind of drift the manifest check at the end cannot see. Snowflake aborts
+# the COPY instead (01_raw_copy.sql leaves ON_ERROR at ABORT_STATEMENT, and
+# ERROR_ON_COLUMN_COUNT_MISMATCH is on by default), so FAILFAST is what makes
+# Bronze the same bytes as RAW (Tianrun's review of PR #50, 11/21).
 READ_OPTIONS: Mapping[str, str] = {
     "sep": "\t",
     "header": "true",
@@ -244,7 +315,7 @@ READ_OPTIONS: Mapping[str, str] = {
     "quote": "",
     "escape": "",
     "multiLine": "false",
-    "mode": "PERMISSIVE",
+    "mode": "FAILFAST",
     "encoding": "UTF-8",
 }
 
