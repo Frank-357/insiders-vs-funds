@@ -13,6 +13,8 @@ What Spark does with them (the reads, the two broadcast joins, the Delta write)
 only runs on Databricks and is not covered here.
 """
 
+import glob
+import os
 from datetime import date
 
 import pytest
@@ -630,6 +632,40 @@ def test_the_clash_check_would_have_caught_the_cusip_collision(monkeypatch):
     assert infotable_name_clashes() == ["cusip"]
 
 
+# --- the same check, against the frame Spark will really see -------------
+#
+# INFOTABLE_FIELDS is written by hand, so on its own it cannot notice a name
+# Bronze adds or the SEC starts sending. build_holding_df passes the renamed
+# DataFrame's own columns instead (Tianrun's review of PR #51, 11/27).
+
+
+def test_bronzes_own_load_columns_do_not_collide_with_either_join_side():
+    # The real list build_holding_df sees: the SEC's fields plus what
+    # bronze_13f.py stamps on every row.
+    from jobs.bronze_13f import LOAD_COLUMNS
+
+    renamed = [INFOTABLE_RENAMES.get(name, name) for name in INFOTABLE_FIELDS]
+    assert infotable_name_clashes(list(renamed) + list(LOAD_COLUMNS)) == []
+
+
+def test_a_column_bronze_grew_on_its_own_is_caught():
+    # Nobody edits INFOTABLE_FIELDS when this happens, which is the point: the
+    # SEC adds QUARTER to the data set, Bronze keeps it as-is, and the filing
+    # side brings its own `quarter` to the join.
+    assert infotable_name_clashes(["ACCESSION_NUMBER", "QUARTER"]) == ["quarter"]
+
+
+def test_a_bronze_column_named_like_a_join_key_is_caught():
+    # _acc and _cusip_key are aliases invented here, so only a Bronze column
+    # of the same name could take them -- which the hand-written list could
+    # never show.
+    assert infotable_name_clashes(["_acc", "_cusip_key"]) == ["_acc", "_cusip_key"]
+
+
+def test_passing_no_columns_still_checks_the_hand_written_list():
+    assert infotable_name_clashes(None) == infotable_name_clashes()
+
+
 def test_the_join_sides_only_name_columns_the_silver_tables_have():
     for column in FILING_SIDE_FIELDS:
         assert column in FILING_COLUMNS
@@ -803,6 +839,35 @@ def test_a_runtime_without_cache_keeps_going(capsys):
     assert cache_if_supported(df, "filings") is df
     assert df.cached is False
     assert "cache() not available" in capsys.readouterr().out
+
+
+NOTEBOOK_GLOB = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "[0-9][0-9]_*.py"
+)
+
+
+def test_no_notebook_calls_cache_directly():
+    """Gold was left on a bare .cache() when Silver moved off it.
+
+    PR #51 wrapped Silver's caches and PR #52 shipped six unwrapped ones in
+    spark/03_gold_13f.py, which Tianrun caught by reading both (his review,
+    11/27). On a runtime without DataFrame caching -- Databricks serverless
+    below environment version 5, which Free Edition is all of -- that ends the
+    run. This is the reading, done every time.
+    """
+    notebooks = sorted(glob.glob(NOTEBOOK_GLOB))
+    assert notebooks, "no notebooks found at {}".format(NOTEBOOK_GLOB)
+    offenders = []
+    for path in notebooks:
+        with open(path, encoding="utf-8") as handle:
+            for number, line in enumerate(handle, start=1):
+                code = line.split("#", 1)[0]
+                if ".cache()" in code:
+                    offenders.append("{}:{}".format(os.path.basename(path), number))
+    assert not offenders, (
+        "call silver.cache_if_supported(df, note) instead of .cache() at "
+        + ", ".join(offenders)
+    )
 
 
 # --- Rule 4 exists twice; keep the two copies in step ---------------------
