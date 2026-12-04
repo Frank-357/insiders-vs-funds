@@ -1,8 +1,9 @@
 """CLO-84 · Data checks: the reconciliation checks in OPS.RECON_CHECK and the id_map coverage.
 
 Run from the repo root:  streamlit run app/streamlit_app.py   (this page is in the sidebar; setup: app/README.md)
-Reads OPS.RECON_CHECK, the P8 check table (snowflake/07_recon_checks.sql; CLO-66, CLO-67, CLO-68), and
-for the coverage MART.DIM_SECURITY, FACT_FUND_HOLDING, FACT_INSIDER_TXN and DIM_DATE (snowflake/05_mart.sql).
+Reads OPS.RECON_CHECK, the P8 check table (snowflake/07_recon_checks.sql; CLO-66, CLO-67, CLO-68), through
+MART.RECON_CHECK_V (snowflake/17_recon_check_view.sql), and for the coverage MART.DIM_SECURITY,
+FACT_FUND_HOLDING, FACT_INSIDER_TXN and DIM_DATE (snowflake/05_mart.sql).
 """
 
 import pandas as pd
@@ -12,6 +13,7 @@ import db
 from check import Check, render_check_expander
 from data_checks import (
     COVERAGE_MEASURES,
+    NO_ID_MAP,
     coverage_check_sqls,
     id_map_categories_sql,
     id_map_coverage_sql,
@@ -35,11 +37,12 @@ def _sql_number(sql: str) -> int:
 # ---- Reconciliation checks -------------------------------------------------------------------
 st.header("Reconciliation checks")
 st.caption(
-    "OPS.RECON_CHECK, the P8 check table: one row per check per run, MATCH when the source number equals "
-    "the warehouse number, otherwise DIFF (a missing number is DIFF). A check's layer is the part of its "
-    "name before ' | '. The rows one run writes are a batch and share one checked_at_utc. "
-    "snowflake/07_recon_checks.sql writes its layers in one batch and the Form 4 three-way check (CLO-68) "
-    "writes its layers in another, so each layer below is its own newest batch."
+    "OPS.RECON_CHECK, the P8 check table (read through MART.RECON_CHECK_V): one row per check per run, "
+    "MATCH when the source number equals the warehouse number, otherwise DIFF (a missing number is DIFF). "
+    "A check's layer is the part of its name before ' | '. Each check counts once, with its newest row: "
+    "snowflake/07_recon_checks.sql and the Form 4 three-way check (CLO-68) write in separate runs, and the "
+    "three-way check writes only the quarters it was given. A check that no run writes any more (renamed, "
+    "or its source not loaded again) keeps its last row, so each layer shows its oldest and newest check time."
 )
 
 layers_sql, diffs_sql = recon_layers_sql(), recon_diffs_sql()
@@ -48,7 +51,7 @@ diffs = db.run_query(diffs_sql)
 n_checks, n_match, n_diff = (int(layers[c].sum()) for c in ("n_checks", "n_match", "n_diff"))
 
 col_checks, col_match, col_diff = st.columns(3)
-col_checks.metric("Checks in the newest batches", f"{n_checks:,}")
+col_checks.metric("Checks (each one's newest row)", f"{n_checks:,}")
 col_match.metric("MATCH", f"{n_match:,}")
 col_diff.metric("DIFF", f"{n_diff:,}")
 
@@ -57,16 +60,17 @@ st.dataframe(
     hide_index=True,
     column_config={
         "layer": st.column_config.TextColumn("Layer"),
-        "checked_at_utc": st.column_config.DatetimeColumn("Newest batch (UTC)"),
         "n_checks": st.column_config.NumberColumn("Checks"),
         "n_match": st.column_config.NumberColumn("MATCH"),
         "n_diff": st.column_config.NumberColumn("DIFF"),
+        "oldest_at_utc": st.column_config.DatetimeColumn("Oldest check (UTC)"),
+        "newest_at_utc": st.column_config.DatetimeColumn("Newest check (UTC)"),
     },
 )
 
 st.subheader("DIFF checks")
 if diffs.empty:
-    st.success("No DIFF in the newest batches.")
+    st.success("No check's newest row is DIFF.")
 else:
     st.caption(
         "Difference = warehouse value − source value. When a DIFF is expected, its check name says why "
@@ -81,7 +85,7 @@ else:
             "source_value": st.column_config.NumberColumn("Source", format="localized"),
             "warehouse_value": st.column_config.NumberColumn("Warehouse", format="localized"),
             "difference": st.column_config.NumberColumn("Difference", format="localized"),
-            "checked_at_utc": st.column_config.DatetimeColumn("Batch (UTC)"),
+            "checked_at_utc": st.column_config.DatetimeColumn("Checked (UTC)"),
         },
     )
 
@@ -89,7 +93,8 @@ else:
 st.header(f"id_map coverage · {QUARTER}")
 st.caption(
     "How much of the 13F side and of the Form 4 side the CUSIP → issuer CIK mapping (id_map) reaches. "
-    "id_map is MART.DIM_SECURITY, the version valid at the quarter end; it has one quarter so far. "
+    "id_map is MART.DIM_SECURITY; each CUSIP held in the quarter's 13F (MART.FACT_FUND_HOLDING) is taken "
+    "with the version its holdings point to, the one valid on the quarter end. "
     "Share = covered / total; each row says what one unit of its total is and when it counts as covered."
 )
 
@@ -121,8 +126,12 @@ st.dataframe(
     },
 )
 
-st.subheader("id_map CUSIPs by category")
-st.caption("id_map's own category of each CUSIP; only CUSIPs with an issuer CIK can be tied to a company.")
+st.subheader("13F CUSIPs by id_map category")
+st.caption(
+    "The quarter's 13F CUSIPs by the category of their id_map version; only CUSIPs with an issuer CIK can be "
+    f"tied to a company. {NO_ID_MAP}: mostly CUSIPs held by one filer, since id_map lists only the CUSIPs held "
+    "by at least 2 13F filers."
+)
 st.dataframe(
     categories.assign(share=categories["n_with_cik"] / categories["n_cusips"]),
     hide_index=True,
@@ -137,7 +146,7 @@ st.dataframe(
 # ---- Check expander --------------------------------------------------------------------------
 checks = [
     Check(
-        label="Checks in the newest batches (each layer's newest batch found by a GROUP BY join)",
+        label="Checks (each check's newest row found by a GROUP BY join)",
         page_value=n_checks,
         sql=recon_check_count_sql(),
         sql_value=_sql_number(recon_check_count_sql()),
@@ -166,13 +175,13 @@ for m in COVERAGE_MEASURES:
     covered_sql, total_sql = check_sqls[m.key]
     checks.append(Check(f"{m.label}: covered", covered[m.key], covered_sql, _sql_number(covered_sql)))
     checks.append(Check(f"{m.label}: total", total[m.key], total_sql, _sql_number(total_sql)))
-cusips_covered_sql, cusips_total_sql = check_sqls["id_map_cusips"]
+cusips_covered_sql, cusips_total_sql = check_sqls["cusips"]
 checks.append(Check(
-    "id_map CUSIPs, the category table added up",
+    "13F CUSIPs, the category table added up",
     int(categories["n_cusips"].sum()), cusips_total_sql, _sql_number(cusips_total_sql),
 ))
 checks.append(Check(
-    "id_map CUSIPs with an issuer CIK, the category table added up",
+    "13F CUSIPs with an issuer CIK, the category table added up",
     int(categories["n_with_cik"].sum()), cusips_covered_sql, _sql_number(cusips_covered_sql),
 ))
 render_check_expander(checks)
