@@ -168,7 +168,7 @@ erDiagram
 - **主键**：`company_sk`；自然键 `cik`
 - **主要列**：`name`、`ticker`（都是申报上写的）
 - **跟踪的列**：`name`、`ticker`。名字和 ticker 会变（FB → META），按时间点 join 要用当时的版本
-- **历史从哪来**【Q7】：Cloud SQL 的 `company` 只存当前值，所以历史从每份申报上写的 `issuer_name_as_filed`、`issuer_ticker_as_filed` 按申报日排出来。名字先规范化（大写、去标点），免得只是写法不同就多出一个版本
+- **历史从哪来**【Q7】：Cloud SQL 的 `company` 只存当前值，所以历史从每份申报上写的 `issuer_name_as_filed`、`issuer_ticker_as_filed` 按公开日排出来（有 `filing_date` 用它；live 申报还没有时，用受理时间 `accepted_at_utc` 的纽约日期，和 `load.py` 一样，CLO-47）。名字先规范化（大写、去标点），免得只是写法不同就多出一个版本
 - **ticker 先清理**（CLO-62）：去掉两边的括号和引号（`(SIRI)`），去掉前后的交易所标记（`NYSE: KRC`、`NTIP-NYSE`），`NONE`、`N/A` 这类占位写法变成空。其余照申报原样，多个股票类别写在一起的（`LEN, LEN.B`）也不拆。STAGING 里的 `issuer_ticker_as_filed` 不动
 - **例子**：Meta（CIK `0001326801`）在 2017–2025 的数据集里是 `Facebook Inc / FB` → 2021-10-28 起 `Meta Platforms, Inc. / FB`（改名）→ 2022-06-09 起 `Meta Platforms, Inc. / META`（换 ticker）
 - **谁产出**：CLO-60（check-in）· CLO-62（真正的 SCD2 历史，M2）· Tianrun
@@ -207,7 +207,7 @@ erDiagram
 
 - **grain**：Form 4 / 5（含 4/A）里 Table I 或 Table II 的**一行交易**。持仓行（`is_holding`）不进，留在 STAGING
 - **主键**：`(accession, table_kind, is_holding, line_no)`，和 Cloud SQL 的 `transaction_line` 完全一样，方便对账；另有 `txn_sk`
-- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的申报日；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，没被替换就是空）、`source`
+- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`（公开日，规则同 `dim_company`：SEC 给了申报日就用申报日；live 申报还没有 `filing_date` 时，用受理时间 `accepted_at_utc` 的纽约日期。STAGING 的原值在 `STAGING.FILING.filing_date`）、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的公开日，规则同 `dim_company`；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，是下一版的公开日；没被替换就是空）、`source`
 - **4/A**【Q2】：所有版本都进，不覆盖。`root_accession` 顺着 `amends_accession` 找到最早的原始申报；同一条链上最晚的那份 `is_current_version = true`，其余是 false（和 Cloud SQL 的 `filing_current` 一样）。对账用全部版本，和 SEC 的行数比
   - **算信号要用"事件日当时"的版本，不能用 `is_current_version`**：`is_current_version` 是到现在为止最新的，会用到事件日以后才交的 4/A（spec 3.1）。条件是 `filing_date <= event_date AND (superseded_filing_date IS NULL OR superseded_filing_date > event_date)`。app 展示"现在知道的情况"时才用 `is_current_version`
   - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条。CLO-61 换了来源，链条的规则没换：`05_mart.sql` 还是按上面的族规则连，`STAGING.FILING.amends_accession`（Cloud SQL 的链）有值了但还没用
@@ -220,7 +220,7 @@ erDiagram
 
 - **grain**：一份申报 × 一个申报人，对应 Cloud SQL 的 `filing_owner`
 - **主键**：`(accession, owner_cik)`
-- **主要列**：`insider_sk`（按申报日对上当时的版本）、`is_director`、`is_officer`、`is_ten_percent_owner`、`is_other`、`officer_title`、`owner_name_as_filed`、`n_owners`
+- **主要列**：`insider_sk`（按公开日对上当时的版本）、`is_director`、`is_officer`、`is_ten_percent_owner`、`is_other`、`officer_title`、`owner_name_as_filed`、`n_owners`
 - **身份是申报当时写的**，天然就是按时间点的。"officer 或 director"在这里判断：只是 10% 股东的不算，同时是 director 的照样算（spec 3.1）
 - **联合申报**【Q3】：事实表一行就是一笔交易，申报人放这张表。**数人头走这张表，但一份联合申报最多算 1 个人**（spec 3.1）：取符合身份条件的申报人里 `owner_cik` 最小的那个代表这份申报。股数和金额只从事实表加，不经过这张表
 - **谁产出 / 谁在用**：同 `fact_insider_txn`
@@ -324,8 +324,7 @@ SELECT c.name, i.name AS insider, b.officer_title, t.transaction_date, t.shares,
 FROM mart.fact_insider_txn t
 JOIN mart.bridge_filing_owner b USING (accession)
 JOIN mart.dim_insider i ON i.insider_sk = b.insider_sk
-JOIN mart.dim_company c ON c.cik = t.issuer_cik
-     AND t.filing_date >= c.valid_from AND t.filing_date < c.valid_to
+JOIN mart.dim_company c ON c.company_sk = t.company_sk
 WHERE t.issuer_cik = '0000320193' AND t.quarter = '2025Q3'
   AND t.transaction_code = 'S' AND t.is_current_version;
 ```
