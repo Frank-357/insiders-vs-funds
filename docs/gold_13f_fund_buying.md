@@ -130,7 +130,7 @@ v4 新增的两列：
 | `holders_rule` | `holders` 是按哪条规则数的，取自 `config/signals.yaml` 的 `universe.multi_class.holders`（现在是 `combine_distinct_funds`）。每行都有。下游靠它判断这张表是不是 v4 口径，不用猜 config 版本号；PR #56 的回测读到缺这一列或值不对就停（-20104 / -20105）。 |
 | `n_cusips` | 这家公司这个季度有几只合格普通股 CUSIP 被合进了 `holders`。多数是 1；大于 1 就是 D10 真正起作用的那些公司。 |
 
-`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。
+`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。`value_usd` 继承了 13F 的单位问题，不能当准确金额用（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题）；信号只用 `holders`。
 
 `run_log`（grain：一次运行的一个阶段）：
 

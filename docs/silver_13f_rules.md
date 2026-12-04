@@ -158,4 +158,4 @@ GROUP BY fund_cik, cusip
 - **还没在 Databricks 上真跑过**：CLO-52 的 Bronze 也还没跑（workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key）。这里验证过的是规则本身（pytest 覆盖每一条），没验证过的是 Spark 的读、两次 broadcast join 和 Delta 写。
 - **部分重建（填了 `periods`）省的是写，不是读。** 它点名的季度照样从整个 Bronze 重建——更正版规则必须看全一个季度，而且整季替换要求写进去的是全部行（见第 0 节）。所以它比整表重建快不了太多。
 - **`cache()` 在 serverless 上不一定有。** 按 Databricks 的 serverless limitations 文档，要环境版本 5 以上、而且开了 DataFrame caching 的 Public Preview；Free Edition 只有 serverless。notebook 走 `silver.cache_if_supported()`，没有就退回不缓存、打一行提示，不会因此跑挂。真跑过一次之后把结论记在 CLO-53 下。
-- `value_usd` 只保证单位正确，不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。
+- `value_usd` 按申报日换了单位，但个别申报换算后仍差 1000 倍（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题），所以既不保证单位每份都对，也不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。
