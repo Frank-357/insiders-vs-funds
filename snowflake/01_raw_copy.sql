@@ -15,11 +15,15 @@
 --     -D "STAGED=@INSIDERS.RAW.GCS_RAW/staged" \
 --     -D "FORM345_PERIODS=2024q4|2025q1|2025q2|2025q3|2025q4" \
 --     -D "FORM13F_PERIODS=01jun2025-31aug2025|01sep2025-30nov2025" \
---     -D "ID_MAP_QUARTERS=2025Q3"
+--     -D "ID_MAP_QUARTERS=2025Q3" --     -D "ID_MAP_EXPECTED=1"
 -- The periods are regex alternatives matched against the folder names, so a new quarter is one
 -- more "|...". All history (CLO-61; CLO-111 staged every period, 8 Form 3/4/5 tables per period):
 --     -D "FORM345_PERIODS=201[7-9]q[1-4]|202[0-5]q[1-4]"   (2017q1-2025q4, the quarters Cloud SQL has)
 --     -D "FORM13F_PERIODS=[^/]+"                            (all 54 13F periods)
+-- ID_MAP_EXPECTED is how many id_map quarters the run must find. The header check stops the run when
+-- fewer are staged: a missing quarter is otherwise silent (COPY just loads 0 files for it, and 05/the
+-- backtest carry the previous quarter's mapping forward; CLO-120). All history, 2017Q4-2025Q3:
+--     -D "ID_MAP_QUARTERS=2017Q4|201[89]Q[1-4]|202[0-4]Q[1-4]|2025Q[1-3]" -D "ID_MAP_EXPECTED=32"
 -- Form 3/4/5 in RAW is only read by 02_staging.sql with FORM345_SOURCE=dataset; with cloudsql, STAGING
 -- comes from RAW.CLOUDSQL_* and the periods above only feed the file -> RAW check (07, layer 1).
 -- SUBMISSION has 13 columns in 2006q1-2022q4 and 14 from 2023q1 (AFF10B5ONE added at the end,
@@ -261,15 +265,21 @@ SELECT file_name, raw_table, status FROM HEADER_CHECK ORDER BY file_name;
 EXECUTE IMMEDIATE $$
 DECLARE
   header_mismatch EXCEPTION (-20001, 'A staged file does not have the columns of its RAW table; nothing was loaded. See HEADER_CHECK.');
+  id_map_missing EXCEPTION (-20002, 'Fewer id_map quarters are staged than ID_MAP_EXPECTED; nothing was loaded. See HEADER_CHECK (raw_table = ID_MAP_V1).');
   n_bad INTEGER;
   n_ok INTEGER;
+  n_id_map INTEGER;
 BEGIN
   n_bad := (SELECT COUNT(*) FROM HEADER_CHECK WHERE status = 'MISMATCH');
   n_ok := (SELECT COUNT(*) FROM HEADER_CHECK WHERE STARTSWITH(status, 'ok'));
+  n_id_map := (SELECT COUNT(*) FROM HEADER_CHECK WHERE raw_table = 'ID_MAP_V1');
   IF (n_bad > 0) THEN
     RAISE header_mismatch;
   END IF;
-  RETURN 'header check ok: ' || n_ok || ' file(s)';
+  IF (n_id_map < <% ID_MAP_EXPECTED %>) THEN
+    RAISE id_map_missing;
+  END IF;
+  RETURN 'header check ok: ' || n_ok || ' file(s), ' || n_id_map || ' id_map quarter(s)';
 END;
 $$;
 
