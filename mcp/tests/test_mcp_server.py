@@ -81,6 +81,7 @@ def test_statement_timeout_is_set_on_the_session(fake_connect):
     params = calls[0]["session_parameters"]
     assert params["STATEMENT_TIMEOUT_IN_SECONDS"] == T.STATEMENT_TIMEOUT_SECONDS == 60
     assert params["QUERY_TAG"] == server.QUERY_TAG
+    assert params["MULTI_STATEMENT_COUNT"] == 1         # Snowflake refuses a second statement too
 
 
 def test_secondary_roles_are_turned_off_and_checked(fake_connect):

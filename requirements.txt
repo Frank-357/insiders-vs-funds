@@ -24,5 +24,7 @@ matplotlib>=3.8
 streamlit>=1.47
 snowflake-connector-python[pandas]>=4.7
 
-# MCP server for Claude over MART (CLO-85, mcp/). Same range as the Week 5 kit.
-mcp>=1.9,<2
+# MCP server for Claude over MART (CLO-85, mcp/). At least 1.25: 1.9-1.20 fail to import
+# mcp.server.fastmcp with pydantic 2.14 (Frank's review of PR #70, 12/1). Below 2: server.py uses
+# the 1.x mcp.server.fastmcp only (the Week 5 kit says mcp>=1.10 and also handles 2.x).
+mcp>=1.25,<2

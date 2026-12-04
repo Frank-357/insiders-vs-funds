@@ -45,11 +45,17 @@ that `server.py` imports.
    reads the result of a query the user ran as TRANSFORMER in the last 24 hours, so STAGING and RAW
    results too; `SELECT ... FROM @~` reads the user stage. `INFORMATION_SCHEMA.COLUMNS` and `TABLES`
    stay allowed: they show only what AGENT can see, and Claude uses them to find column names.
+   The name check does not look inside strings, so it also refuses `IDENTIFIER(...)` and `TABLE(`
+   followed by a string: both take a table or function name from a string
+   (`IDENTIFIER('SYSTEM$TYPEOF')(1)`, `TABLE('SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY')`; Frank's review,
+   12/2). `TABLE(FLATTEN(...))` and `TABLE(GENERATOR(...))` stay allowed.
    `$$` opens a string only when the character before it cannot be part of a name (`a$$` is a legal
    column alias). Comments are stripped before the statement runs.
 3. **Limits.** At most 500 rows per result (the cursor never fetches more than one row past the cap),
    and `STATEMENT_TIMEOUT_IN_SECONDS = 60` on the session. Queries are tagged `ivf-mcp` in
-   `QUERY_HISTORY`.
+   `QUERY_HISTORY`. `MULTI_STATEMENT_COUNT = 1` is set on the session too, so Snowflake itself
+   refuses a second statement (000008) if one ever gets past the guard; it is the connector's
+   default, but an account or user setting could change it.
 
 ## Set up
 
