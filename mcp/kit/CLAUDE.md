@@ -12,8 +12,8 @@ read-only on `INSIDERS.MART`, three tools.
 | `company_timeline` | One company by ticker or CIK: names over time, its row in every signal quarter, its insiders' Form 4 Table I transactions |
 | `run_readonly_sql` | Anything else: one `SELECT` / `WITH`, at most 500 rows, 60 seconds |
 
-Everything else is off (`.claude/settings.json` and its hook): no shell, no web, no MCP tools from other
-servers, no file writes except `prompts.md`. Every MCP, subagent, skill and edit call is logged before it
+Everything else is off (`.claude/settings.json` and its hook): no shell, no web, no MCP tools or MCP
+resources from other servers, no file writes except `prompts.md`. Every MCP, subagent, skill and edit call is logged before it
 runs to `.claude/tool-log.txt` (git-ignored; inputs only, never results).
 
 Changing code, tests, Linear or PRs is done with Claude started at the repo root, under `../../CLAUDE.md`.

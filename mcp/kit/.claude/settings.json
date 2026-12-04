@@ -14,6 +14,8 @@
       "WebSearch",
       "Write",
       "NotebookEdit",
+      "ListMcpResourcesTool",
+      "ReadMcpResourceTool",
       "Edit(**)",
       "Edit(!prompts.md)",
       "Read(//**/.env)",
@@ -27,7 +29,11 @@
       "Read(//**/*.key)",
       "Read(//**/service-account*.json)",
       "Read(//**/*-credentials.json)",
-      "Read(//**/gcp-key*.json)"
+      "Read(//**/gcp-key*.json)",
+      "Read(//**/application_default_credentials.json)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)"
     ],
     "blockWritesOutsideWorkingDirectories": true
   },
@@ -35,12 +41,13 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(mcp__.*|Agent|Task|Skill|Edit)$",
+        "matcher": "^(mcp__.*|ListMcpResourcesTool|ReadMcpResourceTool|Agent|Task|Skill|Edit)$",
         "hooks": [
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR/../../.venv/bin/python\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_tool_use.py\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }

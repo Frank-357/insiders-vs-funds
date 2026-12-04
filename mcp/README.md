@@ -86,8 +86,8 @@ deliverable". Start Claude **in `mcp/kit/`** to use it: Claude Code reads `.clau
 | Piece | File (in `mcp/kit/`) | What it does |
 |---|---|---|
 | tool | `.mcp.json` | The same server, `insiders-snowflake` (`../../.venv/bin/python ../server.py`) |
-| leash | `.claude/settings.json` | Allows the three tools and edits to `prompts.md`; denies Bash, PowerShell, Monitor, web search and fetch, Write and every other edit, and reads of `.env`, `~/.snowflake/` and key files |
-| log | `.claude/hooks/pre_tool_use.py` | One line per MCP, subagent, skill and edit call in `.claude/tool-log.txt` (git-ignored), written before the call; tool inputs only. Blocks any MCP tool that is not one of the three |
+| leash | `.claude/settings.json` | Allows the three tools and edits to `prompts.md`; denies Bash, PowerShell, Monitor, web search and fetch, Write, the MCP resource tools and every other edit, and reads of `.env`, `~/.snowflake/`, gcloud credentials, `~/.ssh/`, `~/.aws/` and key files |
+| log | `.claude/hooks/pre_tool_use.py` | One line per MCP, subagent, skill and edit call in `.claude/tool-log.txt` (git-ignored), written before the call; tool inputs only, and only the argument names of a blocked call. Blocks any MCP tool that is not one of the three, the MCP resource tools, and an edit of any file but `prompts.md`. A hook that fails blocks the call too |
 | skill | `.claude/skills/number-check/` | A number, a second path to it, and a line shaped like `OPS.RECON_CHECK`: MATCH or DIFF, no tolerance |
 | agent | `.claude/agents/verifier.md` | Recomputes a number with `run_readonly_sql` only |
 | command | `.claude/commands/plan-verify.md` | `/plan-verify <question>`: PLAN, RUN, VERIFY |
@@ -101,7 +101,10 @@ anchors, with their batch time.
 
 To use it: steps 1-4 of "Set up" above, then `cd mcp/kit && claude`, trust the folder, approve
 `insiders-snowflake` if asked, and check `/mcp`. The hook and the server both run with the repo's
-`.venv/bin/python`.
+`.venv/bin/python` (a POSIX path: on Windows neither starts, and the hook then blocks every call it sees).
+Claude Code v2.1.314 or later is needed for all of it: the hook's `"onFailure": "block"` (a hook that times
+out or cannot start blocks the call) needs v2.1.295, `blockWritesOutsideWorkingDirectories` v2.1.314; an
+older version ignores those keys, and the hook's own checks (it exits 2 whenever it fails) are what is left.
 
 ## Tests
 
