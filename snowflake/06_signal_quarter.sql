@@ -15,8 +15,12 @@
 --     company's eligible CUSIP most held in the previous quarter (D10). Spec 3.2 wants each quarter's
 --     own primary CUSIP; that needs the previous quarter's id_map (M2, CLO-50).
 --   * D10 here is the v3 rule, universe.multi_class = most_held_cusip. If the latest config has any
---     other multi_class (signals.yaml v4, CLO-54 / PR #55), the run stops after section 1, before
---     any row is deleted or written, until this file is rewritten for it.
+--     other multi_class (signals.yaml v4 and later, CLO-54 / PR #55), the run stops after section 1,
+--     before any row is deleted or written, until this file is rewritten for it.
+--   * Holders count only 13F rows with shares > 0 when fund_buying.require_positive_shares is true
+--     (signals.yaml v5, CLO-119 option A); FACT_FUND_HOLDING keeps the 0-share rows. The key has no
+--     default: a config without it (v3, v4) stops the run after section 1 as well. So no config loaded
+--     so far passes both checks (v3 has no require_positive_shares, v5 has the v4 multi_class).
 --   * D9 (bad CUSIP check digit) applies once dim_security.check_digit_ok is filled (CLO-49).
 --   * The Form 3/4/5 look-back reads STAGING.FILING: MART has no filing-level table, and the
 --     2024q4-2025q2 data sets were loaded as SUBMISSION only.
@@ -79,7 +83,7 @@ SELECT quarter, prev_quarter, q_end, event_date, entry_date, form345_from, confi
 -- are never written under another config_version. AS_VARCHAR is NULL for anything but a string.
 EXECUTE IMMEDIATE $$
 DECLARE
-  multi_class_not_v3 EXCEPTION (-20003, '06_signal_quarter.sql computes only universe.multi_class = most_held_cusip (signals.yaml v3); the latest OPS.SIGNAL_CONFIG has another value (v4, D10: CLO-54 / PR #55) that 06 is not rewritten for yet. No rows were deleted or written.');
+  multi_class_not_v3 EXCEPTION (-20003, '06_signal_quarter.sql computes only universe.multi_class = most_held_cusip (signals.yaml v3); the latest OPS.SIGNAL_CONFIG has another value (v4 and later, D10: CLO-54 / PR #55) that 06 is not rewritten for yet. No rows were deleted or written.');
   n_bad INTEGER;
 BEGIN
   n_bad := (SELECT COUNT(*) FROM SQ_PARAMS p
@@ -88,6 +92,23 @@ BEGIN
     RAISE multi_class_not_v3;
   END IF;
   RETURN 'multi_class ok: most_held_cusip';
+END;
+$$;
+
+-- fund_buying.require_positive_shares (signals.yaml v5, CLO-119): true counts a fund as a holder only
+-- on rows with shares > 0, false counts every row (the rule up to v4). Missing, or anything but a
+-- boolean, stops the run here: there is no default, so a config is never read as a rule it does not name.
+EXECUTE IMMEDIATE $$
+DECLARE
+  positive_shares_unknown EXCEPTION (-20007, '06_signal_quarter.sql needs fund_buying.require_positive_shares = true or false (signals.yaml v5, CLO-119) in the latest OPS.SIGNAL_CONFIG; it is missing or not a boolean. Load config/signals.yaml with 03_signal_config.py. No rows were deleted or written.');
+  n_bad INTEGER;
+BEGIN
+  n_bad := (SELECT COUNT(*) FROM SQ_PARAMS p
+            WHERE NOT IFNULL(IS_BOOLEAN(p.c:fund_buying:require_positive_shares), FALSE));
+  IF (n_bad > 0) THEN
+    RAISE positive_shares_unknown;
+  END IF;
+  RETURN 'require_positive_shares ok';
 END;
 $$;
 
@@ -108,10 +129,13 @@ FROM DIM_SECURITY s CROSS JOIN SQ_PARAMS p
 WHERE s.issuer_cik IS NOT NULL AND p.q_end >= s.valid_from AND p.q_end < s.valid_to;
 
 -- Holder count = distinct 13F filers per CUSIP and quarter, only from FACT_FUND_HOLDING (spec 3.2).
+-- With fund_buying.require_positive_shares, a row with shares = 0 is not a holder (CLO-119):
+-- FACT_FUND_HOLDING keeps those rows, the rule is applied here, where holders are counted.
 CREATE OR REPLACE TEMPORARY TABLE SQ_HOLDERS AS
 SELECT h.quarter, h.cusip, COUNT(DISTINCT h.fund_cik) AS n_holders
 FROM FACT_FUND_HOLDING h CROSS JOIN SQ_PARAMS p
 WHERE h.quarter IN (p.quarter, p.prev_quarter)
+  AND (h.shares > 0 OR NOT p.c:fund_buying:require_positive_shares::BOOLEAN)
 GROUP BY h.quarter, h.cusip;
 
 CREATE OR REPLACE TEMPORARY TABLE SQ_COMPANY AS
