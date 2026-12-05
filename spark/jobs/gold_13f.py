@@ -182,6 +182,20 @@ IMPLEMENTED_HOLDERS_RULES: Tuple[str, ...] = (HOLDERS_RULE_COMBINE_DISTINCT_FUND
 
 MIN_HOLDERS_BASIS_PRIOR_QUARTER = "prior_quarter"
 
+# fund_buying.require_positive_shares (signals.yaml v5, CLO-119): a 13F row
+# with shares = 0 is not a holding. Some filers list thousands of securities
+# at 0 shares as a placeholder, and counting those moves both the holder count
+# and the 80th-percentile threshold in the quarters the filer comes and goes.
+#
+# Versions up to 4 were written before the key existed, so a missing key there
+# means the old rule (count every row). From version 5 the key must be named:
+# missing stops the run. A key that is present but not a boolean stops the run
+# at any version. Same three rules as snowflake/06_signal_quarter.sql (-20007),
+# so the two sides cannot drift apart silently.
+REQUIRE_POSITIVE_SHARES_FROM_VERSION = 5
+
+_MISSING = object()
+
 
 @dataclass(frozen=True)
 class SignalRules:
@@ -191,6 +205,7 @@ class SignalRules:
     holders_rule: str
     min_prior_holders: int
     growth_percentile: float
+    require_positive_shares: bool = False
 
 
 def parse_signal_rules(config: Mapping[str, Any]) -> SignalRules:
@@ -234,12 +249,36 @@ def parse_signal_rules(config: Mapping[str, Any]) -> SignalRules:
             raise ValueError("config/signals.yaml fund_buying.{} is missing".format(key))
     if config.get("version") is None:
         raise ValueError("config/signals.yaml has no version")
+    version = int(config["version"])
+
+    positive = fund_buying.get("require_positive_shares", _MISSING)
+    if positive is _MISSING:
+        if version >= REQUIRE_POSITIVE_SHARES_FROM_VERSION:
+            raise ValueError(
+                "config/signals.yaml fund_buying.require_positive_shares is "
+                "missing at version {}. It is required from v{} (CLO-119); only "
+                "version {} or earlier may leave it out, where it is read as "
+                "false (the old rule: every 13F row counts, 0 shares too).".format(
+                    version,
+                    REQUIRE_POSITIVE_SHARES_FROM_VERSION,
+                    REQUIRE_POSITIVE_SHARES_FROM_VERSION - 1,
+                )
+            )
+        positive = False
+    # isinstance(True, int) is True, so test for bool and nothing else: a yaml
+    # `require_positive_shares: 1` must stop the run, not be read as true.
+    if not isinstance(positive, bool):
+        raise ValueError(
+            "config/signals.yaml fund_buying.require_positive_shares is {!r}; "
+            "it must be true or false (CLO-119).".format(positive)
+        )
 
     return SignalRules(
-        version=int(config["version"]),
+        version=version,
         holders_rule=holders_rule,
         min_prior_holders=int(fund_buying["min_holders"]),
         growth_percentile=float(fund_buying["growth_percentile"]),
+        require_positive_shares=positive,
     )
 
 
@@ -501,6 +540,7 @@ class FundBuyingRow:
     in_universe_lakehouse: bool
     n_cusips: int = 0
     holders_rule: str = HOLDERS_RULE_COMBINE_DISTINCT_FUNDS
+    require_positive_shares: bool = False
 
 
 def fund_buying_rows(
@@ -556,6 +596,7 @@ def fund_buying_rows(
                 ),
                 n_cusips=sum(1 for row in rows if row.eligible),
                 holders_rule=rules.holders_rule,
+                require_positive_shares=rules.require_positive_shares,
             )
         )
     return out
@@ -853,7 +894,12 @@ def primary_titles_df(stock_df):
     )
 
 
-def stock_holdings_df(spark, holding_df, accessions: Sequence[str]):
+def stock_holdings_df(
+    spark,
+    holding_df,
+    accessions: Sequence[str],
+    require_positive_shares: bool = False,
+):
     """The holding rows that count: stock only, usable CUSIP, public that day.
 
     Spec 3.2: ``SSHPRNAMTTYPE = 'SH'`` and no PUTCALL, and only filings that
@@ -863,12 +909,39 @@ def stock_holdings_df(spark, holding_df, accessions: Sequence[str]):
     themselves. Deduplicating funds across a company's share classes cannot be
     done from the per-CUSIP counts -- by then the fund that held both GOOG and
     GOOGL has already been counted twice.
+
+    ``require_positive_shares`` (signals.yaml v5, CLO-119) drops a fund's rows
+    for a CUSIP when the fund's **total** for that (quarter, fund, CUSIP) is
+    not above zero. Summing first is what makes this the same rule Snowflake
+    applies: ``06_signal_quarter.sql`` filters ``FACT_FUND_HOLDING.shares > 0``,
+    and that table is already one row per (fund, CUSIP, quarter), summed from
+    the INFOTABLE rows (docs/data_model.md, MART.fact_fund_holding). Here the
+    rows are still per INFOTABLE line -- a fund reports the same CUSIP several
+    times, for different managers or voting authority -- so filtering line by
+    line would keep a fund whose lines cancel out to zero, and drop one whose
+    lines are 0 and 500. Neither is what 06 counts.
+
+    A null ``shares`` behaves the same on both sides: SUM over nulls is null,
+    ``null > 0`` is not true, and the fund is not a holder.
     """
+    from pyspark.sql import Window
     from pyspark.sql import functions as F
 
-    return holding_df.where(
+    stock = holding_df.where(
         F.col("is_stock_holding") & F.col("cusip_format_ok") & F.col("cusip").isNotNull()
     ).join(F.broadcast(effective_df(spark, accessions)), on="accession_number", how="inner")
+
+    if not require_positive_shares:
+        return stock
+
+    # A window rather than groupBy + join back: one shuffle instead of two,
+    # and every column of the row survives untouched.
+    per_fund_cusip = Window.partitionBy("quarter", "fund_cik", "cusip")
+    return (
+        stock.withColumn("_fund_cusip_shares", F.sum("shares").over(per_fund_cusip))
+        .where(F.col("_fund_cusip_shares") > 0)
+        .drop("_fund_cusip_shares")
+    )
 
 
 # The two Gold tables' output columns, in the order 10_gold_publish.sql
@@ -903,6 +976,7 @@ FUND_BUYING_COLUMNS: Tuple[str, ...] = (
     "title_of_class",
     "holders",
     "holders_rule",
+    "require_positive_shares",
     "n_cusips",
     "prev_quarter",
     "cusip_prev",
@@ -1100,6 +1174,12 @@ def build_fund_buying_df(
             ),
         )
         .withColumn("holders_rule", F.lit(rules.holders_rule))
+        # Stamped per row for the same reason as holders_rule: CLO-119 moves
+        # the holder counts (~0.9% of "funds buying" flips) without changing
+        # any threshold, so a reader holding two Gold runs side by side cannot
+        # otherwise tell which rule produced them. PR #56's backtest check
+        # reads this table, not the config.
+        .withColumn("require_positive_shares", F.lit(rules.require_positive_shares))
     )
 
     # Exact percentile, not percentile_approx: the signal is "strictly greater
@@ -1137,7 +1217,8 @@ def write_gold(spark, df, full_name: str, quarters: Optional[Sequence[str]] = No
 
     ``mergeSchema`` on the partial path: ``replaceWhere`` does not carry
     ``overwriteSchema``, so the first partial run after a column is added
-    (``holders_rule``, ``n_cusips``) fails on an existing table without it.
+    (``holders_rule``, ``n_cusips``, now ``require_positive_shares``) fails on
+    an existing table without it.
     """
     writer = df.write.format("delta").partitionBy(PARTITION_COLUMN)
     if quarters and spark.catalog.tableExists(full_name):

@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS GOLD_13F_FUND_BUYING (
   TITLE_OF_CLASS                STRING,
   HOLDERS                       NUMBER,
   HOLDERS_RULE                  STRING,
+  REQUIRE_POSITIVE_SHARES       BOOLEAN,
   N_CUSIPS                      NUMBER,
   PREV_QUARTER                  STRING,
   CUSIP_PREV                    STRING,
@@ -129,6 +130,11 @@ CREATE TABLE IF NOT EXISTS GOLD_13F_FUND_BUYING (
 -- other way.
 ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS HOLDERS_RULE STRING;
 ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS N_CUSIPS NUMBER;
+-- signals.yaml v5 (CLO-119) added REQUIRE_POSITIVE_SHARES the same way: a run
+-- that counted 0-share placeholder rows and one that did not are different
+-- numbers under the same thresholds, and the column is how a reader tells
+-- them apart. NULL on rows loaded before v5, for the same reason as above.
+ALTER TABLE GOLD_13F_FUND_BUYING ADD COLUMN IF NOT EXISTS REQUIRE_POSITIVE_SHARES BOOLEAN;
 
 -- PATTERN pins the load to this run's directory. Without it a COPY from gold/
 -- would also pick up every earlier run's files -- which COPY would skip as
