@@ -143,7 +143,7 @@ v5 新增的一列（CLO-119）：
 |---|---|
 | `require_positive_shares` | 这次跑有没有把 0 股的占位申报排除在 `holders` 之外，取自 `config/signals.yaml` 的 `fund_buying.require_positive_shares`。每行都有。和 `holders_rule` 同一个用处：门槛数值一个没动，但两种口径的 `holders` 不一样（全部 31 季约 0.9% 的"基金在买"翻转），光看数字分不出是哪一种。v5 之前发布的行是 NULL，表示按旧规则数的。 |
 
-`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。
+`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。`value_usd` 继承了 13F 的单位问题，不能当准确金额用（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题）；信号只用 `holders`。
 
 `run_log`（grain：一次运行的一个阶段）：
 

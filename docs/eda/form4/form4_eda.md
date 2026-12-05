@@ -13,11 +13,15 @@
 
 ## 1. 每年申报量
 
+![Form 4 filings per year](1_filings_per_year.png)
+
 - 完整年份里 Form 4 最多 234,776 份（2007），最少 169,537 份（2025）；2025 年 169,537 份。2026 年到 2026Q3 是 140,206 份。
 - 4/A（更正版）占 Form 4 份数的 2.5%，2025 年是 1.5%。
-- 2026Q3 每个工作日申报份数的中位数：Form 4 + 4/A 共 474 份（只算 Form 4 是 464）。`docs/data_sources.md` 写的是 464 份（2026Q3，来自 CLO-40 的 daily index，只算 Form 4）；只算 Form 4 时这里是 464，口径一致时两个数对得上。这里的口径是 data set 里 `FILING_DATE` 落在这一天的 accession 数，只数有申报的工作日。
+- 2026Q3 每个工作日申报份数的中位数：Form 4 + 4/A 共 474 份（只算 Form 4 是 464）。CLO-40 用 daily index 数的是 464 份（2026Q3，只算 Form 4）；`docs/data_sources.md` 现在用这里的 474 份，并注明只算 Form 4 是 464；只算 Form 4 时这里是 464，口径一致时两个数对得上。这里的口径是 data set 里 `FILING_DATE` 落在这一天的 accession 数，只数有申报的工作日。
 
 ## 2. 交易代码和缺失值
+
+![What Form 4 lines are: share of Table I lines by transaction code](2_transaction_codes.png)
 
 各代码占 Table I 行数的比例：S 36.8%、A 17.3%、M 13.4%、P 11.7%、F 11.5%、J 3.2%。S = 公开市场卖出，A = 授予（grant / award），M = 行权，P = 公开市场买入，F = 交税扣股，G = 赠送。
 
@@ -32,11 +36,15 @@
 
 ## 3. 申报延迟（申报日 − 交易日），公开市场卖出（S）
 
+![How fast insiders report a sale: business days from trade to filing](3_filing_delay.png)
+
 - 法定期限是交易后 **2 个工作日**。S 行里按工作日算，92.2% 在期限内（2023 年起这个数是 93.6%），1.5% 晚了 30 个工作日以上；另有 430 行申报日早于交易日。
 - 按**日历日**算，S 行 71.1% 在 2 天内。这个数比较低，是因为周四交易、下周一申报是合规的（2 个工作日），但日历日是 4 天。所以第一版图里 "3-4 天" 的 22% 大部分是周末，不是迟报，现在图和数字都改成工作日。
-- 和 `docs/data_sources.md` 的 69% 对比：同样用日历日 ≤ 2、2026Q3、**全部交易代码**的行来算，得到 67.1%。71.1% 是另一个口径（只有 S 行、全部年份），两个数不能直接比。
+- 和提案（10/26）估计的 69% 对比（原来写在 `docs/data_sources.md`，现在那里列了全部口径）：同样用日历日 ≤ 2、2026Q3、**全部交易代码**的行来算，得到 67.1%。71.1% 是另一个口径（只有 S 行、全部年份），两个数不能直接比。
 
 ## 4. 10b5-1 勾选框
+
+![Form 4 sales with the 10b5-1 box ticked, per quarter](4_10b5-1_share.png)
 
 - 口径：分母只算 `AFF10B5ONE` 不为空、并且至少有一行 S 的 Form 4（没有这一栏的旧版申报不算"没勾"，只有 A / M / F / G 的申报也不该勾，不算进分母）。
 - 勾选占比从 2023Q2 的 34.7% 变到 2026Q3 的 48.8%（最高 49.6%，2025Q4；最低 34.7%，2023Q2）。
@@ -81,6 +89,6 @@
 
 1. **信号日期用申报日，不用交易日。** S 行里只有 92% 在 2 个工作日内申报，晚申报的交易在交易日那天市场上根本看不到；用交易日算事件日会有 look-ahead。回测和信号一律用 filing date（或 `accepted_at_utc`）。
 2. **只有 S 和 P 有可用的价格，信号只用 S / P。** S 行真的缺价格的只有 0.0%；A（授予）64% 的价格是 0，M（行权）13% 没有价格，金额没有意义。
-3. **staging 要做价格检查和去重。** data set 里有价格 typo（$525,600,000/股）、没有 ticker 的壳公司、同一笔交易出现在多个 accession（联合申报、4/A + 原件）。所以 Cloud SQL → Snowflake 之间要加单行金额上限的检查，并且按 (accession, table_kind, is_holding, line_no) 去重，4/A 只保留最新一份（CLO-42 的 `amends_accession`）。
+3. **信号只数人头、不用金额；仓库要去重、连 4/A。** data set 里有价格 typo（$525,600,000/股）、没有 ticker 的壳公司、同一笔交易出现在多个 accession（联合申报、4/A + 原件）。仓库里**没有**加单行金额上限的检查：信号只数不同的卖出人（`config/signals.yaml` 的 `insider_selling.min_distinct_people: 3`），不用金额，金额 typo 进不了信号；要展示卖出金额的地方，按这里的做法先去掉单行超过 $2B 的行。重复和更正版在仓库里处理：`FACT_INSIDER_TXN` 按 (accession, table_kind, is_holding, line_no) 唯一（`snowflake/05_mart.sql` 第 9 节检查重复键），4/A 按申报家族连到原件（`amends_accession`，CLO-42 / CLO-47），信号用事件日当时最新的那一版（`signals.yaml` 的 `amendments_as_of: event_date`）。
 4. **10b5-1 勾选框只从 2023Q2 才有。** 更早的申报没有这一栏，只能靠 footnote 里的文字线索；有这一栏的 S 申报里勾选占比大约 35%–50%，不能当作"全部"，也不能把 None 当成没勾。
 5. **申报量在季度之间不均匀。** 完整年份里，Q1 / Q2 / Q3 / Q4 分别占全年 Form 4 的 33% / 27% / 20% / 21%，做季度对比时要同季对比，不能拿 Q1 和 Q3 直接比。
