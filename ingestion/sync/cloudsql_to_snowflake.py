@@ -2,10 +2,17 @@
 
     python -m ingestion.sync.cloudsql_to_snowflake --connection <connection_name>
     python -m ingestion.sync.cloudsql_to_snowflake --connection <name> --dry-run     # read Cloud SQL only
+    python -m ingestion.sync.cloudsql_to_snowflake                                   # Cloud Run Job (deploy/sync/)
 
-<connection_name> is an entry of your own ~/.snowflake/connections.toml (role TRANSFORMER, warehouse
-TEAM6_WH); SNOWFLAKE_CONNECTION_NAME in .env works too. Cloud SQL connection: same variables as
-ingestion/form4/poll.py (Auth Proxy locally, password from Secret Manager, never printed).
+Snowflake connection, the first that is set:
+  * --connection <connection_name> or SNOWFLAKE_CONNECTION_NAME: an entry of your own
+    ~/.snowflake/connections.toml (role TRANSFORMER, warehouse TEAM6_WH). This is how it runs locally.
+  * SNOWFLAKE_PRIVATE_KEY_FILE + SNOWFLAKE_ACCOUNT + SNOWFLAKE_USER (SNOWFLAKE_ROLE default TRANSFORMER,
+    SNOWFLAKE_WAREHOUSE default TEAM6_WH): key-pair login of a service user. This is how the Cloud Run Job
+    `cloudsql-sync` runs: the private key is a Secret Manager secret mounted as a file, the rest are plain
+    environment variables, so no connections.toml is needed in the image (deploy/sync/README.md).
+Cloud SQL connection: same variables as ingestion/form4/poll.py (Auth Proxy locally, Cloud Run's unix
+socket on Cloud Run; password from Secret Manager, never printed).
 
 One run:
   1. watermark = watermark_to of the newest `ok` row in OPS.CLOUDSQL_SYNC_RUN (none yet: from the start).
@@ -13,10 +20,13 @@ One run:
      for each page the child rows of those accessions (owners, lines, footnotes, line footnotes) and the
      company / reporting_owner rows they reference. The overlap re-reads rows whose statement time is just
      before a commit that the last run could not see yet; re-read rows are MERGEd, not duplicated.
-  3. Upload every table to a temporary all-VARCHAR table, then in ONE Snowflake transaction:
+  3. Upload every table to a temporary all-VARCHAR table (an upload that fails with "Failed to upload files"
+     is tried again, UPLOAD_RETRY_SECONDS), then in ONE Snowflake transaction:
      MERGE filing / company / reporting_owner on their keys; for the child tables delete the rows of every
      accession in the batch and insert them again (a filing's children always travel with it); insert the
      run row with the new watermark. Either all of it lands, or none and the watermark does not move.
+  4. A run that fails, at any step, still writes one `failed` row with the error text (unless Snowflake
+     itself is unreachable; then only the log has it), and the exception ends the run (exit code 1).
   Values are cast to the target column types read from INFORMATION_SCHEMA, so the types live in one place
   (09_cloudsql_sync.sql) and a value that does not parse fails the run instead of becoming NULL.
 
@@ -36,6 +46,11 @@ from decimal import Decimal
 
 OVERLAP = timedelta(minutes=5)
 PAGE = 5000
+# write_pandas PUTs files to a stage on cloud storage; Tianrun's 11/30 runs (Linear CLO-47) failed five times
+# with "Failed to upload files. Connection refused" and went through with these waits. A retry writes no extra
+# rows: every write_pandas call makes a new temporary stage and runs COPY only after all files are PUT.
+UPLOAD_RETRY_SECONDS = (5, 10, 20, 40, 60)
+UPLOAD_RETRY_ON = "Failed to upload files"
 
 # Cloud SQL table -> (Snowflake table, key columns, mode). "merge" = upsert by key; "replace" = rows of the
 # batch's accessions are deleted and inserted again.
@@ -157,15 +172,30 @@ def target_types(sf) -> dict[str, dict[str, str]]:
     return out
 
 
-def upload(sf, tmp: str, rows: list[dict], cols: list[str]):
-    import pandas as pd
+def _write_pandas(sf, df, table: str):
     from snowflake.connector.pandas_tools import write_pandas
+
+    return write_pandas(sf, df, table, quote_identifiers=False)
+
+
+def upload(sf, tmp: str, rows: list[dict], cols: list[str], sleep=time.sleep):
+    import pandas as pd
 
     df = pd.DataFrame([{c: as_text(r.get(c)) for c in cols} for r in rows], columns=cols, dtype=object)
     sf.cursor().execute(f"CREATE TEMPORARY TABLE IF NOT EXISTS {tmp} ({', '.join(c + ' VARCHAR' for c in cols)})")
-    if len(df):
-        ok, *_ = write_pandas(sf, df, tmp.upper(), quote_identifiers=False)
-        assert ok, f"upload to {tmp} failed"
+    if not len(df):
+        return
+    for attempt, wait in enumerate((*UPLOAD_RETRY_SECONDS, None), start=1):
+        try:
+            ok, *_ = _write_pandas(sf, df, tmp.upper())
+            break
+        except Exception as e:
+            if wait is None or UPLOAD_RETRY_ON not in str(e):
+                raise
+            log("WARNING", "upload failed, trying again", table=tmp, attempt=attempt, wait_seconds=wait,
+                error=f"{type(e).__name__}: {e}"[:500])
+            sleep(wait)
+    assert ok, f"upload to {tmp} failed"
 
 
 def last_watermark(sf) -> datetime | None:
@@ -174,31 +204,44 @@ def last_watermark(sf) -> datetime | None:
     return cur.fetchone()[0]
 
 
+def record_failure(sf, run_id: str, started: datetime, watermark_from, error: BaseException):
+    """One `failed` row per failed run. Best effort: if Snowflake is the thing that failed, only log it."""
+    try:
+        sf.cursor().execute("INSERT INTO INSIDERS.OPS.CLOUDSQL_SYNC_RUN (run_id, started_at_utc, finished_at_utc, "
+                            "status, watermark_from, error) SELECT %s, %s, SYSDATE(), 'failed', %s, %s",
+                            (run_id, started, watermark_from, f"{type(error).__name__}: {error}"[:2000]))
+    except Exception as e:
+        log("ERROR", "could not write the failed run row", run_id=run_id, error=f"{type(e).__name__}: {e}"[:500])
+
+
 def sync(mysql, sf, page: int = PAGE) -> dict:
     run_id, started, t0 = str(uuid.uuid4()), datetime.now(timezone.utc).replace(tzinfo=None), time.time()
-    since = last_watermark(sf)
-    types = target_types(sf)
-    sf.cursor().execute("USE SCHEMA INSIDERS.RAW")
-    counts = {t: 0 for t in TABLES}
-    cols: dict[str, list[str]] = {}
-    newest, live = since, []
-    for batch, page_newest in extract(mysql, since, page):
-        for t, rows in batch.items():
-            if not rows:
-                continue
-            cols.setdefault(t, list(rows[0]))
-            upload(sf, f"TMP_{t.upper()}", rows, cols[t])
-            counts[t] += len(rows)
-        live += [f for f in batch["filing"] if f["source"] == "live"]
-        newest = max(newest, page_newest) if newest else page_newest
-    stats = {"run_id": run_id, "watermark_from": (since - OVERLAP) if since else None, "watermark_to": newest,
-             "rows_by_table": counts}
+    stats = {"run_id": run_id, "watermark_from": None}
+    in_transaction = False
     cur = sf.cursor()
-    if counts["filing"]:
-        # DDL commits the open transaction in Snowflake (also CREATE TEMPORARY TABLE), so it must come before BEGIN.
-        cur.execute("CREATE OR REPLACE TEMPORARY TABLE TMP_ACCESSIONS AS SELECT DISTINCT accession FROM TMP_FILING")
-    cur.execute("BEGIN")
     try:
+        since = last_watermark(sf)
+        stats["watermark_from"] = (since - OVERLAP) if since else None
+        types = target_types(sf)
+        cur.execute("USE SCHEMA INSIDERS.RAW")
+        counts = {t: 0 for t in TABLES}
+        cols: dict[str, list[str]] = {}
+        newest, live = since, []
+        for batch, page_newest in extract(mysql, since, page):
+            for t, rows in batch.items():
+                if not rows:
+                    continue
+                cols.setdefault(t, list(rows[0]))
+                upload(sf, f"TMP_{t.upper()}", rows, cols[t])
+                counts[t] += len(rows)
+            live += [f for f in batch["filing"] if f["source"] == "live"]
+            newest = max(newest, page_newest) if newest else page_newest
+        stats.update(watermark_to=newest, rows_by_table=counts)
+        if counts["filing"]:
+            # DDL commits the open transaction in Snowflake (also CREATE TEMPORARY TABLE), so it must come before BEGIN.
+            cur.execute("CREATE OR REPLACE TEMPORARY TABLE TMP_ACCESSIONS AS SELECT DISTINCT accession FROM TMP_FILING")
+        cur.execute("BEGIN")
+        in_transaction = True
         if counts["filing"]:
             for t, (target, keys, mode) in TABLES.items():
                 if t not in cols:
@@ -215,11 +258,14 @@ def sync(mysql, sf, page: int = PAGE) -> dict:
                     "SELECT %s, %s, SYSDATE(), 'ok', %s, %s, PARSE_JSON(%s), %s",
                     (run_id, started, stats["watermark_from"], newest, json.dumps(counts), stats["seconds"]))
         cur.execute("COMMIT")
-    except Exception as e:
-        cur.execute("ROLLBACK")
-        cur.execute("INSERT INTO INSIDERS.OPS.CLOUDSQL_SYNC_RUN (run_id, started_at_utc, finished_at_utc, status, "
-                    "watermark_from, error) SELECT %s, %s, SYSDATE(), 'failed', %s, %s",
-                    (run_id, started, stats["watermark_from"], f"{type(e).__name__}: {e}"[:2000]))
+        in_transaction = False
+    except (Exception, SystemExit) as e:     # SystemExit: target_types() when 09 has not been run
+        if in_transaction:
+            try:
+                cur.execute("ROLLBACK")
+            except Exception as rb:
+                log("ERROR", "rollback failed", run_id=run_id, error=f"{type(rb).__name__}: {rb}"[:500])
+        record_failure(sf, run_id, started, stats["watermark_from"], e)
         raise
     if live:
         stats["live_latency"] = live_latency(sf, [f["accession"] for f in live])
@@ -242,10 +288,27 @@ def live_latency(sf, accessions: list[str]) -> dict:
 
 # ---------------------------------------------------------------- main
 
+def snowflake_connect_kwargs(connection: str | None, env) -> dict:
+    """Arguments for snowflake.connector.connect(): a connections.toml entry, else key-pair from env (Cloud Run)."""
+    if connection:
+        return {"connection_name": connection}
+    key_file = env.get("SNOWFLAKE_PRIVATE_KEY_FILE")
+    if not key_file:
+        raise SystemExit("pass --connection <name> (or set SNOWFLAKE_CONNECTION_NAME), or set "
+                         "SNOWFLAKE_PRIVATE_KEY_FILE, SNOWFLAKE_ACCOUNT and SNOWFLAKE_USER (key-pair, deploy/sync/)")
+    missing = [v for v in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER") if not env.get(v)]
+    if missing:
+        raise SystemExit(f"SNOWFLAKE_PRIVATE_KEY_FILE is set but {', '.join(missing)} is not")
+    return {"account": env["SNOWFLAKE_ACCOUNT"], "user": env["SNOWFLAKE_USER"],
+            "authenticator": "SNOWFLAKE_JWT", "private_key_file": key_file,
+            "role": env.get("SNOWFLAKE_ROLE") or "TRANSFORMER",
+            "warehouse": env.get("SNOWFLAKE_WAREHOUSE") or "TEAM6_WH", "database": "INSIDERS"}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--connection", default=os.environ.get("SNOWFLAKE_CONNECTION_NAME"),
-                    help="name in ~/.snowflake/connections.toml")
+                    help="name in ~/.snowflake/connections.toml (without it: key-pair from SNOWFLAKE_* variables)")
     ap.add_argument("--dry-run", action="store_true", help="read Cloud SQL and count rows, write nothing")
     ap.add_argument("--since", help="dry run only: watermark to start from (YYYY-MM-DD HH:MM:SS)")
     a = ap.parse_args(argv)
@@ -263,10 +326,9 @@ def main(argv=None) -> int:
                 newest = page_newest
             log("INFO", "dry run", rows_by_table=counts, watermark_to=newest)
             return 0
-        if not a.connection:
-            sys.exit("pass --connection <name> (or set SNOWFLAKE_CONNECTION_NAME)")
+        kwargs = snowflake_connect_kwargs(a.connection, os.environ)
         import snowflake.connector
-        sf = snowflake.connector.connect(connection_name=a.connection)
+        sf = snowflake.connector.connect(**kwargs)
         try:
             stats = sync(mysql, sf)
         finally:

@@ -16,8 +16,11 @@
 --     (a row's stamp is its statement time, not its commit time) and MERGEs on the primary key, so rows
 --     read twice are not duplicated.
 --   * child rows (owners, lines, footnotes) of every changed filing are replaced together with it.
---   * company / reporting_owner by their own updated_at.
---   * one row per run in OPS.CLOUDSQL_SYNC_RUN; the next run starts from the newest successful one.
+--   * company / reporting_owner: the rows that the batch's filings reference (issuer, owners) travel with
+--     the batch and are MERGEd; their own updated_at is not used, so a changed name arrives with that
+--     company's or owner's next filing.
+--   * one row per run in OPS.CLOUDSQL_SYNC_RUN, also when a run fails before its transaction (status
+--     'failed'); the next run starts from the newest successful one.
 -- is_current is not stored: RAW.CLOUDSQL_FILING_CURRENT recomputes it from amends_accession over the
 -- whole table, so a 4/A that arrives later also retires an original synced long ago.
 

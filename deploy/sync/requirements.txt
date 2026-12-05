@@ -1,0 +1,6 @@
+# Runtime only (the image does not run tests). Same lower bounds as the repo requirements.txt.
+pymysql>=1.1
+tzdata>=2024.1
+pandas>=2.2
+# write_pandas (pyarrow comes with the [pandas] extra); key-pair login (SNOWFLAKE_JWT) needs nothing more
+snowflake-connector-python[pandas]>=4.7
