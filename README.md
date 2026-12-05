@@ -3,166 +3,202 @@
 ADSP 31011 Cloud Native Data Engineering — Final Project, Team 6
 Frank Guo · Jonathan Weng · Tianrun Liao · Xinran Liu
 
-When a company's executives are selling while big funds are buying, which side is usually right?
-We combine SEC EDGAR financial facts (XBRL), insider trades (Form 3/4/5) and institutional holdings (13F),
-flag stocks where the two groups disagree, and test what happened to those stocks afterwards.
+**When a company's own executives are selling its stock while big investment funds are buying it, one side is wrong — which one?**
+Insiders know the company best; funds have the biggest research teams. For an analyst at a small investment firm, or an individual investor, deciding whether to buy, hold or trim a stock, this conflict comes up every quarter and has no tested answer: insider trades arrive as hundreds of separate SEC filings a day, most of them routine, and fund holdings arrive once a quarter, 45 days late, as millions of rows.
+We join the two for every stock that at least 10 funds hold, over 31 quarters (2018Q1–2025Q3), and measure how each stock did against the S&P 500 (SPY) afterwards.
+The answer becomes a rule an investor can act on: if insiders are usually right, a screener should warn as soon as their filings arrive; if funds are, investors can stop reacting to every headline about a CEO selling.
 
-## Pipeline
+A real case: on 2026-08-03 Jeff Bezos sold $346.7M of Amazon stock (two Form 4 lines, [`docs/eda/form4/form4_eda.md`](docs/eda/form4/form4_eda.md)). Sales like this must be reported within two business days; whether funds were buying the same stock only shows up 45 days after the quarter ends.
+
+## How we answer it
+
+Every stock-quarter lands in one of four cells, and we compare the returns that follow ([`docs/signal_spec.md`](docs/signal_spec.md), thresholds in [`config/signals.yaml`](config/signals.yaml)):
+
+|  | **Funds buying** (holder count grows faster than 80% of stocks) | **Funds not buying** |
+|---|---|---|
+| **Insiders selling** (≥ 3 officers or directors sell on the open market, 10b5-1 plans excluded) | **A — the disagreement we study** | B |
+| **Insiders not selling** | C | D |
+
+- Event date = quarter end + 45 days, the day both sides are public; only filings made by then count (no look-ahead).
+- Return = excess return over SPY 30, 90 and 180 trading days after the event date.
+- Reading: if cell A does worse than C, the insiders were right; if A does as well as C, the funds were.
+
+## Findings
+
+Results pending the final backtest run (CLO-72). This section will show the four cells over all 31 quarters, with charts, once that run is checked.
+A first one-quarter look (2025Q3 only, made for the check-in, not a conclusion) is in [`docs/results/checkin_2025q3_summary.md`](docs/results/checkin_2025q3_summary.md).
+
+## Architecture
+
+![Architecture](docs/architecture/architecture_v3.png)
+
+Until v3 is merged, the current diagram is v2: [`architecture_v2.png`](docs/architecture/architecture_v2.png) ([SVG](docs/architecture/architecture_v2.svg), 2026-11-21).
+Each numbered line on the diagram (what flows, format, batch or live, which program) is explained in [`docs/architecture/README.md`](docs/architecture/README.md).
 
 ```
-SEC EDGAR bulk + live Form 4 feed
-  → Cloud Storage (raw landing, unchanged)
-  → Cloud SQL (operational store: Form 4, company and insider registers, ID map ticker ↔ CIK ↔ CUSIP)
-  → Databricks (13F and financial statements: cleaning and the CIK–CUSIP–ticker join)
-  → Snowflake (star schema, SCD2, signals, reconciliation)
-  → Streamlit dashboard + Claude over MCP
+SEC EDGAR bulk files ─► Cloud Storage raw/, staged/ ─┬─────────────────────────────────────────────► Snowflake RAW
+                                                     ├─► Databricks: 13F Bronze → Silver → Gold ─► GCS gold/ ─► Snowflake RAW
+                                                     └─► Cloud Run Job: Form 4 history ─┐
+SEC live Form 4 feed ─► Cloud Run Job, every 5 min ─────────────────────────────────────┴─► Cloud SQL ops ─► sync ─► Snowflake RAW
+Snowflake Marketplace daily prices (share) ───────────────────────────────────────────────────────────────────────► Snowflake RAW
+
+Snowflake RAW → STAGING → MART (star schema, SCD2, signals, reconciliation) ─► Streamlit app, Claude over MCP
 ```
 
-## Repo layout
+### What runs where (as of 2026-12-05)
 
-| Folder | Stage |
+| Step | Runs on | Status |
+|---|---|---|
+| SEC bulk files → Cloud Storage `raw/` | `ingestion/sec_download.py`, `sec_stage.py` (Python CLIs, run from a team member's machine, writing straight to GCS) | Done for all sources (CLO-33 to CLO-37, CLO-111). The daily companyfacts / ticker snapshot is a launchd job on one laptop (CLO-36); moving it to Cloud Run (CLO-38) is not done |
+| Live Form 4 feed → Cloud SQL | Cloud Run Job `form4-poll`, started by Cloud Scheduler every 5 minutes ([`deploy/poller/`](deploy/poller/README.md)) | Ran on 2026-12-01 for about 5 hours (21:50–03:10 UTC): 65 runs, all succeeded; median 177.6 s from SEC acceptance to the row in Cloud SQL (221 filings). Paused since; the schedule is kept (CLO-43, CLO-47) |
+| Form 4 history → Cloud SQL | Cloud Run Job `form4-load-dataset`, 7 parallel tasks | Done: 2017Q1–2025Q4 (36 quarters), 1,812,771 filings; SEC file vs Cloud SQL vs Snowflake checks 648 / 648 MATCH (CLO-114, CLO-68) |
+| Cloud SQL → Snowflake `RAW.CLOUDSQL_*` | `ingestion/sync/cloudsql_to_snowflake.py` (incremental MERGE on a watermark) | Has run only from a team member's machine so far (full load 11/30, incremental 12/2: 66.5 s); a Cloud Run Job for it is being written (CLO-47) |
+| 13F cleaning and the three-way join | Databricks Free Edition notebooks `spark/01`–`04` ([`spark/README.md`](spark/README.md)) | Bronze and Silver done (CLO-52, CLO-53); Gold and its publish to Snowflake in progress (CLO-54, CLO-56) |
+| Warehouse | Snowflake SQL in `snowflake/`, run with the Snowflake CLI (`scripts/run_snowflake.sh`) | Star schema, SCD2, signals and checks built and run (CLO-59 to CLO-69); the full 31-quarter backtest is CLO-72 |
+| App | Streamlit (`app/`), read-only `AGENT` role | Runs locally against Snowflake |
+| Claude over MCP | `mcp/server.py`, a local stdio server started by Claude Code | Works locally; read-only (role, SQL guard, row cap) |
+
+## Data sources
+
+All free and public. The data is not in this repo or the zip; this table says where it comes from. Sizes are measured in our bucket unless noted; details, rights and known problems in [`docs/data_sources.md`](docs/data_sources.md).
+
+| Source | Size or rate | How we get it | Key fields | Why we need it |
+|---|---|---|---|---|
+| SEC Form 3/4/5 (insider trades), 2006Q1–2026Q3 | 83 quarterly files, 0.93 GB zipped (5.67 GB unzipped), ~7.2M Table I rows (estimated); median 474 new filings per business day (2026Q3). In Cloud SQL: 1,813,088 filings, 5,204,343 transaction lines (2017Q1–2025Q4) | SEC bulk data sets → GCS; live: EDGAR Atom feed every 5 minutes | issuer CIK, owner CIK and role, transaction code, shares, price, transaction and filing date, 10b5-1 flag | The insider-selling signal |
+| SEC 13F (fund holdings), 2013Q2 on | 54 files, 3.05 GB zipped (12.62 GB unzipped), 124,012,468 holding rows | SEC bulk data sets → GCS | filer CIK, CUSIP, shares, value, put/call, period of report | The fund-buying signal |
+| SEC Financial Statement and Notes (FSN), 2009Q1–2026M10 | 80 files, 27.80 GB zipped (~178.6 GB unzipped, SEC's figure) | SEC bulk data sets → GCS | filing (adsh), XBRL tag, period, value | Point-in-time financials; parsing is in progress (CLO-55) |
+| SEC companyfacts + ticker files | ~1.43 GB per daily snapshot | SEC EDGAR APIs, saved once a day | CIK, ticker, exchange | SEC publishes only today's ticker ↔ CIK map, so we keep each day's copy |
+| Daily stock prices (incl. SPY) | 170,329,290 rows, 23,436 tickers, from 2018-05-01, about 3 months behind | Snowflake Marketplace listing, shared into our account (not copied out) | ticker, date, adjusted close | Returns after each event |
+| OpenFIGI | 25 requests/min × 10 CUSIPs without a key; 25 per 6 s × 100 with a free key | `/v3/mapping` API, answers cached | CUSIP → ticker, security type | Links 13F (CUSIP) to Form 4 (CIK) and prices (ticker) in our dated ID map |
+
+Rights: SEC data is a US government work in the public domain; SEC asks for a `User-Agent` with a name and email and at most 10 requests per second (our downloader stays at 5). The prices are used under the Snowflake Data Terms of Service and only queried inside Snowflake. OpenFIGI is a free API; we cache only the mappings.
+
+**Big data:** 34.6 GB of compressed raw files in Cloud Storage on 2026-11-13 (about 216 GB unzipped; 50.4 GB by 11/24 as daily snapshots accumulate), 124M 13F holding rows and 170M price rows, plus a live Form 4 feed. None of it is processed on a laptop: raw files stay in GCS, 13F is cleaned in Databricks, and the joins run in Snowflake.
+
+The hard parts, and how we handle them, are in [`docs/data_sources.md`](docs/data_sources.md) ("跨源的难点"): three sources use three different IDs (CIK, CUSIP, ticker) and tickers get reused, so every join goes through a dated ID map; filings arrive late and get amended, so every signal uses only what was public on the event date; 13F changed its value unit in 2023 and repeats filings across files.
+
+## Data model
+
+- **Cloud SQL `ops` (OLTP, 3NF):** company, reporting owner, filing (4/A amendments as their own rows), filing ↔ owner bridge, transaction lines, footnotes, security, ID map. DDL in [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql), ER diagram in [`docs/er_cloudsql.md`](docs/er_cloudsql.md).
+- **Snowflake (OLAP):** `RAW` (files and the Cloud SQL mirror, as loaded) → `STAGING` (typed, IDs normalized) → `MART`: facts `fact_insider_txn` (one Form 4 transaction line), `fact_fund_holding` (fund × security × quarter), `fact_daily_price` (ticker × day) and `bridge_filing_owner`; SCD2 dimensions `dim_company`, `dim_insider`, `dim_security`, plus `dim_fund` and `dim_date`; the signal table (company × quarter) and the view `signal_event_v` the app and MCP read. Loads are MERGEs by natural key, so a re-run changes 0 rows.
+- Grain, keys, producer and readers of every table: [`docs/data_model.md`](docs/data_model.md).
+- Proving the numbers: `snowflake/07_recon_checks.sql` writes one MATCH / DIFF row per check into `OPS.RECON_CHECK` (SEC file → RAW → STAGING → MART, trading calendar vs SPY, 13F summary page vs holdings); `ingestion/recon/form4_three_way.py` adds SEC file → Cloud SQL → Snowflake for Form 4; `snowflake/15_data_tests.sql` checks keys, not-nulls, foreign keys and SCD2 overlaps. `make checks` runs 07 and 15.
+
+## Design choices
+
+Seven of the course's tools, plus Databricks, each with one job.
+
+| Tool | Its job here | Why this tool | Alternative | What it costs us |
+|---|---|---|---|---|
+| Cloud Storage | Raw landing: every SEC file as downloaded, plus a manifest (size, sha256) | Cheap, immutable copy that every later step can re-read; Snowflake reads it through an external stage | Download straight into each tool | One more hop; ~50 GB stored |
+| Cloud SQL (MySQL) | Operational store for Form 4: one row per filing, owner and line; amendments chained; ID map | The live feed needs a place that rejects duplicates and bad rows as each filing arrives (keys, CHECKs); the warehouse is then built from a normalized source (OLTP → OLAP) | Load SEC's quarterly data set straight into Snowflake (still possible: `02_staging.sql` with `FORM345_SOURCE=dataset`) | An always-on instance and a sync job to keep Snowflake in step |
+| Cloud Run Jobs + Cloud Scheduler | Run the poller every 5 minutes and the parallel history load | No server to keep up; a job runs, writes, exits | A VM, or a laptop scheduler (what the daily snapshot still uses; it misses runs when the laptop is off) | Latency is minutes, not seconds: a filing waits for the next 5-minute run, and a run takes 22–130 s (median 78 s) |
+| Docker | The poller and loader image, built by Cloud Build from [`deploy/poller/Dockerfile`](deploy/poller/Dockerfile) | Same code and dependencies locally and on Cloud Run | Source deploys | An image to rebuild when the code changes |
+| Databricks (Spark) | Clean 124M 13F rows and do the CIK–CUSIP–ticker join (Bronze → Silver → Gold) | Spark processes all 54 periods of 13F in one job; the instructor suggested it (CLO-20) | Clean 13F in Snowflake SQL (what the one-quarter check-in did) | Free Edition cannot reach Snowflake (CLO-51), so Gold goes to GCS as Parquet and Snowflake loads it (`10_gold_publish.sql`) |
+| Snowflake | Warehouse: star schema, SCD2, signals, backtest, reconciliation | The course warehouse; MERGE, window functions, and the Marketplace prices are already inside | — | The account is on AWS while GCS and Cloud SQL are on GCP, so loads cross clouds (small egress, CLO-65) |
+| Streamlit | The app: flagged companies per quarter, a company timeline, each number next to the SQL that computes it | Python, reads MART directly, quick to build | A BI tool | Runs locally today |
+| Claude + MCP server | Ask new questions of MART in plain English | Three read-only tools; every answer carries the SQL that ran | Snowsight by hand | Read-only has to be enforced three ways (role, SQL guard, row cap; [`mcp/README.md`](mcp/README.md)) |
+
+GitHub Actions runs lint, unit tests and a secret scan on every pull request (`.github/workflows/`).
+
+## How to run
+
+### What you need
+
+- **Accounts (your own):** a Google Cloud project on free credits (do not upgrade to a billing account), with Cloud Storage, Cloud SQL, Cloud Run, Cloud Scheduler, Cloud Build, Artifact Registry and Secret Manager; a Snowflake account (a trial works) where someone with ACCOUNTADMIN can run `snowflake/00_setup.sql`; a Databricks Free Edition workspace; GitHub.
+- **Tools:** Python 3.12, `make`, `bash`, the `gcloud` CLI, the Cloud SQL Auth Proxy, the Snowflake CLI (`snow`).
+  On Apple Silicon use a native `arm64` Python (`python3 -c "import platform; print(platform.machine())"`); an x86_64 build, such as Anaconda's, has no prebuilt wheels and tries to compile `cryptography` from source.
+- **Connections (names only; no account, user, key or password goes in the repo):**
+  1. `cp .env.example .env` and fill it in (project ID, bucket, region, Cloud SQL instance, `SEC_USER_AGENT`).
+  2. `gcloud auth application-default login` — no service account keys.
+  3. An entry in `~/.snowflake/connections.toml` using key-pair auth ([Snowflake key pair](#snowflake-key-pair)), and its name in `SNOWFLAKE_DEFAULT_CONNECTION_NAME` (in `.env` or your shell).
+
+Before your first commit, install the secret-scan hook once per clone ([Pre-commit secret scan](#pre-commit-secret-scan-gitleaks)).
+
+Step-by-step setup for each service, in Chinese for the team: [`docs/setup.md`](docs/setup.md); section 4 is this same run from scratch.
+
+### Make targets
+
+```bash
+make install   # .venv with requirements.txt and the ruff version CI uses
+make test      # what CI runs: ruff, pytest, the offline test of cloudsql/setup_instance.sh (no cloud access)
+make app       # Streamlit app on the warehouse (needs .streamlit/secrets.toml, see app/README.md)
+make mcp       # the MCP server over stdio; normally Claude Code starts it from .mcp.json
+make checks    # reconciliation (07) then data tests (15) on Snowflake
+make help      # all targets
+```
+
+`scripts/run_snowflake.sh <file> [-D "KEY=VALUE" ...]` runs any file in `snowflake/` the same way every time: it names your connection, turns secondary roles off so the file runs with only the role it asks for, and stops at the first error. `--dry-run` shows what it would send.
+
+### The pipeline, in order
+
+Each command's full options (all-history values, roles) are in the header of the file it runs.
+
+1. **Land the raw data** (GCS): `./.venv/bin/python ingestion/sec_download.py --source form345` (and `13f`, `fsn`, `daily`), then `./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3` for the tables Snowflake reads. Details: [`ingestion/README.md`](ingestion/README.md).
+2. **Cloud SQL and the poller** (GCP): `bash cloudsql/setup_instance.sh` creates the instance, database and user; apply [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql) to `ops` once through the Auth Proxy; `bash deploy/poller/deploy.sh` builds the image and deploys the three Cloud Run Jobs and their schedules; load history with `gcloud run jobs execute form4-load-dataset ...` ([`deploy/poller/README.md`](deploy/poller/README.md)).
+3. **ID map**: `python -m ingestion.id_map.fetch` / `build` per quarter, then `v2`, and upload to `staged/id_map/` ([`ingestion/id_map/README.md`](ingestion/id_map/README.md)).
+4. **Snowflake setup** (once, admin): `snowflake/00_setup.sql` (schemas, warehouse, roles, the GCS storage integration), the Marketplace listing ([`docs/data_sources.md`](docs/data_sources.md) section 5), and `snowflake/09_cloudsql_sync.sql`.
+5. **Load and model** (TRANSFORMER), e.g. for the check-in quarter:
+
+   ```bash
+   scripts/run_snowflake.sh snowflake/01_raw_copy.sql -D "STAGED=@INSIDERS.RAW.GCS_RAW/staged" \
+     -D "FORM345_PERIODS=2025q3" -D "FORM13F_PERIODS=01sep2025-30nov2025" -D "ID_MAP_QUARTERS=2025Q3"
+   # with the Cloud SQL Auth Proxy running (docs/setup.md section 3):
+   ./.venv/bin/python -m ingestion.sync.cloudsql_to_snowflake --connection "$SNOWFLAKE_DEFAULT_CONNECTION_NAME"
+   scripts/run_snowflake.sh snowflake/02_staging.sql -D "FORM345_SOURCE=cloudsql"
+   scripts/run_snowflake.sh snowflake/03_signal_config.py
+   scripts/run_snowflake.sh snowflake/04_price_snapshot.sql -D "PRICE_FROM=2025-07-01"
+   scripts/run_snowflake.sh snowflake/05_mart.sql -D "HOLDING_QUARTERS='2025Q2','2025Q3'"
+   scripts/run_snowflake.sh snowflake/06_signal_quarter.sql -D "QUARTER=2025Q3"
+   scripts/run_snowflake.sh snowflake/13_signal_event_view.sql
+   ```
+
+6. **13F through Databricks**: run `spark/01`–`04` in your workspace ([`spark/README.md`](spark/README.md)), then `scripts/run_snowflake.sh snowflake/10_gold_publish.sql -D "RUN_ID=<printed by the last cell>"`.
+7. **Check the numbers**: `make checks` (pass `FORM345_PERIODS=` / `FORM13F_PERIODS=` matching step 5).
+8. **Serve**: an admin grants you the read-only role once (`snowflake/14_agent_access.sql`), then `make app`, or start `claude` from the repo root for the MCP server.
+
+The full backtest (`snowflake/11_backtest.sql`) arrives with CLO-72.
+
+## Repo map
+
+| Folder | What is in it |
 |---|---|
-| `ingestion/` | Download SEC files to GCS; live Form 4 poller and parser |
-| `cloudsql/` | Schema and loaders for the operational store |
-| `spark/` | Databricks (PySpark) notebooks and jobs |
-| `snowflake/` | Star schema, transforms, signals, reconciliation |
-| `app/` | Streamlit dashboard |
+| `ingestion/` | SEC downloads to GCS, staging, live Form 4 poller and parser, ID map, Cloud SQL → Snowflake sync, reconciliation scripts, EDA scripts |
+| `deploy/poller/` | Dockerfile, Cloud Build config and `deploy.sh` for the Cloud Run Jobs |
+| `cloudsql/` | Cloud SQL schema, instance setup, connection check |
+| `spark/` | Databricks notebooks (`NN_*.py`) and the logic they call (`spark/jobs/`) |
+| `snowflake/` | Warehouse SQL, numbered in run order: load, staging, star schema, signals, checks |
+| `app/` | Streamlit app |
 | `mcp/` | MCP server for Claude |
-| `config/` | Shared configuration, such as signal thresholds |
-| `docs/` | Context map, workflow, data model, data sources, setup, course requirements |
+| `scripts/` | `run_snowflake.sh`, the runner the Makefile and the steps above use |
+| `config/` | `signals.yaml`: every signal threshold, read by SQL, app and MCP |
+| `docs/` | Data sources, data model, signal spec, EDA, architecture, setup, team workflow |
+| `analysis/` | The check-in result chart |
 
-Stage owners will be listed here once the team assigns them.
+## Who owns what
+
+Each member owns a part of the pipeline and presents it. Owners are the Linear area owners; the main issues show who did the work.
+
+| Part | Owner | Main issues |
+|---|---|---|
+| SEC bulk files → Cloud Storage | Xinran Liu | CLO-33 to CLO-37, CLO-39 (CLO-111: Tianrun) |
+| Live Form 4 poller and parser | Jonathan Weng | CLO-40 to CLO-43 |
+| Cloud SQL operational store | Jonathan Weng | CLO-45, CLO-46; history load and sync to Snowflake: Tianrun (CLO-114, CLO-47) |
+| ID map (CIK ↔ CUSIP ↔ ticker) | Jonathan Weng | CLO-48 to CLO-50, CLO-116, CLO-120 |
+| Databricks: 13F Bronze → Silver → Gold | Xinran Liu | CLO-52 to CLO-54, CLO-56; FSN: Jonathan (CLO-55) |
+| Snowflake star schema and reconciliation | Tianrun Liao | CLO-59 to CLO-69 (CLO-68: Jonathan) |
+| EDA | Frank Guo (compiles) | Form 4: Jonathan (CLO-75); 13F: Xinran (CLO-76); prices: Tianrun (CLO-78) |
+| Signals, backtest, findings | Frank Guo | CLO-70 to CLO-74 |
+| Streamlit app | Frank Guo | CLO-80, CLO-82, CLO-84: Tianrun; CLO-83: Frank |
+| Claude over MCP | Tianrun Liao | CLO-85 to CLO-87 |
+| CI and "runs from the repo" | Tianrun Liao | CLO-88, CLO-89; CLO-91: Frank |
+| Deliverables, project management | Frank Guo | CLO-97, CLO-98, CLO-101 |
 
 ## Working on this repo
 
 Tasks, progress and decisions live in Linear (team `CLO`); code and docs live here.
 Start with [`CLAUDE.md`](CLAUDE.md) for the team rules and [`docs/CONTEXT.md`](docs/CONTEXT.md) for where to find things.
 Team docs are written in Chinese.
-
-## Setup
-
-1. Copy `.env.example` to `.env` and fill it in. Never commit `.env` or key files.
-2. Install the secret-scan hook once per clone: see [Secrets](#secrets).
-3. Environment setup: [`docs/setup.md`](docs/setup.md).
-4. Create a virtualenv and install dependencies:
-
-   ```bash
-   python3 -m venv .venv
-   ./.venv/bin/pip install -r requirements.txt
-   ```
-
-   On Apple Silicon, make sure the interpreter is native `arm64`
-   (`python3 -c "import platform; print(platform.machine())"`). An x86_64 build,
-   such as the one Anaconda ships, has no prebuilt wheels and will try to compile
-   `cryptography` from source.
-
-## Ingestion
-
-### SEC bulk downloads (CLO-33)
-
-`ingestion/sec_download.py` scrapes an SEC dataset page for its `.zip` links,
-downloads each file, verifies it, and uploads it to
-`gs://$GCS_BUCKET/raw/<source>/<period>/<filename>`.
-
-```bash
-# List what would be downloaded; needs no cloud credentials.
-./.venv/bin/python ingestion/sec_download.py --source form345 --dry-run
-
-# Download and upload, including the page's field documentation.
-./.venv/bin/python ingestion/sec_download.py --source form345 --with-docs
-```
-
-| Flag | Meaning |
-|---|---|
-| `--source` | `form345`, `13f`, `fsn` or `daily` (required) |
-| `--dry-run` | list the files and exit, downloading nothing |
-| `--only SUBSTRING` | only handle files whose name contains `SUBSTRING` |
-| `--limit N` | only handle the first N files |
-| `--with-docs` | also fetch the readme / metadata into `raw/<source>/_docs/` |
-| `--allow-undated` | accept dataset files whose name names no period |
-| `--verbose` | debug logging |
-
-`<period>` comes from the file name: a quarter (`2025q3_form345.zip` ->
-`2025q3`), a 13F date range (`01dec2024-28feb2025_form13f.zip`), or an FSN
-month (`2025_10_notes.zip` -> `2025m10`). Only the `daily` snapshots carry no
-period, and they are filed under the UTC date they were downloaded on. If SEC
-ever publishes a dataset file this does not recognise, the run stops rather
-than filing it under today's date and downloading it again tomorrow; teach
-`period_for()` the new naming, or pass `--allow-undated` to accept it.
-
-The run is restartable. Every file that lands is appended to
-`gs://$GCS_BUCKET/manifests/<source>.jsonl` (fields: `source`, `period`, `url`,
-`filename`, `bytes`, `sha256`, `downloaded_at_utc`, `gcs_uri`). On the next run a
-file is skipped when the manifest knows it *and* the object in GCS has the same
-size, so a second pass reports `0 new file(s)`. Downloads stream to a `.part`
-file in a temp directory and are only uploaded after the body is complete, so an
-interrupted run leaves nothing half-written in the bucket.
-
-Requests carry `SEC_USER_AGENT` from `.env` and are capped at 5 per second
-(SEC allows 10). `429` and `5xx` responses and timeouts are retried up to 5
-times with exponential backoff.
-
-### Staging for Snowflake (CLO-37)
-
-Snowflake's `COPY` cannot read a `.zip`. `ingestion/sec_stage.py` reads a raw
-zip back out of GCS, writes every table it contains as a gzip TSV, and uploads
-them to `gs://$GCS_BUCKET/staged/<source>/<period>/<TABLE>.tsv.gz`.
-
-```bash
-# List the zips that would be staged.
-./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3 --dry-run
-
-# Stage every table in two quarters.
-./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3 --period 2025q4
-
-# Stage one table only.
-./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2024q4 --only SUBMISSION
-```
-
-| Flag | Meaning |
-|---|---|
-| `--source` | `form345`, `13f` or `fsn` (required) |
-| `--period` | period directory under `raw/<source>/`; repeat for more than one (required) |
-| `--only TABLE` | only stage this table; repeat for more than one |
-| `--dry-run` | list the zips and exit, staging nothing |
-| `--force` | re-stage tables that are already in the staged manifest |
-| `--verbose` | debug logging |
-
-The output is what the CLO-37 handover agreed on: gzip TSV, UTF-8, header on
-the first line, SEC's own column names, which Snowflake reads with
-```
-FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '\t' SKIP_HEADER = 1
-               ESCAPE_UNENCLOSED_FIELD = NONE FIELD_OPTIONALLY_ENCLOSED_BY = NONE)
-```
-
-The last two options are not optional: SEC's text contains backslashes, and
-Snowflake treats `\` as an escape character by default, so a field ending in one
-swallows the following tab. `snowflake/01_raw_copy.sql` loads with exactly this
-format, and "rows here == records COPY reports" only holds with it. The bytes
-are passed through unchanged — no re-encoding, no quoting, no renaming — and
-the gzip header carries neither a timestamp nor a path, so staging the same
-member twice gives the same sha256.
-
-Which raw zips exist comes from `manifests/<source>.jsonl`, not from listing
-the bucket, so a period that was never downloaded fails with the list of
-periods that were. Every table that lands is recorded in
-`manifests/staged_<source>.jsonl` (fields: `source`, `period`, `table`, `rows`,
-`columns`, `ragged_rows`, `raw_bytes`, `gz_bytes`, `sha256`, `source_zip`,
-`staged_at_utc`, `gcs_uri`), and a re-run skips a table when the manifest knows
-it *and* the object in GCS has the same size.
-
-Two checks run on every table. The uncompressed byte count has to match what
-the zip's own directory says the member is, which catches a truncated read. And
-`rows` counts lines, which is what `COPY` counts too, so the number in the
-manifest is directly comparable with the row count after loading;
-`ragged_rows` counts data lines whose field count differs from the header,
-which is the warning sign that a field contained a stray tab or newline.
-
-Run the tests with:
-
-```bash
-./.venv/bin/python -m pytest ingestion/tests/ -q
-```
 
 ## Secrets
 
@@ -185,7 +221,7 @@ pre-commit install
 
 On a branch created before `.pre-commit-config.yaml` reached `main`, `git commit` stops with `No .pre-commit-config.yaml file was found`. Merge `main` into that branch first (`git fetch origin && git merge origin/main`), then commit again.
 
-The hook only protects machines where it is installed. A CI scan comes later (P13-2); we want both.
+The hook only protects machines where it is installed, so CI scans every pull request with gitleaks too (`.github/workflows/secret-scan.yml`, CLO-89).
 
 If a secret does get committed, editing the file and committing again is not enough: the secret is still in git history. Treat anything that was pushed as leaked and rotate it right away.
 
@@ -225,8 +261,3 @@ Snowflake is restricting password-only sign-in, so scripts should use key-pair a
 
 4. Check it: `snow connection test -c <connection_name>`.
 
-## Data sources
-
-All free and public, from [SEC EDGAR](https://www.sec.gov/edgar/sec-api-documentation), plus daily prices from the Snowflake Marketplace.
-Sizes and known issues: [`docs/data_sources.md`](docs/data_sources.md).
-SEC requires a `User-Agent` with name and email and allows at most 10 requests per second.
