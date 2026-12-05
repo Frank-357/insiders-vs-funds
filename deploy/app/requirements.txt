@@ -1,0 +1,6 @@
+# Runtime only (the image does not run tests). Same lower bounds as the repo requirements.txt.
+# altair (app/timeline.py) comes with streamlit.
+streamlit>=1.47
+snowflake-connector-python[pandas]>=4.7
+pandas>=2.2
+pyyaml>=6.0
