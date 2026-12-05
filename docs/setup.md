@@ -70,9 +70,57 @@ gcloud sql instances list --project=<GCP_PROJECT_ID>                            
 - 不要在 authorized networks 里加 `0.0.0.0/0`，一律走 Auth Proxy。
 - Windows 的 PowerShell 如果提示"running scripts is disabled"，就用 `gcloud.cmd` 代替 `gcloud`。
 
-## 4. Snowflake
+## 4. 从头跑一遍（CLO-91）
 
-等 P1-3（CLO-28）设置好以后补：账号所在的云和区域、每人的用户、`~/.snowflake/connections.toml` 怎么配（代码里只用 `connection_name`）。
+和 README 的 "How to run" 是同一套步骤，这里写给组里的人看，多写了每一步要什么权限、去哪看结果。命令都在 repo 根目录跑。每个文件完整的参数（全部历史用的 `-D` 值、用哪个角色）写在那个文件的开头。
+
+### 4.1 本机，不连云
+
+```bash
+make install   # 建 .venv，装 requirements.txt 和 CI 用的 ruff==0.16.3
+make test      # 和 CI 一样：ruff、pytest、cloudsql/setup_instance.sh 的离线测试
+```
+
+`make test` 不需要任何账号。过不了就先别往下走。
+
+### 4.2 Snowflake 连接
+
+- 账号在 AWS us-east-2（CLO-65），GCS 和 Cloud SQL 在 GCP，所以加载是跨云的。
+- 每人一个用户，用 key pair 登录：生成 key、把公钥交给管理员设上、在 `~/.snowflake/connections.toml` 里写一个条目，步骤见 README 的 "Snowflake key pair"。账号标识、用户名、私钥路径只写在 `connections.toml` 里，不进 repo。
+- 把这个条目的名字填进 `.env` 的 `SNOWFLAKE_DEFAULT_CONNECTION_NAME`（只是名字）。snow CLI、`mcp/server.py`、`scripts/run_snowflake.sh` 都读这个变量。
+- 检查：`snow connection test -c <connection_name>`。
+- 注意：`ingestion/sync/cloudsql_to_snowflake.py` 读的是 `--connection` 参数或 `SNOWFLAKE_CONNECTION_NAME`（少了 `DEFAULT_`），跑同步时用 `--connection` 传。
+
+### 4.3 跑 Snowflake 的文件：`scripts/run_snowflake.sh`
+
+```bash
+scripts/run_snowflake.sh <文件> [-D "KEY=VALUE" ...]
+scripts/run_snowflake.sh --dry-run snowflake/15_data_tests.sql   # 只打印要发什么，不连 Snowflake
+```
+
+- 连接名从 `SNOWFLAKE_DEFAULT_CONNECTION_NAME` 读；环境里没有，就只从 `.env` 读这一行，`.env` 里别的变量不读。
+- **每次先执行 `USE SECONDARY ROLES NONE;`**。用户默认的 secondary roles 是 ALL，这时就算文件里写了 `USE ROLE TRANSFORMER`，权限检查也会把你的其他角色（比如 ACCOUNTADMIN）算进去：写错了不会被挡住，"只用 TRANSFORMER 就能从 repo 跑通"也验证不出来（12/5 预检发现的）。
+- `.py` 文件（`snowflake/03_signal_config.py`）先在本机跑，输出的 SQL 再发过去；Python 中途出错就什么都不发。
+- 需要管理员的文件（`00_setup.sql`、`14_agent_access.sql`），这一次换成管理员的连接：
+  `SNOWFLAKE_DEFAULT_CONNECTION_NAME=<admin_connection_name> scripts/run_snowflake.sh snowflake/14_agent_access.sql -D "AGENT_USER=<NAME>"`
+
+### 4.4 顺序
+
+| # | 做什么 | 命令 | 谁能跑 |
+|---|---|---|---|
+| 1 | SEC 文件落进 GCS | `./.venv/bin/python ingestion/sec_download.py --source form345`（还有 `13f`、`fsn`、`daily`）；再 `./.venv/bin/python -m ingestion.sec_stage --source form345 --period <期>`（13F 同理）。说明见 `ingestion/README.md` | 有 bucket 写权限的人（第 2 节） |
+| 2 | Cloud SQL | `bash cloudsql/setup_instance.sh`（第 3 节）；`cloudsql/sql/001_schema.sql` 经 Auth Proxy 在 `ops` 上执行一次（CLO-46 是手动建的，repo 里还没有脚本；`cloudsql/check_schema.py` 会删表重建，**只能对临时库用，不能对 `ops`**） | Owner / Editor |
+| 3 | poller 和历史写入（Cloud Run） | `bash deploy/poller/deploy.sh`；历史用 `gcloud run jobs execute form4-load-dataset ...`，按 `deploy/poller/README.md` 的顺序先 1 个季度再加路数 | 给 job 加 `run.invoker` 要 Owner（Frank） |
+| 4 | id_map | `python -m ingestion.id_map.fetch` / `build` 每个季度，再 `v2`，上传到 `staged/id_map/`（`ingestion/id_map/README.md`） | 有 bucket 写权限的人 |
+| 5 | Snowflake 一次性设置 | `00_setup.sql`（管理员，跑两遍，见文件头）；Marketplace 股价（`docs/data_sources.md` 第 5 节）；`09_cloudsql_sync.sql` | 管理员；09 用 TRANSFORMER |
+| 6 | 加载和建模 | `01_raw_copy.sql` → 同步（`python -m ingestion.sync.cloudsql_to_snowflake --connection <名字>`）→ `02_staging.sql -D "FORM345_SOURCE=cloudsql"` → `03_signal_config.py` → `04_price_snapshot.sql` → `05_mart.sql` → `06_signal_quarter.sql` → `13_signal_event_view.sql`，都用 `scripts/run_snowflake.sh` | TRANSFORMER |
+| 7 | 13F 走 Databricks | 自己的 workspace 里跑 `spark/01`–`04`（`spark/README.md`），再 `scripts/run_snowflake.sh snowflake/10_gold_publish.sql -D "RUN_ID=<最后一格打印的>"` | 每人自己的 Free Edition；10 用 TRANSFORMER |
+| 8 | 核对数字 | `make checks`：先 07 再 15。期数要和第 6 步 01 用的一样，不一样就在命令行覆盖：`make checks FORM345_PERIODS='...' FORM13F_PERIODS='...'` | TRANSFORMER |
+| 9 | 展示 | 管理员跑一次 `14_agent_access.sql` 给你 AGENT；然后 `make app`（先配 `.streamlit/secrets.toml`，见 `app/README.md`），或者在 repo 根目录开 `claude` 用 MCP（`mcp/README.md`） | AGENT（只读） |
+
+- 第 8 步的 07 **会写表**：每跑一次往 `OPS.RECON_CHECK` 追加一批 MATCH / DIFF，旧的批次留着对比。15 只写临时表，有坏行时以错误 -20006 结束，`make` 也会停下。
+- 全量回测 `snowflake/11_backtest.sql` 随 CLO-72（PR #56）进来，合并后加到第 6 步后面。
+- Cloud SQL → Snowflake 的同步到 12/5 为止只在本机跑过（CLO-47）；部署成 Cloud Run Job 以后，第 6 步的同步改成 `gcloud run jobs execute`，这里再改。
 
 ## 5. Linear 和 GitHub
 
