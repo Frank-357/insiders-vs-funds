@@ -119,6 +119,16 @@ def test_an_empty_view_stops_with_a_warning(monkeypatch):
     assert not at.metric and not at.title
 
 
+def test_a_malformed_quarter_from_the_view_never_reaches_sql(monkeypatch):
+    # The picker's values come from the view, but they still pass the format check before any SQL.
+    bad = "2025Q3' OR '1'='1"
+    fake, seen = _fake_run_query(quarters=(bad,)), []
+    monkeypatch.setattr(db, "run_query", lambda sql: seen.append(sql) or fake(sql))
+    at = AppTest.from_file(APP_FILE, default_timeout=60).run()
+    assert at.exception and "quarter must look like 2025Q3" in at.exception[0].message
+    assert seen == [quarters_sql()]
+
+
 def test_check_expander_passes_when_numbers_match(monkeypatch):
     at = _run(monkeypatch)
     assert at.expander[0].label == "Check ✅ 4/4 numbers on this page match SQL"

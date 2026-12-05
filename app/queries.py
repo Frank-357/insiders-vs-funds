@@ -363,10 +363,11 @@ def holders_sql(cik: str, rules: TimelineRules) -> str:
 
     Spec 3.2 / D10 v4 rule A: all eligible CUSIPs of the company together, one count per fund CIK.
     With require_positive_shares (v5, CLO-119) only rows with shares > 0 count; FACT_FUND_HOLDING keeps
-    the 0-share rows. FACT_FUND_HOLDING already keeps only filings made by the quarter's 13F deadline. The CUSIP is
-    tied to the company through FACT_FUND_HOLDING.security_sk, the DIM_SECURITY version valid at the
-    quarter end (that quarter's id_map); a quarter with no such version has no row. public_date is
-    the deadline: quarter end + fund_buying.disclosure_lag_days, moved to the next trading day.
+    the 0-share rows. FACT_FUND_HOLDING already keeps only filings made by the quarter's 13F deadline.
+    The CUSIP is tied to the company through FACT_FUND_HOLDING.security_sk, the DIM_SECURITY version
+    valid at the quarter end (that quarter's id_map); a quarter with no such version has no row.
+    public_date is the deadline: quarter end + fund_buying.disclosure_lag_days, moved to the next
+    trading day.
     """
     return f"""WITH eligible AS (
   {_eligible_securities(cik, rules)}
