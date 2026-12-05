@@ -18,7 +18,7 @@ request when nothing is new, and rerunning is safe (load_filing is idempotent an
 
 State is the database itself: no local files, so the job is stateless. One bad filing does not stop the
 run; it is logged and the run exits 1 at the end, which marks the Cloud Run execution failed and fires the
-alert (deploy/cloudrun/README.md). Logs are one JSON object per line (Cloud Logging reads `severity`).
+alert (deploy/poller/README.md). Logs are one JSON object per line (Cloud Logging reads `severity`).
 
 Connection: CLOUDSQL_SOCKET (Cloud Run: /cloudsql/<connection name>) or CLOUDSQL_HOST / CLOUDSQL_PORT (Auth
 Proxy locally); CLOUDSQL_USER (default app), CLOUDSQL_DB (default ops). CLOUDSQL_PASSWORD comes from Secret
