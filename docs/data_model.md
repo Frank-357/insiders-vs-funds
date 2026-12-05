@@ -235,7 +235,7 @@ erDiagram
   - 只用 `13F-HR`（含 combination report），不用 `13F-NT`；只算 `SSHPRNAMTTYPE = 'SH'`、`PUTCALL` 为空的行
   - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来；比最晚那份 RESTATEMENT 早交的 `NEW HOLDINGS` 不算，同一天交的按 accession number 分先后；只有 `NEW HOLDINGS`、没有原件和 RESTATEMENT 时，最早那份当 base；`13F-HR/A` 或 `ISAMENDMENT = Y` 都算更正版（spec 3.2）
   - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表先按 `cusip` join `dim_security`（取那个季度有效的版本）拿 `issuer_cik`，再按公司数 `DISTINCT fund_cik`（这张表自己没有 `issuer_cik`）：这家公司所有合格普通股的 CUSIP 合起来，按 `fund_cik` 去重（spec 第 2 节 D10 v4 规则 A）
-  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一
+  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一。**已知问题**：有的申报没照规定的单位填，按申报日换算以后仍差 1000 倍（两个方向都有），所以 `value_usd` 不能当准确金额用，见 [`docs/data_sources.md`](data_sources.md) 第 2 节的已知问题（CLO-118）
   - 这张表是"持有机构数"的**唯一来源**。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，不能拿来算信号
 - **谁产出**：check-in 是 CLO-60 · Tianrun（GCS 上 2025-06-30、2025-09-30 两期，`01jun2025-31aug2025`、`01sep2025-30nov2025` 两个文件）；M2 来自 Databricks Gold（CLO-54 / CLO-56 · Xinran）
 - **谁在用**：基金信号（CLO-71 / 72）、13F 对账（CLO-67）、EDA（CLO-76）
