@@ -7,40 +7,64 @@
 | 数据 | 大小或速率 | 怎么拿到 | 使用权 |
 |---|---|---|---|
 | **Form 3/4/5**（高管交易）2006Q1–2026Q3 | 压缩 **0.93 GB** / 解压约 5.67 GB，83 个季度文件；Table I 约 **720 万行**；每个工作日新增申报中位数 **474 份** | `sec_download.py --source form345` → GCS | 美国政府作品，公共领域 |
+| **Form 4 实时**（EDGAR Atom feed） | 每 5 分钟轮询一次；12/1 在 Cloud Run 上实跑 **65 次**，收进 **221 份** live 申报，SEC 受理 → Cloud SQL 中位数 **177.6 秒**、p95 **384.4 秒**；之后暂停 | `ingestion/form4/poll.py`，Cloud Run Job `form4-poll` + Cloud Scheduler（`deploy/poller/`） | 同上 |
 | **13F**（基金持仓）2013Q2 起 | 压缩 **3.05 GB** / 解压约 12.62 GB，54 个文件；持仓 **124,012,468 行** | `sec_download.py --source 13f` → GCS | 同上 |
-| **FSN**（财报正文和附注）2009Q1–2026M10 | 压缩 **27.80 GB** / 解压约 **178.61 GB**，80 个文件 | `sec_download.py --source fsn` → GCS | 同上 |
+| **FSN**（财报正文和附注）2009Q1–2026M10 | 压缩 **27.80 GB** / 解压约 **178.61 GB**，80 个文件；**只落了 GCS，没有进 pipeline**（第 3 节） | `sec_download.py --source fsn` → GCS | 同上 |
 | **companyfacts + ticker 对照**（每日快照） | 每天约 **1.43 GB**（companyfacts 解压约 19.33 GB） | `sec_download.py --source daily`，每天一次 | 同上 |
-| **每日股价**（含 SPY、复权价） | **170,329,290 行**，23,436 个 ticker，2018-05-01 → 2026-08-07，**延迟 3 个月** | Snowflake Marketplace listing `GZTSZ290BV255` 共享进账号 | Snowflake Data Terms of Service（免费 listing，只在 Snowflake 内查询） |
+| **每日股价**（含 SPY、复权价） | **172,402,620 行**，2018-05-01 → 2026-09-04（12/5 查询；CLO-63 时是 170,329,290 行），**延迟约 3 个月** | Snowflake Marketplace listing `GZTSZ290BV255` 共享进账号 | Snowflake Data Terms of Service（免费 listing，只在 Snowflake 内查询） |
 | **CUSIP → ticker** | 按需查询；无 key **25 次/分 × 10 个** / 免费 key **25 次/6 秒 × 100 个** | OpenFIGI `/v3/mapping` | OpenFIGI 免费 API 条款，只缓存映射结果 |
 
-**GCS 上原始数据合计 34,634,432,286 字节（34.63 GB，压缩态）**，解压后约 **216 GB**；另有 Snowflake 里 1.7 亿行股价。（压缩态含每日快照的 3 份累计；解压估计是 5.67 + 12.62 + 178.61 + 19.33 GB，其中 FSN 和 companyfacts 的解压值来自 SEC 页面和 10/26 实测，没有重新解压验证。）
+**GCS 上 `raw/` 合计 50,354,775,055 字节（50.4 GB，压缩态，11/24 逐个对象加总）**，解压后约 **216 GB**；另有 Snowflake 里 1.7 亿行股价。
+- 50.4 GB 的出处和量法见 [`docs/architecture/README.md`](architecture/README.md) 第 26 行。check-in 时（11/13）同一种量法是 34,634,432,286 字节（34.63 GB）；多出来的 15,720,342,769 字节全是 11/14 以后每天的 companyfacts 和 ticker 快照（`raw/daily/`，33 个文件）。两个数相加对得上。
+- 12/5 只读复量（`gcloud storage du -s`）：`raw/` 现在是 64,664,598,946 字节（64.7 GB），其中 form345 930,961,831、13f 3,051,500,359、fsn 27,799,444,474 字节，和上表一致；`raw/daily/` 已经涨到 32,882,692,282 字节。增长全在每日快照，所以引用时要带日期（11/24 是 50.4 GB）。
+- 所以 50.4 GB 里有一部分是同一份 companyfacts 的多日副本，不全是不同的数据。不算每日快照，三个批量 SEC 源（Form 3/4/5、13F、FSN）压缩态合计约 31.8 GB（上表 0.93 + 3.05 + 27.80 GB 相加）。
+- 解压估计是 5.67 + 12.62 + 178.61 + 19.33 GB，其中 FSN 和 companyfacts 的解压值来自 SEC 页面和 10/26 实测，没有重新解压验证。
 
 ## 满足"大数据"要求
 
-课程要求数据"大于一台电脑"。三条都成立：
+课程要求数据"大于一台电脑"（或是实时 / 流式）。我们的论证分两条腿，每条都写清**哪些已经在云上处理了、哪些还没有**：
 
-1. **放不进一台笔记本**：光 FSN 解压就 **178.61 GB**，四个 SEC 源解压合计约 **216 GB**，远超常见笔记本的内存，也吃掉大半块盘。所以原始数据只落 GCS，不在本地留副本。
-2. **单表行数到亿级**：13F 持仓 **1.24 亿行**（实测），Snowflake 股价表 **1.70 亿行**。单机 pandas 读不动，13F 的聚合是按季度分区、一个季度一个季度算的（见 `ingestion/eda/thirteenf_eda.py`）。
-3. **有持续流入**：Form 4 每个工作日新增中位数 **474 份**申报，13F 每季度一批，companyfacts 每晚重建——所以需要每日快照和可重跑的加载，而不是一次性下载。
+1. **量：raw 只放在云上，处理也在云上。**
+   - 落地：GCS `raw/` 50.4 GB（压缩），解压约 216 GB，是常见笔记本内存的十倍以上，所以原始数据只落 GCS，不在本地留副本。其中 FSN 解压占 178.61 GB，但 FSN 只落了地、没有进 pipeline（第 3 节），这部分只能算"落地的量"，不能算"处理过的量"。
+   - **13F 全部 54 个文件、124,012,468 行已经在 Snowflake 里**：`RAW.FORM13F_INFOTABLE` 和清洗后的 `STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）。进 `MART.FACT_FUND_HOLDING` 的现在只有 2025Q2、2025Q3 两期（4,024,995 行），05 全量重跑还在排（CLO-72）。
+   - **Form 4 历史在 Cloud Run 上并行写进 Cloud SQL**：2017Q1–2025Q4 共 36 个季度、1,812,771 份申报、5,203,366 行交易，7 个任务并行，每个季度写完马上和 zip 对账，324 项 0 差异（CLO-114，11/30）；再同步进 Snowflake `RAW.CLOUDSQL_*`，加上 live 申报后是 1,813,088 份、5,204,343 行（CLO-47；12/5 `SHOW TABLES` 一致）。
+   - **1.7 亿行股价只在 Snowflake 里查询**，不导出（第 5 节）。
+   - **Databricks Spark（13F Bronze → Silver → Gold，54 期）**：代码已经在 main（`spark/`），但**还没有在 Databricks 上真跑完**。按 12/5 的安排，Xinran 先跑 Bronze → Silver，Gold 要等 shares > 0 的过滤合并后正式跑；止损点 12/8 12:00 CT，到时没发布就改在 Snowflake 里用 `FACT_FUND_HOLDING` 算基金一侧（CLO-54 Frank 12/5 评论）。跑完以后再把 `gold.run_log` 的秒数和行数写到这里。
+2. **流入：有持续的新数据，管线按增量设计。** Form 4 每个工作日新增中位数 **474 份**申报；实时 poller 12/1 在 Cloud Run 上每 5 分钟跑一次、连续 65 次，SEC 受理到写进 Cloud SQL 中位 177.6 秒（第 1 节）。13F 每季度一批，companyfacts 每晚重建。这是每 5 分钟一次的微批（micro-batch），不是 Spark Structured Streaming。
 
 ## 1. Form 3/4/5 · 高管交易
 
-- **来源**：[SEC Insider Transactions Data Sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets)（季度批量）+ 实时 EDGAR daily index（CLO-40）。
+- **来源**：[SEC Insider Transactions Data Sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets)（季度批量）+ 实时的 [EDGAR current filings Atom feed](https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=4&owner=only&count=100&output=atom)（`browse-edgar?action=getcurrent&type=4&owner=only`，每份申报再下载原始 XML，CLO-40 / CLO-43）。EDGAR daily index 只用来补 feed 漏掉的（`poll.py --backfill`），这个补漏 job（`form4-backfill`）写好了但没有部署。
 - **大小 / 速率**：压缩 0.93 GB、83 个季度文件（2006Q1–2026Q3，另有 1 个字段文档）；Table I（非衍生品交易行）约 **720 万行**（由 CLO-75 报的 S 行 2,657,384 占 36.8% 反推，不是直接数的）；2026Q3 每个工作日申报中位数 **474 份**（只算 Form 4 是 464 份）。
-- **怎么拿到**：`./.venv/bin/python ingestion/sec_download.py --source form345 --with-docs`，落在 `gs://<GCS_BUCKET>/raw/form345/<period>/`。
+- **怎么拿到**：`./.venv/bin/python ingestion/sec_download.py --source form345 --with-docs`，落在 `gs://<GCS_BUCKET>/raw/form345/<period>/`。2017Q1–2025Q4 再由 Cloud Run Job `form4-load-dataset` 7 路并行写进 Cloud SQL `ops`（CLO-114），同步进 Snowflake `RAW.CLOUDSQL_*`（CLO-47）。
+- **实时那条路**（`ingestion/form4/poll.py`，部署见 [`deploy/poller/README.md`](../deploy/poller/README.md)）：Cloud Run Job `form4-poll`，由 Cloud Scheduler `form4-poll-every-5min`（`*/5 * * * *` UTC）触发。一次运行 = 拉一次 feed（最新 100 条，约 50 份申报），库里没有的 Form 4 / 4/A 下载 XML、解析、写进 Cloud SQL（`source = 'live'`），feed 的 `<updated>` 记成 `accepted_at_utc`。
+- **实时实测（12/1，出处：Linear CLO-47 Tianrun 12/2 的评论）**：
+  - Scheduler 从 12/1 21:50 UTC 到 12/2 03:10 UTC（ET 16:50–22:10）触发 **65 次**，`form4-poll` **65 次全部成功**；每次轮询本身最多 19.8 秒。
+  - Scheduler 开了以后受理的 live 申报 **221 份**（215 份 4、6 份 4/A）。SEC 受理 → 写进 Cloud SQL（`loaded_at_utc − accepted_at_utc`）：最小 27.2 秒、**中位数 177.6 秒**、p90 328.1 秒、**p95 384.4 秒**、最大 404.2 秒，没有超过 10 分钟的。延迟大部分是在等下一次轮询。
+  - 之后 Scheduler 暂停（PAUSED，没有删）。Cloud SQL → Snowflake 只有一次手动同步（66.5 秒），定时同步还没部署，所以这一段没有持续的延迟数据。
+  - 只跑了约 5 小时 20 分钟；没有拿 daily index 核对这几个小时有没有漏（CLO-47 遗留第 3 条）。
 - **已知问题**（详见 [`docs/eda/form4/form4_eda.md`](eda/form4/form4_eda.md)，CLO-75）：
   - **申报有延迟**：S（公开市场卖出）行只有 92% 在法定的 2 个工作日内申报。季度仍按**交易日**划（spec 3.1），但只算**申报日 ≤ 事件日**的 Form 4（事件日 = 季度末 + 45 天，遇周末或假日顺延，见 [`docs/signal_spec.md`](signal_spec.md) D4）。不设这个截止，就会把事件日那天还没公开的卖出算进来（look-ahead）。
   - **只有 S 和 P 行的价格可用**：A（授予）64% 的价格是 0，M（行权）13% 没有价格。
   - **10b5-1 勾选框 2023Q2 才有**，更早只能靠脚注文字判断。
-  - **数据里有 typo**：820 行单行金额超过 20 亿美元（例如价格写成 $525,600,000/股），加载时要有单行上限检查。
+  - **数据里有 typo**：820 行单行金额超过 20 亿美元（例如价格写成 $525,600,000/股）。仓库里**没有**加单行金额上限：信号只数不同的卖出人（`config/signals.yaml` 的 `insider_selling.min_distinct_people: 3`），不用金额，所以金额 typo 不影响信号；EDA 算卖出总额时把这 820 行去掉了（`ingestion/eda/form4_eda.py` 的 `SUSPECT_LINE_USD`）。要展示卖出金额的地方要先过滤。
   - **联合申报在批量数据里只出现一次**，而我们的 parser 是每个申报人一行，和 Cloud SQL 对账时要按申报人数去重。
   - 日期格式是 `DD-MON-YYYY`（例 `31-JUL-2025`），不是 ISO，COPY 进 Snowflake 要带 `DATE_FORMAT`（CLO-37）。
-- **口径更正**：这份文档原来写"69% 在交易后 2 天内申报"（10/26 的提案估计）。CLO-75 用同样口径（日历日 ≤ 2、2026Q3、全部交易代码）实际算出来是 **67.1%**；按**工作日**算、只看 S 行则是 **92.2%**。两个数差这么多是因为周四交易、下周一申报合规但日历日是 4 天，所以这里改用工作日口径。
+- **申报时效有两个口径，数差很多**（出处 [`form4_eda.md`](eda/form4/form4_eda.md) 第 3 节，CLO-75）：
+
+  | 口径 | 范围 | 2 天内申报的比例 |
+  |---|---|--:|
+  | 日历日 ≤ 2（10/26 提案的估计，原来写在这份文档里） | — | 69% |
+  | 日历日 ≤ 2 | 2026Q3、全部交易代码 | 67.1% |
+  | 日历日 ≤ 2 | S 行、全部年份 | 71.1% |
+  | **工作日 ≤ 2（法定期限的算法）** | **S 行、全部年份** | **92.2%**（2023 年起 93.6%） |
+
+  差这么多，是因为周四交易、下周一申报是合规的（2 个工作日），但日历日是 4 天。这里的工作日只扣周末，没有扣美国法定假日，所以 92.2% 略偏低。法定期限按工作日算，所以我们用工作日口径；信号的截止也按申报日（事件日 = 季度末 + 45 天，顺延到交易日），不按交易日。
 
 ## 2. 13F · 基金持仓
 
 - **来源**：[SEC Form 13F Data Sets](https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets)。
-- **大小**：压缩 3.05 GB、54 个数据文件（2013Q2 起，另有 1 个字段文档）；持仓 **124,012,468 行**（实测，CLO-76）。单期 INFOTABLE 最大 330 万行、解压约 400 MB。
+- **大小**：压缩 3.05 GB、54 个数据文件（2013Q2 起，另有 1 个字段文档）；持仓 **124,012,468 行**（实测，CLO-76）。单期 INFOTABLE 最大 330 万行、解压约 400 MB。全部 54 个文件已经加载进 Snowflake：`RAW.FORM13F_INFOTABLE`、`STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）；`MART.FACT_FUND_HOLDING` 现在只有 2025Q2、2025Q3。
 - **怎么拿到**：`./.venv/bin/python ingestion/sec_download.py --source 13f --with-docs`，落在 `gs://<GCS_BUCKET>/raw/13f/<period>/`。
 - **已知问题**（详见 `docs/eda/13f/thirteenf_eda.md`，CLO-76，随 PR #29 合并）：
   - **一个季度的申报会跨多个文件**：53 个季度里有 52 个如此（迟交和更正随后面的申报窗口发货），按文件分别数会把同一家机构数两次。必须按 `PERIODOFREPORT` 分组、并对（季度, CUSIP, 申报人 CIK）全局去重。
@@ -53,6 +77,8 @@
   - **截止日遇到周末或假日要顺延**：2025Q4 的 45 天截止日是周六，不顺延会把 3,092 份按时申报误判成超期。
   - **期权和 PRN 行占 6.2%**，算持有机构数和金额前要去掉。
   - **`FIGI` 列只有 3.8% 的行有值**，三方 join 仍要靠 `id_map`（CLO-49）。CUSIP 校验位正确率 99.82%，可以当连接键。
+  - **有 0 股的占位申报**（CLO-119，Frank 12/4 定方案 A）：有的机构把上万只证券列进 13F，股数和金额都填 0。全部 54 期里，整份都是 0 股的申报 **4,078 份、1,110 家、34,592 行**，另外 11,324 份申报里有部分行是 0 股，0 股行一共占 SH 持仓行（不含期权）的 **0.58%**（670,625 / 116,297,147 行，12/5 只读复算一致）。大头是一家券商（CIK 0000752798）：2018Q3 起每季列 6,100–11,800 行 0 股，2025Q2 那份 11,759 行全是 0 股，2025Q3 起不再交。它交不交，几乎每家公司的持有机构增长率都跟着动，80 分位门槛整体移动：check-in 的 2025Q3 门槛从 9.89% 变成 11.93%，A 组 101 → 97 家（出处：Linear CLO-119 Frank 12/4 评论）。
+    - **怎么处理**：`MART.FACT_FUND_HOLDING` **照样保留 0 股行**（05 不改，和 SEC 原文的行数对账不受影响）；`config/signals.yaml` v5 加了 `fund_buying.require_positive_shares: true`，数持有机构时**只数 `shares > 0` 的行**（[`docs/signal_spec.md`](signal_spec.md) 第 60 行，PR #85）。Snowflake 06 和 Databricks Gold 两边都要按这一条数；Gold 的过滤还没合并（CLO-54）。这是看了数量以后定的，没看收益（CLO-24）。
   - zip 内部结构不一致：有的把 TSV 放在根目录，有的套一层以期命名的文件夹。
 
 ## 3. FSN · 财报正文和附注
@@ -60,8 +86,14 @@
 - **来源**：[SEC Financial Statement and Notes Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-notes-data-sets)。
 - **大小**：压缩 **27,799,444,474 字节（27.80 GB）**、**80 个文件**，2009Q1–2026M10；解压约 **178.61 GB**（SEC 页面的数字，我们没有实际解压验证）。单文件最大 `2021q1_notes.zip` 849,812,918 字节。
 - **怎么拿到**：`./.venv/bin/python ingestion/sec_download.py --source fsn`，落在 `gs://<GCS_BUCKET>/raw/fsn/<period>/`。期的粒度两种：2020 年及以前按季度（`2009q1`），2021 年起 SEC 改成按月（`2026m10`）；个别季度被拆成 `_0` / `_1` 两个文件。
+- **处理到哪一步了（照实写）**：
+  - **落地**：全部 80 个文件已经由 `sec_download.py` 落到 GCS，这一步是完整的。
+  - **按时间点取值（point-in-time，CLO-55）没有全量做**：代码在 draft PR #46（Silver `silver_fsn_value` + Gold `gold_fundamental_pit`），只在本地用 sqlite 对 2009q4、2010q4 两个 zip 核对过 Apple 2009 财年总负债的两个版本（26,019,000,000 → 15,861,000,000，CLO-55 Jonathan 11/16 评论），**没有在 Databricks 上跑过**。PR #46 最后更新 12/3。
+  - **EDA（CLO-77）还没有**：`docs/eda/` 下没有 FSN。CLO-77 描述里只有 10/26 的初测（Apple 有 245 个期间的数字改过超过 1%，GE 有 2,999 个），没有 notebook 和图。
+  - **接下来**：按 12/5 的决定，全量 PIT 不做（CLO-55），改由 Jonathan 做精简版 FSN 画像（1–2 个季度 + 修订频率，CLO-77，12/8 截止）。做出来以后把数和链接补到这里和 [`docs/eda/README.md`](eda/README.md)。
+  - **对主结果的影响**：FSN 只用在 spec 第 7 节事先声明的账面健康子样本，主结果（2×2 和回测）不用它。所以上面 178.61 GB 只能算"落地的量"，不能算"处理过的量"。
 - **已知问题**：
-  - **这是"大于一台电脑"论证的主力**，但也因此转格式和加载都要按 178 GB 的量级规划，不能照搬 13F 的做法。
+  - **这是落地量里最大的一块**，转格式和加载都要按 178 GB 的量级规划，不能照搬 13F 的做法；这也是全量 PIT 没做的原因之一。
   - 页面上**没有字段文档链接**（`--with-docs` 返回 0 个），字段说明要另外找。
   - 下载期间 SEC 多次在传输中途重置连接（CLO-35），所以下载器两侧都要重试；重跑是安全的，manifest 会跳过已有的文件。
   - 公司会回头修改财报数字，回测只能用**当时已经公开**的值（point-in-time，CLO-21 / CLO-55）。
@@ -79,7 +111,7 @@
 ## 5. 每日股价 · Snowflake Marketplace
 
 - **来源**：Marketplace listing **"Snowflake Curated Data (Free)"**（listing `GZTSZ290BV255`，提供方 Snowflake）。旧名 "Snowflake Public Data (Free)" 已经搜不到。
-- **大小**：`SNOWFLAKE_CURATED_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES`，**170,329,290 行**（长表，一行 = 一个 ticker × 一个交易日 × 一个变量），23,436 个 ticker，9 个变量。
+- **大小**：`SNOWFLAKE_CURATED_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES`，长表，一行 = 一个 ticker × 一个交易日 × 一个变量，9 个变量。CLO-63 时是 **170,329,290 行**、23,436 个 ticker；这个共享表每天在长，12/5 查询是 **172,402,620 行**，2018-05-01 → 2026-09-04。收盘价这一个变量 12/1 查询是 23,608 个 ticker（[`price_eda.md`](eda/price/price_eda.md) 第 1 节）。
 - **怎么拿到**：不走 GCS，直接共享进 Snowflake 账号（ACCOUNTADMIN 执行，CLO-63）：
 
   ```sql
@@ -91,8 +123,8 @@
 - **使用权**：第一条 SQL 就是**接受 Snowflake 的 Data Terms of Service**，这是免费 listing 的使用前提。我们的做法是只在 Snowflake 里查询、不把它导出到 GCS 或 repo；要对外再分发的话，必须先回去读 listing 的条款。
 - **已知问题**（详见 CLO-63）：
   - **只到 2018-05-01**，所以回测窗口定为 2018Q1–2025Q3（31 个季度，CLO-24）。
-  - **免费版延迟约 3 个月**（最新 2026-08-07），所以 check-in 用的季度要往前挪。
-  - **ticker 会被重复使用**：`META` 在 2021–2022 年间是一只 ETF，`FB`、`BBBY` 2025 年起属于别的证券。按 ticker 关联**必须限定日期**。
+  - **免费版延迟约 3 个月**（CLO-63 时最新是 2026-08-07，12/5 查询最新是 2026-09-04），所以 check-in 用的季度要往前挪。
+  - **ticker 会被重复使用**：`META` 在 2021–2022 年间是一只 ETF，`FB`、`BBBY` 2025 年起属于别的证券。按 ticker 关联**必须限定日期**。仓库里的处理：`DIM_SECURITY` 的版本在 CUSIP 离开 id_map 以后的下一季结束（CLO-117，PR #80，规则见 [`docs/data_model.md`](data_model.md) 第 193 行），所以 ticker 以后归了别的证券，股价也不会接到旧 CUSIP 上。
   - **退市后的 OTC 价格没有**（SIVBQ、BBBYQ 查不到），退市收益要专门处理，否则结论偏乐观。
   - **复权价会被追溯修改**，不是当时的值；要可重现就存快照或用 `_PIT` 表。
   - 变量名有误导：`pre-market_open` / `post-market_close` 其实是常规时段的开盘和收盘价。
