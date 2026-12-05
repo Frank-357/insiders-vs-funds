@@ -15,7 +15,8 @@
 | **CUSIP → ticker** | 按需查询；无 key **25 次/分 × 10 个** / 免费 key **25 次/6 秒 × 100 个** | OpenFIGI `/v3/mapping` | OpenFIGI 免费 API 条款，只缓存映射结果 |
 
 **GCS 上 `raw/` 合计 50,354,775,055 字节（50.4 GB，压缩态，11/24 逐个对象加总）**，解压后约 **216 GB**；另有 Snowflake 里 1.7 亿行股价。
-- 50.4 GB 的出处和量法见 [`docs/architecture/README.md`](architecture/README.md) 第 26 行。check-in 时（11/13）同一种量法是 34,634,432,286 字节（34.63 GB）；多出来的 15,720,342,769 字节全是 11/14 以后每天的 companyfacts 和 ticker 快照（`raw/daily/`，33 个文件）。两个数相加对得上，但这次没有重新量 bucket（GCP 登录已过期）。
+- 50.4 GB 的出处和量法见 [`docs/architecture/README.md`](architecture/README.md) 第 26 行。check-in 时（11/13）同一种量法是 34,634,432,286 字节（34.63 GB）；多出来的 15,720,342,769 字节全是 11/14 以后每天的 companyfacts 和 ticker 快照（`raw/daily/`，33 个文件）。两个数相加对得上。
+- 12/5 只读复量（`gcloud storage du -s`）：`raw/` 现在是 64,664,598,946 字节（64.7 GB），其中 form345 930,961,831、13f 3,051,500,359、fsn 27,799,444,474 字节，和上表一致；`raw/daily/` 已经涨到 32,882,692,282 字节。增长全在每日快照，所以引用时要带日期（11/24 是 50.4 GB）。
 - 所以 50.4 GB 里有一部分是同一份 companyfacts 的多日副本，不全是不同的数据。不算每日快照，三个批量 SEC 源（Form 3/4/5、13F、FSN）压缩态合计约 31.8 GB（上表 0.93 + 3.05 + 27.80 GB 相加）。
 - 解压估计是 5.67 + 12.62 + 178.61 + 19.33 GB，其中 FSN 和 companyfacts 的解压值来自 SEC 页面和 10/26 实测，没有重新解压验证。
 

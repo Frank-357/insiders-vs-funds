@@ -248,7 +248,7 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            f"- 4/A（更正版）占 Form 4 份数的 {yr['4/A'].sum() / yr['4'].sum():.1%}，{last_full} 年是 "
            f"{yr.loc[last_full, '4/A'] / yr.loc[last_full, '4']:.1%}。",
            f"- {latest_q} 每个工作日申报份数的中位数：Form 4 + 4/A 共 {per_day_med:,.0f} 份（只算 Form 4 是 {per_day_med4:,.0f}）。"
-           f"`docs/data_sources.md` 写的是 464 份（2026Q3，来自 CLO-40 的 daily index，只算 Form 4）；"
+           f"CLO-40 用 daily index 数的是 464 份（2026Q3，只算 Form 4）；`docs/data_sources.md` 现在用这里的 474 份，并注明只算 Form 4 是 464；"
            f"只算 Form 4 时这里是 {per_day_med4:,.0f}，口径一致时两个数对得上。"
            f"这里的口径是 data set 里 `FILING_DATE` 落在这一天的 accession 数，只数有申报的工作日。", ""]
 
