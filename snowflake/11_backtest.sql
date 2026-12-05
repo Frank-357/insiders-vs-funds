@@ -9,7 +9,9 @@
 --   MART.EVENT_RETURN    one row per in-universe company x quarter x window (data_model.md)
 -- The 2x2 tables are in 12_backtest_report.sql, which only reads these two.
 --
--- Rules: docs/signal_spec.md (sections 2-6) with D10 as in signals.yaml v4 (Linear CLO-54, 11/23):
+-- Rules: docs/signal_spec.md (sections 2-6) with D10 as in signals.yaml v4 (Linear CLO-54, 11/23) and
+-- fund_buying.require_positive_shares = true from v5 (Linear CLO-119, 12/4: 13F rows with 0 shares
+-- are not holders):
 --   * Fund side from the Databricks Gold tables (CLO-54, published by CLO-56; columns in
 --     docs/gold_13f_fund_buying.md):
 --       STAGING.GOLD_13F_FUND_BUYING      holders / holders_prev per (quarter, issuer CIK). v4: all of
@@ -20,6 +22,10 @@
 --     Gold applies three universe rules (security class, check digit, prior holders) with its own
 --     constants; here they are applied again from OPS.SIGNAL_CONFIG, together with the two Gold cannot
 --     see (Form 3/4/5 look-back, entry price). The percentile is recomputed on that universe.
+--     Holders: this file does not count them, it reads Gold's. So the 0-share rule (v5) must be applied
+--     by Gold when it counts. Section 0 stops unless the config says require_positive_shares = true;
+--     Gold has no column that says it applied the rule (unlike holders_rule), so a Gold built before
+--     the rule must not be published or used here (PR #85 follow-up).
 --   * Insider side as in 06_signal_quarter.sql section 3, for every quarter at once.
 --   * Price security (D10 rule B): last quarter's eligible common CUSIPs of the company that have an
 --     id_map ticker, most held first, ties by last quarter's value_usd, then CUSIP; the first with an
@@ -80,10 +86,16 @@ SELECT config_version,
 FROM BT_CFG;
 
 -- Stop when a value is missing, or when the config names a rule other than the one written below.
+-- fund_buying.require_positive_shares (signals.yaml v5, CLO-119) passes only as the boolean true. Read
+-- as in 06 (docs/signal_spec.md section 3.2): a version <= 4 config without the key means the old rule
+-- (false, 0-share rows count), which this file does not implement; from version 5 a missing key is an
+-- error; a key that is not a boolean (the string 'true', a number, a JSON null) is an error at any
+-- version. All of these stop here. AS_BOOLEAN gives NULL for anything but a boolean, so does a missing
+-- key; IFNULL turns that NULL into FALSE. ::BOOLEAN would read the string 'true' as true.
 EXECUTE IMMEDIATE $$
 DECLARE
   missing_value EXCEPTION (-20101, 'OPS.SIGNAL_CONFIG is missing a value 11_backtest.sql needs (see BT_P). Load config/signals.yaml with 03_signal_config.py.');
-  other_rule    EXCEPTION (-20102, 'OPS.SIGNAL_CONFIG names a rule 11_backtest.sql does not implement (D10 v4, PERCENTILE_CONT strictly above, simple buy-and-hold, truncation). Update this file first.');
+  other_rule    EXCEPTION (-20102, 'OPS.SIGNAL_CONFIG names a rule 11_backtest.sql does not implement (D10 v4, fund_buying.require_positive_shares = true (v5, CLO-119), PERCENTILE_CONT strictly above, simple buy-and-hold, truncation). Update this file first.');
 BEGIN
   IF (EXISTS (SELECT 1 FROM BT_P
               WHERE first_quarter IS NULL OR last_quarter IS NULL OR disclosure_lag_days IS NULL
@@ -103,6 +115,7 @@ BEGIN
                     AND c:fund_buying:link_quarters_by::VARCHAR = 'cik'
                     AND c:fund_buying:min_holders_basis::VARCHAR = 'prior_quarter'
                     AND c:fund_buying:percentile_method::VARCHAR = 'percentile_cont_strictly_above'
+                    AND IFNULL(AS_BOOLEAN(c:fund_buying:require_positive_shares), FALSE)
                     AND c:insider_selling:quarter_basis::VARCHAR = 'transaction_date'
                     AND c:returns:trading_calendar::VARCHAR = 'NYSE'
                     AND c:returns:entry::VARCHAR = 'next_trading_day_close'

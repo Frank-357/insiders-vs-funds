@@ -3,8 +3,8 @@
 The SQL cannot run offline, so these pin what can be read from the text: every config value it
 reads exists in config/signals.yaml, the rule names it asserts are the ones the config has, no
 threshold is written into the SQL, the Gold columns it reads are the documented ones, Gold's
-holders_rule is checked against the config before Gold is used, and the report file writes no MART
-table.
+holders_rule is checked against the config before Gold is used, fund_buying.require_positive_shares
+must be the boolean true (v5, CLO-119), and the report file writes no MART table.
 """
 import re
 from pathlib import Path
@@ -12,6 +12,9 @@ from pathlib import Path
 import pytest
 
 yaml = pytest.importorskip("yaml")
+
+# The three-valued-logic model of the 06 holders tests (same folder, no package; CLO-119).
+from test_signal_quarter_holders import JSON_NULL, MISSING, _Sql  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKTEST = (ROOT / "snowflake" / "11_backtest.sql").read_text(encoding="utf-8")
@@ -150,3 +153,79 @@ def test_no_snow_cli_template_variables():
     # 11 and 12 take no -D parameters: the quarter range and thresholds come from the config table.
     for sql in (BACKTEST, REPORT):
         assert "<%" not in sql and "&{" not in sql
+
+
+# ---------------------------------------------------------------------------------------------
+# fund_buying.require_positive_shares (signals.yaml v5, CLO-119; PR #85 follow-up): -20102 passes
+# only a config whose key is the boolean true. The condition is taken from the SQL text and evaluated
+# with the three-valued-logic model of test_signal_quarter_holders.py, under the same old-config
+# cases as 06 (docs/signal_spec.md 3.2): version <= 4 without the key means the old rule (false), from
+# version 5 the key must be there, a key that is not a boolean is an error at any version. 11 reads
+# Gold's holders and implements only the true rule, so every case but "true" stops at -20102.
+# ---------------------------------------------------------------------------------------------
+
+POSITIVE_SHARES = "c:fund_buying:require_positive_shares"
+
+
+def _other_rule_block() -> str:
+    code = " ".join(_code(BACKTEST).split())
+    start = code.index("other_rule EXCEPTION (-20102")
+    return code[start:code.index("$$;", start)]
+
+
+def _positive_shares_condition() -> str:
+    """The conjunct of the -20102 rule check that reads require_positive_shares."""
+    block = _other_rule_block()
+    where = block.index("FROM BT_CFG WHERE ") + len("FROM BT_CFG WHERE ")
+    conjuncts = block[where:block.index(")) THEN RAISE other_rule", where)].split(" AND ")
+    found = [c for c in conjuncts if "require_positive_shares" in c]
+    assert len(found) == 1, f"expected one require_positive_shares condition in -20102, got {found}"
+    return found[0]
+
+
+def _passes(version, value) -> bool:
+    # A config passes -20102 only when every conjunct is TRUE (NOT EXISTS ... -> RAISE otherwise).
+    # The version is in the env so a version-aware rewrite of the condition still evaluates.
+    env = {POSITIVE_SHARES: value, "config_version": version}
+    return _Sql(_positive_shares_condition(), env).value() is True
+
+
+# (config version, value of fund_buying.require_positive_shares, passes -20102?)
+POSITIVE_SHARES_CASES = [
+    (3, MISSING, False),      # v3/v4 without the key = old rule (0-share rows count): not what 11 does
+    (4, MISSING, False),
+    (4, False, False),
+    (4, True, True),          # a v4 that names the key true is read as written
+    (4, "true", False),       # not a boolean: error at any version (::BOOLEAN would have let it pass)
+    (4, JSON_NULL, False),
+    (5, MISSING, False),      # from v5 the key must be named
+    (6, MISSING, False),
+    (5, "true", False),
+    (5, 1, False),
+    (5, JSON_NULL, False),
+    (5, False, False),        # v5 with the old rule: Gold counts 0-share rows, 11 does not implement it
+    (5, True, True),          # config/signals.yaml v5
+]
+
+
+@pytest.mark.parametrize("version, value, passes", POSITIVE_SHARES_CASES)
+def test_rule_check_requires_positive_shares_true(version, value, passes):
+    assert _passes(version, value) is passes
+
+
+def test_the_repo_config_passes_the_positive_shares_check():
+    assert CONFIG["fund_buying"]["require_positive_shares"] is True
+    assert _passes(CONFIG["version"], CONFIG["fund_buying"]["require_positive_shares"])
+
+
+def test_positive_shares_is_checked_without_a_cast():
+    # ::BOOLEAN casts the string 'true' to TRUE; the check must look at the JSON type instead.
+    cond = _positive_shares_condition()
+    assert f"{POSITIVE_SHARES}::BOOLEAN" not in _code(BACKTEST)
+    assert "AS_BOOLEAN(" in cond or "IS_BOOLEAN(" in cond
+    message = re.search(r"other_rule\s+EXCEPTION \(-20102, '([^']*)'\)", BACKTEST).group(1)
+    assert "require_positive_shares" in message and "CLO-119" in message
+    # section 0, before Gold is read or any MART table is written
+    code = _code(BACKTEST)
+    assert code.index("RAISE other_rule") < code.index("STAGING.GOLD_13F_FUND_BUYING g")
+    assert code.index("RAISE other_rule") < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
