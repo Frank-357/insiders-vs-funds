@@ -1,4 +1,4 @@
-# 信号门槛 v4
+# 信号门槛 v5
 # 规则和理由：Linear CLO-24（P0-5）。完整 spec：docs/signal_spec.md，逐条决定在 CLO-70（P9-1）。
 # 代码只从这里读门槛，不要写死。改这里要开 PR（Frank review），并在 CLO-24 下评论：
 # 改了什么、为什么、是看了样本数量之后改的，还是看了收益之后改的。
@@ -15,8 +15,12 @@
 # v4 收尾（11/27，PR #55 Xinran 的 review）：版本号不变，规则和门槛数值都没变。只挪了一个键：
 #   universe.multi_class.robustness → 顶层 robustness_checks.multi_class，值不变（most_held_cusip）。
 #   这样 multi_class 下只剩主结果的规则，校验这一节键的代码不用为它特判。
+# v4 → v5（12/4，CLO-119 方案 A / CLO-24，Frank 定）：门槛数值一个没动。加 fund_buying.require_positive_shares: true：
+#   数持有机构时只数 shares > 0 的 13F 持仓行。有的机构把几千只证券列进 13F、股数填 0（占位申报），算进来
+#   持有数和 80 分位门槛会跟着它交不交整体移动（2025Q3 门槛 9.89% → 11.93%）。FACT_FUND_HOLDING 照样留 0 股行
+#   （05 不改），条件加在数持有的地方（06、Gold）。看了数量（0 股行多少、2×2 每格变多少）以后定的，没看收益。
 
-version: 4
+version: 5
 
 insider_selling:
   min_distinct_people: 3          # 同一季度至少 3 个不同的人（按申报人 CIK 去重）
@@ -38,6 +42,7 @@ fund_buying:
   percentile_method: percentile_cont_strictly_above  # 新增：每季度在 universe 里算 PERCENTILE_CONT(0.80)，严格大于才算
   share_type: SH                  # 新增：只算股票持仓，不算 PRN
   exclude_put_call: true          # 新增：不算期权持仓
+  require_positive_shares: true   # v5 新增：只数 shares > 0 的持仓行，0 股的占位申报不算持有（CLO-119）
 
 event_date:
   rule: later_of_two_signals      # 两个信号里较晚公开的那天。高管也截止在事件日以后（filing_cutoff），
