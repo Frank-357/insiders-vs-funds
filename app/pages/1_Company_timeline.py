@@ -133,10 +133,12 @@ with st.expander("Insider sales: one row per Form 4 sale line"):
     )
 
 with st.expander("13F holders: one row per quarter"):
+    positive = (" with more than 0 shares (fund_buying.require_positive_shares, signals.yaml v5: a 0-share "
+                "13F line is not a holding)" if rules.require_positive_shares else "")
     st.caption(
-        "Distinct 13F filer CIKs holding shares (SH, no put/call) of any of the company's eligible common "
-        "CUSIPs, by the id_map valid at the quarter end (spec 2 and 3.2, D10 v4). A quarter with no id_map "
-        "version in DIM_SECURITY has no count."
+        f"Distinct 13F filer CIKs holding shares (SH, no put/call){positive} of any of the company's eligible "
+        "common CUSIPs, by the id_map valid at the quarter end (spec 2 and 3.2, D10 v4). A quarter with no "
+        "id_map version in DIM_SECURITY has no count."
     )
     st.dataframe(
         holders,

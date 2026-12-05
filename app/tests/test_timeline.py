@@ -28,7 +28,7 @@ RULES = TimelineRules.from_config(load_signal_config())
 
 
 def test_rules_come_from_signals_yaml():
-    # The page shows the signals' own definitions; these are the values in config/signals.yaml v4.
+    # The page shows the signals' own definitions; these are the values in config/signals.yaml v5.
     assert RULES == TimelineRules(
         form_types=("4", "4/A"),
         transaction_codes=("S",),
@@ -37,8 +37,37 @@ def test_rules_come_from_signals_yaml():
         include_unknown_if_mapped=True,
         require_cusip_check_digit=True,
         disclosure_lag_days=45,
+        require_positive_shares=True,
     )
     assert DEFAULT_TICKER == "AMZN"
+
+
+def _config(version, **fund_buying):
+    config = load_signal_config()
+    fund = {k: v for k, v in config["fund_buying"].items() if k != "require_positive_shares"}
+    return {**config, "version": version, "fund_buying": {**fund, **fund_buying}}
+
+
+@pytest.mark.parametrize("version, fund_buying, expected", [
+    (5, {"require_positive_shares": True}, True),
+    (5, {"require_positive_shares": False}, False),
+    (4, {}, False),                                   # v4 and earlier: missing = the old rule, 0-share rows count
+    (3, {"require_positive_shares": True}, True),
+])
+def test_require_positive_shares_is_read_as_the_spec_says(version, fund_buying, expected):
+    # docs/signal_spec.md 3.2 (12/4, Frank), the same rule as 06's -20007 check.
+    assert TimelineRules.from_config(_config(version, **fund_buying)).require_positive_shares is expected
+
+
+@pytest.mark.parametrize("version, fund_buying", [
+    (5, {}),                                          # required from v5
+    (5, {"require_positive_shares": "true"}),         # not a boolean, in any version
+    (4, {"require_positive_shares": 1}),
+    (4, {"require_positive_shares": None}),
+])
+def test_require_positive_shares_missing_or_not_boolean_stops(version, fund_buying):
+    with pytest.raises(ValueError):
+        TimelineRules.from_config(_config(version, **fund_buying))
 
 
 @pytest.mark.parametrize("raw, ticker", [("amzn", "AMZN"), (" AMZN ", "AMZN"), ("brk.b", "BRK.B"), ("BF-B", "BF-B")])
@@ -120,6 +149,15 @@ def test_holders_are_counted_point_in_time_over_eligible_cusips():
     assert "s.category = 'unknown'" in sql and "PFD|PREF|NOTE|BOND|DEBT|WT|WARRANT|RIGHT|UNIT|ETF|FUND" in sql
     assert "s.check_digit_ok IS DISTINCT FROM FALSE" in sql
     assert "DATEADD(day, 45, q.period_end_date)" in sql and "d.is_trading_day" in sql
+
+
+def test_holders_count_only_positive_shares_under_v5():
+    # signals.yaml v5 (CLO-119): a 13F row with 0 shares is not a holder, in the chart and in its check.
+    assert "WHERE h.shares > 0\n  GROUP BY h.quarter" in holders_sql(CIK, RULES)
+    assert holder_count_sql(CIK, "2025Q3", RULES).endswith("  )\n  AND h.shares > 0")
+    old_rule = TimelineRules(**{**RULES.__dict__, "require_positive_shares": False})
+    for sql in (holders_sql(CIK, old_rule), holder_count_sql(CIK, "2025Q3", old_rule)):
+        assert "shares" not in sql
 
 
 def test_holder_eligibility_follows_the_universe_switches():

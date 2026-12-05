@@ -102,6 +102,8 @@ def test_page_opens_on_amzn(monkeypatch):
     assert "13F quarters: 2025Q3" in at.caption[2].value
     assert len(at.get("vega_lite_chart")) == 1
     assert [len(d.value) for d in at.dataframe] == [2, 1]
+    # signals.yaml v5: the holders table says that 0-share lines are not counted.
+    assert any("with more than 0 shares" in c.value for c in at.caption)
 
 
 def test_check_expander_passes_when_numbers_match(monkeypatch):
