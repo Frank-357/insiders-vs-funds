@@ -1,4 +1,4 @@
-# CLO-43: live Form 4 poller image (Cloud Run Job). Build context = repo root:
+# CLO-43: live Form 4 poller image (Cloud Run Jobs). Build context = repo root:
 #   gcloud builds submit --region=$GCP_REGION --config deploy/poller/cloudbuild.yaml .
 FROM python:3.12-slim
 
@@ -8,11 +8,14 @@ WORKDIR /app
 COPY deploy/poller/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-# Only what the poller imports; no .env, no data (see .dockerignore at the repo root).
+# Only what the jobs import; no .env, no data (see .dockerignore at the repo root).
 COPY ingestion/__init__.py ingestion/sec_http.py ingestion/cloudsql_conn.py ingestion/
-COPY ingestion/form4/__init__.py ingestion/form4/parser.py ingestion/form4/load.py ingestion/form4/poll.py ingestion/form4/
+COPY ingestion/form4/__init__.py ingestion/form4/parser.py ingestion/form4/load.py ingestion/form4/poll.py \
+     ingestion/form4/load_dataset.py ingestion/form4/
 
 RUN useradd --create-home poller
 USER poller
 
-ENTRYPOINT ["python", "-m", "ingestion.form4.poll"]
+# Each job passes its module as args (deploy.sh): -m ingestion.form4.poll | -m ingestion.form4.load_dataset
+ENTRYPOINT ["python"]
+CMD ["-m", "ingestion.form4.poll"]
