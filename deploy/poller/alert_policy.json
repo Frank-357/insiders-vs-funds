@@ -1,0 +1,31 @@
+{
+  "displayName": "form4 poller failed",
+  "documentation": {
+    "content": "A form4-poll or form4-backfill execution failed (CLO-43). Cloud Run > Jobs > the job > Executions shows the log; look for severity ERROR lines ('filing failed' names the accession). The next run retries; the daily backfill reloads anything the feed missed.",
+    "mimeType": "text/markdown"
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "failed Cloud Run job execution",
+      "conditionThreshold": {
+        "filter": "resource.type = \"cloud_run_job\" AND metric.type = \"run.googleapis.com/job/completed_execution_count\" AND metric.labels.result = \"failed\" AND resource.labels.job_name = monitoring.regex.full_match(\"form4-(poll|backfill)\")",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0,
+        "duration": "0s",
+        "trigger": {"count": 1}
+      }
+    },
+    {
+      "displayName": "no successful form4-poll run in 30 minutes",
+      "conditionAbsent": {
+        "filter": "resource.type = \"cloud_run_job\" AND metric.type = \"run.googleapis.com/job/completed_execution_count\" AND metric.labels.result = \"succeeded\" AND resource.labels.job_name = \"form4-poll\"",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}],
+        "duration": "1800s",
+        "trigger": {"count": 1}
+      }
+    }
+  ],
+  "alertStrategy": {"autoClose": "3600s"}
+}

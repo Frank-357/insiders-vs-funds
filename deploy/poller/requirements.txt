@@ -1,0 +1,4 @@
+# Runtime only (the image does not run tests). Same lower bounds as the repo requirements.txt.
+pymysql>=1.1
+requests>=2.31
+tzdata>=2024.1
