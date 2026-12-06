@@ -17,7 +17,8 @@ Snowflake `query_id`, so each number can be checked.
 |---|---|
 | `server.py` | The MCP server: connection, the three tool definitions Claude sees |
 | `signal_tools.py` | The SQL and the read-only guard; no MCP or Snowflake import |
-| `tests/` | `test_signal_tools.py` (guard, row cap, tools against a faked cursor), `test_mcp_server.py` (tool list, connection settings, AGENT-only session) |
+| `tests/` | `test_signal_tools.py` (guard, row cap, tools against a faked cursor), `test_mcp_server.py` (tool list, connection settings, AGENT-only session), `test_kit.py` (the kit below) |
+| `kit/` | The rest of the Week 5 kit: start `claude` there (see "The Claude kit" below) |
 
 There is no `mcp/__init__.py` on purpose: with one, this folder would shadow the `mcp` SDK package
 that `server.py` imports.
@@ -76,6 +77,36 @@ that `server.py` imports.
 Try: "Which companies were flagged in 2025Q3, and how many are in each cell?" or
 "Show AMZN's timeline: which cell was it in, and did its insiders sell?"
 
+## The Claude kit: `mcp/kit/` (CLO-86)
+
+The rest of the Week 5 kit, on our data. Session 5: "this folder, adapted to your data, is a
+deliverable". Start Claude **in `mcp/kit/`** to use it: Claude Code reads `.claude/settings.json` and
+`.mcp.json` from the folder it starts in, so the repo root's settings (for development) stay as they are.
+
+| Piece | File (in `mcp/kit/`) | What it does |
+|---|---|---|
+| tool | `.mcp.json` | The same server, `insiders-snowflake` (`../../.venv/bin/python ../server.py`) |
+| leash | `.claude/settings.json` | Allows the three tools and edits to `prompts.md`; denies Bash, PowerShell, Monitor, web search and fetch, Write, the MCP resource tools and every other edit, and reads of `.env`, `~/.snowflake/`, gcloud credentials, `~/.ssh/`, `~/.aws/` and key files |
+| log | `.claude/hooks/pre_tool_use.py` | One line per MCP, subagent, skill and edit call in `.claude/tool-log.txt` (git-ignored), written before the call; tool inputs only, and only the argument names of a blocked call. Blocks any MCP tool that is not one of the three, the MCP resource tools, and an edit of any file but `prompts.md`. A hook that fails blocks the call too |
+| skill | `.claude/skills/number-check/` | A number, a second path to it, and a line shaped like `OPS.RECON_CHECK`: MATCH or DIFF, no tolerance |
+| agent | `.claude/agents/verifier.md` | Recomputes a number with `run_readonly_sql` only |
+| command | `.claude/commands/plan-verify.md` | `/plan-verify <question>`: PLAN, RUN, VERIFY |
+| contract | `CLAUDE.md` | The tools, what one row of each MART table is, anchors from `OPS.RECON_CHECK`, the rules |
+| notebook | `prompts.md` | Every prompt and whether it checked out; the demo questions are in `demo_questions.md` (CLO-87) |
+
+Differences from the Week 5 kit: its `list_tables` / `describe_table` tools and schema resource are
+`run_readonly_sql` over `INFORMATION_SCHEMA.COLUMNS` here; its `reconcile` prompt is `/plan-verify` plus the
+number-check skill. AGENT cannot read `OPS`, so the check table's MART numbers are in `CLAUDE.md` as
+anchors, with their batch time.
+
+To use it: steps 1-4 of "Set up" above, then `cd mcp/kit && claude`, trust the folder, approve
+`insiders-snowflake` if asked, and check `/mcp`. The hook and the server both run with the repo's
+`.venv/bin/python` (a POSIX path: on Windows neither starts, and the hook then blocks every call it sees).
+Claude Code v2.1.314 or later is needed for all of it: the hook's `"onFailure": "block"` (a hook that times
+out or cannot start blocks the call) needs v2.1.295, `blockWritesOutsideWorkingDirectories` v2.1.314; an
+older version ignores those keys, and the hook's own checks (it exits 2 whenever it fails) are what is left.
+
 ## Tests
 
-`./.venv/bin/python -m pytest -q mcp/tests` (no Snowflake connection needed).
+`./.venv/bin/python -m pytest -q mcp/tests` (no Snowflake connection needed). `test_kit.py` checks the kit:
+the JSON files, that the leash allows nothing that writes, and that the hook logs and blocks.

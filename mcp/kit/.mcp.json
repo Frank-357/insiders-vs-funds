@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "insiders-snowflake": {
+      "type": "stdio",
+      "command": "../../.venv/bin/python",
+      "args": ["../server.py"],
+      "env": {
+        "SNOWFLAKE_DEFAULT_CONNECTION_NAME": "${SNOWFLAKE_DEFAULT_CONNECTION_NAME:-}"
+      }
+    }
+  }
+}
