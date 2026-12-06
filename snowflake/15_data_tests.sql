@@ -34,8 +34,12 @@
 --             Form 3/4/5, so the universe rows are tested), and fact_insider_txn.transaction_date ->
 --             dim_date (dates as filed, e.g. 0025-07-25, kept as filed).
 --   scd2      dim_company, dim_insider, dim_security: valid_from before valid_to; a version does not
---             overlap the next one of the same key; exactly one current version per key; is_current
---             is the version with valid_to 9999-12-31 (data_model.md "SCD2 的列").
+--             overlap the next one of the same key; is_current is the version with valid_to 9999-12-31
+--             (data_model.md "SCD2 的列"). Current versions: exactly one per cik / owner_cik; for
+--             dim_security exactly one per CUSIP in the latest STAGING.ID_MAP quarter and none for the
+--             other CUSIPs, because a version ends one loaded quarter after its CUSIP leaves id_map
+--             (CLO-117; the same rule as 05's check in section 9). A CUSIP of the latest quarter with no
+--             version at all also counts as bad.
 --
 -- snowflake/tests/test_data_tests.py checks offline (in CI) that every MART table in data_model.md
 -- has its pk and not_null tests here, every SCD2 dimension its scd2 tests, and every line of the ER
@@ -187,8 +191,11 @@ UNION ALL SELECT 'scd2', 'DIM_INSIDER', 'is_current = (valid_to = 9999-12-31)',
 UNION ALL SELECT 'scd2', 'DIM_SECURITY', 'valid_from < valid_to', COUNT_IF(NOT (valid_from < valid_to)) FROM DIM_SECURITY
 UNION ALL SELECT 'scd2', 'DIM_SECURITY', 'no overlap with the next version of the same cusip',
        COUNT_IF(next_from < valid_to) FROM (SELECT valid_to, LEAD(valid_from) OVER (PARTITION BY cusip ORDER BY valid_from) AS next_from FROM DIM_SECURITY)
-UNION ALL SELECT 'scd2', 'DIM_SECURITY', 'exactly one current version per cusip',
-       COUNT(*) FROM (SELECT cusip FROM DIM_SECURITY GROUP BY cusip HAVING COUNT_IF(is_current) <> 1)
+UNION ALL SELECT 'scd2', 'DIM_SECURITY', 'exactly one current version per cusip in the latest id_map quarter, none for the others',
+       COUNT(*) FROM (SELECT COALESCE(d.cusip, l.cusip) AS cusip FROM DIM_SECURITY d
+                      FULL OUTER JOIN (SELECT DISTINCT cusip FROM INSIDERS.STAGING.ID_MAP
+                                       WHERE quarter = (SELECT MAX(quarter) FROM INSIDERS.STAGING.ID_MAP)) l ON l.cusip = d.cusip
+                      GROUP BY COALESCE(d.cusip, l.cusip) HAVING COUNT_IF(d.is_current) <> IFF(MAX(l.cusip) IS NULL, 0, 1))
 UNION ALL SELECT 'scd2', 'DIM_SECURITY', 'is_current = (valid_to = 9999-12-31)',
        COUNT_IF(is_current IS DISTINCT FROM (valid_to = '9999-12-31'::DATE)) FROM DIM_SECURITY;
 
