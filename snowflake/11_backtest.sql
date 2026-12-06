@@ -23,9 +23,19 @@
 --     constants; here they are applied again from OPS.SIGNAL_CONFIG, together with the two Gold cannot
 --     see (Form 3/4/5 look-back, entry price). The percentile is recomputed on that universe.
 --     Holders: this file does not count them, it reads Gold's. So the 0-share rule (v5) must be applied
---     by Gold when it counts. Section 0 stops unless the config says require_positive_shares = true;
---     Gold has no column that says it applied the rule (unlike holders_rule), so a Gold built before
---     the rule must not be published or used here (PR #85 follow-up).
+--     by Gold when it counts. Section 0 stops unless the config says require_positive_shares = true.
+--     Gold writes the value it counted with into every GOLD_13F_FUND_BUYING row as
+--     require_positive_shares (CLO-119, PR #88), the same way as holders_rule: section 0 stops when
+--     the column is missing, section 2 when a row read is NULL or differs from the config.
+--     GOLD_13F_HOLDERS_BY_CUSIP (it picks the price security) carries neither column, so section 2
+--     also requires every row read from the two tables to come from the same Gold run (_RUN_ID,
+--     written by spark/04_publish_gold.py, one value per notebook run): then the rule columns of
+--     GOLD_13F_FUND_BUYING vouch for it too.
+--   Known limit: holders_rule and require_positive_shares say how Gold counted holders, not which
+--     securities it counted. Gold's own eligibility rules (security class, D9 check digit) have no
+--     column, so this file cannot check that they match universe.security_categories and
+--     universe.require_cusip_check_digit. Holders are trusted on that point; the universe itself is
+--     re-applied here from the config (above).
 --   * Insider side as in 06_signal_quarter.sql section 3, for every quarter at once.
 --   * Price security (D10 rule B): last quarter's eligible common CUSIPs of the company that have an
 --     id_map ticker, most held first, ties by last quarter's value_usd, then CUSIP; the first with an
@@ -37,13 +47,18 @@
 --     gets a NULL return, not 0 (CLO-71 review).
 -- Every threshold comes from OPS.SIGNAL_CONFIG (latest version); the rule names this SQL implements
 -- are checked against it first, so a config with a different rule stops the run instead of being
--- silently ignored. The same goes for Gold: a GOLD_13F_FUND_BUYING without holders_rule, or with a
--- holders_rule other than universe.multi_class.holders, stops the run (sections 0 and 2).
+-- silently ignored. The same goes for Gold: a GOLD_13F_FUND_BUYING without holders_rule or
+-- require_positive_shares, with a value other than the config's, or from another Gold run than
+-- GOLD_13F_HOLDERS_BY_CUSIP, stops the run (sections 0 and 2).
 --
 -- Inputs that must be complete before this is meaningful (Linear CLO-72):
 --   Gold 13F for 2017Q4-2025Q3 (CLO-54 v4 / CLO-56), MART Form 4 history from 2017Q2 (CLO-114 /
 --   CLO-61), DIM_SECURITY from id_map v2 for every quarter (CLO-50), price snapshot from 2018-05-01
 --   (04_price_snapshot.sql with PRICE_FROM=2018-05-01).
+-- Checked before anything is built (PR #56 review): Gold (section 2, -20103), STAGING.ID_MAP and
+-- DIM_SECURITY for every backtest quarter and the quarter before it, FACT_DAILY_PRICE from the first
+-- entry day (section 1b, -20109 / -20110). Form 3/4/5 history is not checked here: STAGING.FILING
+-- starts 2017-01-03 since CLO-61 (Tianrun, 12/2).
 --
 -- Run after 05_mart.sql and 10_gold_publish.sql (TRANSFORMER):
 --   snow sql -c <connection_name> -f snowflake/11_backtest.sql
@@ -69,6 +84,7 @@ SELECT config_version,
        c:fund_buying:disclosure_lag_days::INT               AS disclosure_lag_days,
        c:fund_buying:min_holders::INT                       AS min_holders,
        c:fund_buying:growth_percentile::FLOAT               AS growth_percentile,
+       AS_BOOLEAN(c:fund_buying:require_positive_shares)    AS require_positive_shares,   -- TRUE past -20102
        c:insider_selling:min_distinct_people::INT           AS min_distinct_people,
        c:insider_selling:form_types                         AS form_types,
        c:insider_selling:transaction_codes                  AS transaction_codes,
@@ -131,18 +147,26 @@ $$;
 
 -- Gold must say how it counted holders. holders_rule (CLO-54 / PR #52, carried by CLO-56) is the
 -- universe.multi_class.holders value Gold implements. Without it a v3 Gold (one primary CUSIP per
--- company) would be read as v4 with no error. Here: the column exists. Section 2: every row the
--- backtest reads has the config's value.
+-- company) would be read as v4 with no error. require_positive_shares (CLO-119 / PR #88) is the
+-- fund_buying.require_positive_shares value Gold counted with: without it a Gold that still counts
+-- 0-share rows would be read as v5. Here: the table and both columns exist (a missing table also
+-- gives -20104). Section 2: every row the backtest reads has the config's values.
 EXECUTE IMMEDIATE $$
 DECLARE
-  no_holders_rule EXCEPTION (-20104, 'STAGING.GOLD_13F_FUND_BUYING has no holders_rule column, so nothing shows that its holders follow universe.multi_class.holders. Expected holders_rule = combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: no such column. Gold must write it (CLO-54, PR #52) and 10_gold_publish.sql must carry it (CLO-56).');
+  no_holders_rule EXCEPTION (-20104, 'STAGING.GOLD_13F_FUND_BUYING does not exist or has no holders_rule column, so nothing shows that its holders follow universe.multi_class.holders. Expected holders_rule = combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: no such table or column. Gold must write it (CLO-54, PR #52) and 10_gold_publish.sql must carry it (CLO-56).');
+  no_positive_shares EXCEPTION (-20106, 'STAGING.GOLD_13F_FUND_BUYING has no require_positive_shares column, so nothing shows that its holders leave out 0-share 13F rows. Expected require_positive_shares = true (OPS.SIGNAL_CONFIG fund_buying.require_positive_shares, v5); seen: no such column. Gold must write it (CLO-119, PR #88) and 10_gold_publish.sql must add it (ALTER TABLE ... ADD COLUMN IF NOT EXISTS REQUIRE_POSITIVE_SHARES) before publishing again (CLO-56).');
 BEGIN
   IF (NOT EXISTS (SELECT 1 FROM INSIDERS.INFORMATION_SCHEMA.COLUMNS
                   WHERE table_schema = 'STAGING' AND table_name = 'GOLD_13F_FUND_BUYING'
                     AND column_name = 'HOLDERS_RULE')) THEN
     RAISE no_holders_rule;
   END IF;
-  RETURN 'Gold has holders_rule';
+  IF (NOT EXISTS (SELECT 1 FROM INSIDERS.INFORMATION_SCHEMA.COLUMNS
+                  WHERE table_schema = 'STAGING' AND table_name = 'GOLD_13F_FUND_BUYING'
+                    AND column_name = 'REQUIRE_POSITIVE_SHARES')) THEN
+    RAISE no_positive_shares;
+  END IF;
+  RETURN 'Gold has holders_rule and require_positive_shares';
 END;
 $$;
 
@@ -186,11 +210,59 @@ SELECT quarter, prev_quarter, q_end, event_date, entry_date, last_exit_date, for
 
 
 -- =====================================================================
+-- 1b. The other inputs cover every quarter (PR #56 review, Tianrun 11/24 item 2). Without these an
+--     incomplete load still runs to the end: a quarter missing from id_map / DIM_SECURITY has no
+--     price ticker, prices that start late leave no entry price, and every company of those quarters
+--     drops out as no_price_security / no_entry_price with no error. Listed first, then enforced.
+--     DIM_SECURITY rows are versions (05 section 3): a version starts on the first day of its first
+--     id_map quarter and can cover later quarters, so a quarter counts the versions valid on its first
+--     day, not id_map_quarter = quarter.
+-- =====================================================================
+CREATE OR REPLACE TEMPORARY TABLE BT_INPUT_COVER AS
+WITH qs AS (
+  SELECT quarter, DATE_FROM_PARTS(LEFT(quarter, 4)::INT, (RIGHT(quarter, 1)::INT - 1) * 3 + 1, 1) AS q_start
+  FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER)
+), idm AS (
+  SELECT quarter, COUNT(*) AS n FROM INSIDERS.STAGING.ID_MAP GROUP BY quarter
+)
+SELECT qs.quarter, qs.q_start,
+       COALESCE(MAX(idm.n), 0)  AS id_map_rows,
+       COUNT(s.security_sk)     AS dim_security_versions_valid
+FROM qs
+LEFT JOIN idm ON idm.quarter = qs.quarter
+LEFT JOIN DIM_SECURITY s ON s.valid_from <= qs.q_start AND s.valid_to > qs.q_start
+GROUP BY qs.quarter, qs.q_start;
+
+SELECT * FROM BT_INPUT_COVER ORDER BY quarter;
+
+SELECT (SELECT MIN(entry_date) FROM BT_QUARTER) AS first_entry_date,
+       (SELECT MIN(date) FROM FACT_DAILY_PRICE)  AS first_price_date,
+       (SELECT MAX(date) FROM FACT_DAILY_PRICE)  AS last_price_date;
+
+EXECUTE IMMEDIATE $$
+DECLARE
+  missing_id_map EXCEPTION (-20109, 'A backtest quarter, or the quarter before it, has no rows in STAGING.ID_MAP or no DIM_SECURITY version valid on its first day (see BT_INPUT_COVER above: id_map_rows, dim_security_versions_valid). Load id_map v2 for every quarter (CLO-50), then run 02_staging.sql and 05_mart.sql.');
+  late_prices    EXCEPTION (-20110, 'MART.FACT_DAILY_PRICE starts after the first entry day, or is empty (see first_price_date / first_entry_date above). Take a price snapshot from the first entry day or earlier (04_price_snapshot.sql with PRICE_FROM=2018-05-01), then run 05_mart.sql.');
+BEGIN
+  IF (EXISTS (SELECT 1 FROM BT_INPUT_COVER WHERE id_map_rows = 0 OR dim_security_versions_valid = 0)) THEN
+    RAISE missing_id_map;
+  END IF;
+  IF (NOT EXISTS (SELECT 1 FROM FACT_DAILY_PRICE
+                  WHERE date <= (SELECT MIN(entry_date) FROM BT_QUARTER))) THEN
+    RAISE late_prices;
+  END IF;
+  RETURN 'id_map, DIM_SECURITY and prices cover every quarter';
+END;
+$$;
+
+
+-- =====================================================================
 -- 2. Fund side: the Gold tables, for every backtest quarter and the quarter before it.
 -- =====================================================================
 CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_CO AS
 SELECT g.quarter, g.cik AS issuer_cik, g.holders::INT AS holders, g.holders_prev::INT AS holders_prev,
-       g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth, g.holders_rule::VARCHAR AS holders_rule
+       g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth, g.holders_rule::VARCHAR AS holders_rule,
+       g.require_positive_shares AS require_positive_shares, g._run_id::VARCHAR AS run_id
 FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING g
 WHERE g.cik IS NOT NULL
   AND g.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
@@ -204,7 +276,8 @@ SELECT h.quarter, h.cusip, h.cik AS issuer_cik, h.ticker, h.category, h.holders:
        COALESCE(ARRAY_CONTAINS(h.category::VARIANT, p.security_categories), FALSE)
          OR (p.include_unknown_if_mapped AND h.category = 'unknown' AND NOT COALESCE(h.title_looks_non_common, FALSE))
          AS category_ok,
-       NOT (p.require_cusip_check_digit AND COALESCE(h.cusip_check_digit_ok, TRUE) = FALSE) AS check_digit_ok
+       NOT (p.require_cusip_check_digit AND COALESCE(h.cusip_check_digit_ok, TRUE) = FALSE) AS check_digit_ok,
+       h._run_id::VARCHAR AS run_id
 FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP h CROSS JOIN BT_P p
 WHERE h.cik IS NOT NULL
   AND h.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
@@ -230,22 +303,59 @@ END;
 $$;
 
 -- Gold's holders must be counted by universe.multi_class.holders (D10 v4: all eligible common classes,
--- distinct fund CIKs) in every row read above. Listed first (the values seen), then enforced.
+-- distinct fund CIKs) and with fund_buying.require_positive_shares (v5: a fund whose shares of the
+-- CUSIP sum to 0 or less is not a holder) in every row read above. Listed first (the values seen), then
+-- enforced; NULL fails both (a row published before the column existed).
 SELECT g.holders_rule AS gold_holders_rule, p.multi_class_holders AS config_holders_rule,
+       g.require_positive_shares AS gold_require_positive_shares,
+       p.require_positive_shares AS config_require_positive_shares,
        COUNT(*) AS gold_company_rows, MIN(g.quarter) AS min_quarter, MAX(g.quarter) AS max_quarter
 FROM BT_GOLD_CO g CROSS JOIN BT_P p
-GROUP BY g.holders_rule, p.multi_class_holders
-ORDER BY g.holders_rule;
+GROUP BY g.holders_rule, p.multi_class_holders, g.require_positive_shares, p.require_positive_shares
+ORDER BY g.holders_rule, g.require_positive_shares;
 
 EXECUTE IMMEDIATE $$
 DECLARE
   other_holders_rule EXCEPTION (-20105, 'STAGING.GOLD_13F_FUND_BUYING.holders_rule is not universe.multi_class.holders in every row of a backtest quarter or the quarter before it. Expected combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: gold_holders_rule in the query above (NULL also fails). Gold counted holders another way, e.g. v3 one primary CUSIP per company. Rebuild Gold with the v4 rule (CLO-54, PR #52) and publish again (CLO-56).');
+  other_positive_shares EXCEPTION (-20107, 'STAGING.GOLD_13F_FUND_BUYING.require_positive_shares is not fund_buying.require_positive_shares in every row of a backtest quarter or the quarter before it. Expected true (OPS.SIGNAL_CONFIG, v5); seen: gold_require_positive_shares in the query above (NULL also fails: published before the column). Gold counted 0-share 13F rows as holders. Rebuild Gold with the v5 rule (CLO-119, PR #88) and publish again (CLO-56).');
 BEGIN
   IF (EXISTS (SELECT 1 FROM BT_GOLD_CO g CROSS JOIN BT_P p
               WHERE g.holders_rule IS NULL OR g.holders_rule <> p.multi_class_holders)) THEN
     RAISE other_holders_rule;
   END IF;
-  RETURN 'Gold holders_rule matches universe.multi_class.holders';
+  IF (EXISTS (SELECT 1 FROM BT_GOLD_CO g CROSS JOIN BT_P p
+              WHERE g.require_positive_shares IS NULL OR p.require_positive_shares IS NULL
+                 OR g.require_positive_shares <> p.require_positive_shares)) THEN
+    RAISE other_positive_shares;
+  END IF;
+  RETURN 'Gold holders_rule and require_positive_shares match the config';
+END;
+$$;
+
+-- GOLD_13F_HOLDERS_BY_CUSIP has no rule columns, but it picks the price security and its holders order
+-- the candidates (rule B). It is vouched for by GOLD_13F_FUND_BUYING only if both come from the same
+-- Gold run: one notebook run writes both tables with one _RUN_ID (spark/04_publish_gold.py), and
+-- 10_gold_publish.sql rebuilds each STAGING table from its own MAX(_RUN_ID), so a run that published
+-- one table and failed on the other would leave them apart. Every row read from both must carry the
+-- same, non-NULL _RUN_ID (Tianrun's 12/2 suggestion 1). Listed first, then enforced.
+SELECT 'STAGING.GOLD_13F_FUND_BUYING' AS gold_table, COUNT(DISTINCT run_id) AS n_run_ids,
+       MIN(run_id) AS min_run_id, MAX(run_id) AS max_run_id, COUNT_IF(run_id IS NULL) AS rows_without_run_id
+FROM BT_GOLD_CO
+UNION ALL
+SELECT 'STAGING.GOLD_13F_HOLDERS_BY_CUSIP', COUNT(DISTINCT run_id), MIN(run_id), MAX(run_id), COUNT_IF(run_id IS NULL)
+FROM BT_GOLD_SEC;
+
+EXECUTE IMMEDIATE $$
+DECLARE
+  other_gold_run EXCEPTION (-20108, 'STAGING.GOLD_13F_FUND_BUYING and STAGING.GOLD_13F_HOLDERS_BY_CUSIP do not come from one Gold run: the rows read carry more than one _RUN_ID, or a NULL one (see the query above). The rule columns of GOLD_13F_FUND_BUYING (-20105 / -20107) then say nothing about GOLD_13F_HOLDERS_BY_CUSIP. Publish both tables of one run with 10_gold_publish.sql (CLO-56).');
+BEGIN
+  IF (EXISTS (SELECT 1
+              FROM (SELECT COUNT_IF(run_id IS NULL) AS rows_without_run_id, COUNT(DISTINCT run_id) AS n_run_ids
+                    FROM (SELECT run_id FROM BT_GOLD_CO UNION ALL SELECT run_id FROM BT_GOLD_SEC))
+              WHERE rows_without_run_id > 0 OR n_run_ids <> 1)) THEN
+    RAISE other_gold_run;
+  END IF;
+  RETURN 'Both Gold tables come from one run';
 END;
 $$;
 

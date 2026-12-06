@@ -3,8 +3,10 @@
 The SQL cannot run offline, so these pin what can be read from the text: every config value it
 reads exists in config/signals.yaml, the rule names it asserts are the ones the config has, no
 threshold is written into the SQL, the Gold columns it reads are the documented ones, Gold's
-holders_rule is checked against the config before Gold is used, fund_buying.require_positive_shares
-must be the boolean true (v5, CLO-119), and the report file writes no MART table.
+holders_rule and require_positive_shares are checked against the config before Gold is used, both Gold
+tables come from one run, the other inputs (id_map, DIM_SECURITY, prices) cover every quarter,
+fund_buying.require_positive_shares must be the boolean true (v5, CLO-119), every error code is used
+once, and the report file writes no MART table.
 """
 import re
 from pathlib import Path
@@ -19,17 +21,19 @@ from test_signal_quarter_holders import JSON_NULL, MISSING, _Sql  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 BACKTEST = (ROOT / "snowflake" / "11_backtest.sql").read_text(encoding="utf-8")
 REPORT = (ROOT / "snowflake" / "12_backtest_report.sql").read_text(encoding="utf-8")
+PUBLISH = (ROOT / "snowflake" / "10_gold_publish.sql").read_text(encoding="utf-8")
+MART_SQL = (ROOT / "snowflake" / "05_mart.sql").read_text(encoding="utf-8")
 CONFIG = yaml.safe_load((ROOT / "config" / "signals.yaml").read_text(encoding="utf-8"))
 
 # docs/gold_13f_fund_buying.md section 6 (CLO-54 / CLO-56). If Gold changes its columns, update here.
-# holders_rule is agreed with CLO-54 but not in that doc yet: the universe.multi_class.holders value
-# Gold counted holders with (11_backtest.sql stops when it is missing or differs from the config).
+# holders_rule (v4) and require_positive_shares (v5, CLO-119 / PR #88): how Gold counted holders
+# (11_backtest.sql stops when either is missing or differs from the config).
 GOLD_COLUMNS = {
     "GOLD_13F_FUND_BUYING": {
         "quarter", "cik", "cusip", "ticker", "category", "title_of_class", "holders", "prev_quarter",
         "cusip_prev", "holders_prev", "holder_growth", "holder_growth_p80_lakehouse",
         "in_universe_lakehouse", "is_fund_buying_lakehouse", "holding_rows", "value_usd", "needs_review",
-        "holders_rule",
+        "holders_rule", "require_positive_shares", "n_cusips",
     },
     "GOLD_13F_HOLDERS_BY_CUSIP": {
         "quarter", "cusip", "holders", "holding_rows", "value_usd", "cusip_check_digit_ok",
@@ -37,6 +41,9 @@ GOLD_COLUMNS = {
         "needs_review", "in_universe_lakehouse",
     },
 }
+# Added on publish to both tables (spark/jobs/publish_gold.py PUBLISH_COLUMNS, 10_gold_publish.sql), not
+# by Gold itself, so not in that doc. 11 reads _run_id: both tables must come from one run.
+PUBLISH_COLUMNS = {"_run_id", "_published_at_utc"}
 
 
 def _code(sql: str) -> str:
@@ -104,7 +111,31 @@ def test_gold_columns_read_are_documented():
         assert len(stmts) == 1, f"expected one statement reading {table}"
         used = {c.lower() for c in re.findall(rf"\b{alias}\.([a-z_0-9]+)", stmts[0])}
         assert used, table
-        assert used <= GOLD_COLUMNS[table], f"{table}: not in docs/gold_13f_fund_buying.md: {used - GOLD_COLUMNS[table]}"
+        assert used <= GOLD_COLUMNS[table] | PUBLISH_COLUMNS, \
+            f"{table}: not in docs/gold_13f_fund_buying.md: {used - GOLD_COLUMNS[table] - PUBLISH_COLUMNS}"
+
+
+def _published_columns(table: str):
+    """The columns STAGING.<table> has: 10_gold_publish.sql's RAW table (CREATE + ALTER ... ADD COLUMN)
+    minus what section 3 EXCLUDEs when it builds STAGING."""
+    code = _code(PUBLISH)
+    body = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", code, flags=re.S).group(1)
+    cols = {line.split()[0].lower() for line in body.splitlines() if line.strip()}
+    cols |= {c.lower() for c in re.findall(rf"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS (\w+)", code)}
+    staging = re.search(rf"CREATE OR REPLACE TABLE {table} AS\s+SELECT \* EXCLUDE \(([^)]*)\)", code).group(1)
+    return cols - {c.strip().lower() for c in staging.split(",")}
+
+
+def test_gold_columns_read_exist_in_the_published_tables():
+    # 10_gold_publish.sql after PR #88: what STAGING really has, so a renamed or dropped column fails here
+    # and not at run time.
+    for table, alias in (("GOLD_13F_FUND_BUYING", "g"), ("GOLD_13F_HOLDERS_BY_CUSIP", "h")):
+        published = _published_columns(table)
+        assert {"quarter", "cik", "holders", "_run_id"} <= published, table
+        stmt = next(s for s in _statements(BACKTEST) if f"STAGING.{table} {alias}" in s)
+        used = {c.lower() for c in re.findall(rf"\b{alias}\.([a-z_0-9]+)", stmt)}
+        assert used <= published, f"{table}: not in 10_gold_publish.sql: {used - published}"
+    assert "require_positive_shares" in _published_columns("GOLD_13F_FUND_BUYING")
 
 
 def test_gold_holders_rule_is_checked_against_the_config_before_gold_is_used():
@@ -229,3 +260,130 @@ def test_positive_shares_is_checked_without_a_cast():
     code = _code(BACKTEST)
     assert code.index("RAISE other_rule") < code.index("STAGING.GOLD_13F_FUND_BUYING g")
     assert code.index("RAISE other_rule") < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+
+
+# ---------------------------------------------------------------------------------------------
+# PR #56 review follow-ups (Tianrun 11/24, 12/2, 12/6): Gold's require_positive_shares column (B),
+# both Gold tables from one run (B), the other inputs cover every quarter (C), clearer -20104 (E).
+# ---------------------------------------------------------------------------------------------
+
+def _block(code: str, exception_name: str) -> str:
+    """The EXECUTE IMMEDIATE block that declares exception_name, whitespace collapsed."""
+    flat = " ".join(code.split())
+    start = flat.rindex("EXECUTE IMMEDIATE $$", 0, flat.index(f"{exception_name} EXCEPTION ("))
+    return flat[start:flat.index("$$;", start)]
+
+
+def _message(name: str) -> str:
+    return re.search(rf"{name}\s+EXCEPTION \(-\d+, '([^']*)'\)", BACKTEST).group(1)
+
+
+def test_missing_gold_table_is_named_in_the_error():
+    # -20104 also fires when the table itself is not there (the new account before Gold is published).
+    message = _message("no_holders_rule")
+    assert "does not exist or has no holders_rule column" in message
+    assert "no such table or column" in message
+
+
+def test_gold_require_positive_shares_column_is_checked_before_gold_is_used():
+    code = _code(BACKTEST)
+    exists = code.index("column_name = 'REQUIRE_POSITIVE_SHARES'")
+    assert "table_name = 'GOLD_13F_FUND_BUYING'" in code[exists - 200:exists]
+    assert code.index("RAISE no_holders_rule") < exists < code.index("RAISE no_positive_shares")
+    assert code.index("RAISE no_positive_shares") < code.index("STAGING.GOLD_13F_FUND_BUYING g")
+    message = _message("no_positive_shares")
+    assert "seen:" in message and "CLO-119" in message and "PR #88" in message and "true" in message
+
+
+def _positive_shares_gate() -> str:
+    """The WHERE of -20107: a Gold row stops the run when this is TRUE."""
+    block = _block(_code(BACKTEST), "other_positive_shares")
+    start = block.index("RAISE other_holders_rule; END IF;")
+    head = "FROM BT_GOLD_CO g CROSS JOIN BT_P p WHERE "
+    where = block.index(head, start) + len(head)
+    return block[where:block.index(")) THEN RAISE other_positive_shares", where)]
+
+
+@pytest.mark.parametrize("gold, stops", [(True, False), (False, True), (None, True)],
+                         ids=["true", "false", "null"])
+def test_every_gold_row_must_have_the_configs_require_positive_shares(gold, stops):
+    # Evaluated with the three-valued-logic model (booleans as 1 / 0, the model compares integers): a
+    # Gold row published before the column (NULL) must stop the run too, not slip through as NULL <> TRUE.
+    as_int = {True: 1, False: 0, None: None}
+    env = {"g.require_positive_shares": as_int[gold], "p.require_positive_shares": as_int[True]}
+    assert (_Sql(_positive_shares_gate(), env).value() is True) is stops
+
+
+def test_require_positive_shares_gate_reads_gold_and_the_config():
+    code = _code(BACKTEST)
+    assert re.search(r"AS_BOOLEAN\(c:fund_buying:require_positive_shares\)\s+AS require_positive_shares", code)
+    assert "g.require_positive_shares AS require_positive_shares" in code
+    gate = code.index("RAISE other_positive_shares")
+    assert code.index("RAISE other_rule") < code.index("RAISE missing_gold") < gate
+    assert gate < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+    message = _message("other_positive_shares")
+    assert "seen:" in message and "NULL also fails" in message and "CLO-119" in message and "PR #88" in message
+
+
+def test_both_gold_tables_must_come_from_one_run():
+    code = _code(BACKTEST)
+    assert "g._run_id::VARCHAR AS run_id" in code and "h._run_id::VARCHAR AS run_id" in code
+    block = _block(code, "other_gold_run")
+    assert "SELECT run_id FROM BT_GOLD_CO UNION ALL SELECT run_id FROM BT_GOLD_SEC" in block
+    assert "COUNT_IF(run_id IS NULL) AS rows_without_run_id" in block
+    assert "COUNT(DISTINCT run_id) AS n_run_ids" in block
+    assert "WHERE rows_without_run_id > 0 OR n_run_ids <> 1" in block
+    gate = code.index("RAISE other_gold_run")
+    built = max(code.index("CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_CO"),
+                code.index("CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_SEC"))
+    listed = code.index("'STAGING.GOLD_13F_HOLDERS_BY_CUSIP', COUNT(DISTINCT run_id)")
+    assert built < listed < gate < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+
+
+def test_inputs_cover_every_quarter_before_anything_is_built():
+    code = _code(BACKTEST)
+    cover = next(s for s in _statements(BACKTEST) if "TEMPORARY TABLE BT_INPUT_COVER AS" in s)
+    flat = " ".join(cover.split())
+    # every backtest quarter and the quarter before it
+    assert "FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER)" in flat
+    assert "FROM INSIDERS.STAGING.ID_MAP GROUP BY quarter" in flat
+    # DIM_SECURITY: versions valid on the quarter's first day, the same first day as 05 section 3
+    q_start = "DATE_FROM_PARTS(LEFT(quarter, 4)::INT, (RIGHT(quarter, 1)::INT - 1) * 3 + 1, 1)"
+    assert q_start in flat
+    assert q_start.replace("(quarter", "(m.quarter") in " ".join(_code(MART_SQL).split())
+    assert "LEFT JOIN DIM_SECURITY s ON s.valid_from <= qs.q_start AND s.valid_to > qs.q_start" in flat
+    ids = _block(code, "missing_id_map")
+    assert "WHERE id_map_rows = 0 OR dim_security_versions_valid = 0)) THEN RAISE missing_id_map" in ids
+    # prices from the first entry day
+    assert re.search(r"FROM FACT_DAILY_PRICE WHERE date <= \(SELECT MIN\(entry_date\) FROM BT_QUARTER\)\)\) THEN RAISE late_prices",
+                     ids)
+    # listed first, then enforced; after the quarters, before Gold is read and anything is written
+    gate = max(code.index("RAISE missing_id_map"), code.index("RAISE late_prices"))
+    assert code.index("CREATE OR REPLACE TEMPORARY TABLE BT_QUARTER") < code.index("BT_INPUT_COVER AS")
+    assert code.index("SELECT * FROM BT_INPUT_COVER") < gate
+    assert code.index("AS first_price_date") < gate
+    assert gate < code.index("STAGING.GOLD_13F_FUND_BUYING g") < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+
+
+def _declared_codes(sql: str):
+    return [int(c) for c in re.findall(r"\bEXCEPTION \((-\d+),", _code(sql))]
+
+
+def test_every_error_code_is_declared_once():
+    # 11 and 12 share the -201xx range; no code twice, none taken from another file in snowflake/.
+    ours = _declared_codes(BACKTEST) + _declared_codes(REPORT)
+    assert len(ours) == len(set(ours)), sorted(ours)
+    assert all(-20199 <= c <= -20100 for c in ours), ours
+    assert {-20101, -20102, -20103, -20104, -20105, -20106, -20107, -20108, -20109, -20110} == set(_declared_codes(BACKTEST))
+    for path in (ROOT / "snowflake").glob("*.sql"):
+        if path.name in ("11_backtest.sql", "12_backtest_report.sql"):
+            continue
+        assert not set(_declared_codes(path.read_text(encoding="utf-8"))) & set(ours), path.name
+
+
+def test_known_limit_is_written_down():
+    # Gold's eligibility rules (security class, D9) have no column, so 11 cannot check them (Tianrun 12/2).
+    header = BACKTEST.split("USE ROLE TRANSFORMER;", 1)[0]
+    assert "Known limit:" in header and "universe.require_cusip_check_digit" in header
+    assert "has no column that says it applied the rule" not in header
+
