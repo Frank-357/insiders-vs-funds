@@ -190,6 +190,7 @@ erDiagram
 - **主要列**：`cusip6`、`category`（`common` / `adr` / `etf_fund` / `debt` / `unknown` / …，来自 id_map 输出文件；Cloud SQL 里这一列在 `security` 表上）、`name_13f`、`title_13f`（13F 的 `TITLEOFCLASS`，spec 第 2 节判断 `unknown` 类证券要用）、`issuer_cik`、`ticker`（id_map 原样）、`price_ticker`（价格表的写法：id_map 写 `BF-B`，价格表写 `BF.B`；只转换普通股里"字母-单个字母"这种。**取股价用这一列**）、`composite_figi`、`id_map_method`、`needs_review`、`check_digit_ok`（模 10 校验位，由 id_map 产出，CLO-49 的 follow-up PR #17）、`id_map_quarter`（这个版本来自哪个季度的 id_map）
 - **跟踪的列**【Q5】：`ticker`、`issuer_cik`、`name_13f`。ticker 变的时候 CUSIP 往往不变（FB → META），取股价要用当时的 ticker
 - **历史从哪来**：id_map 每个季度一份，所以 `valid_from` 只精确到季度。check-in 只有 2025Q3 一份；M2 用 id_map v2（带有效期，CLO-50）。季度中间换 ticker 的，在算收益时接起来（spec 5.3）
+- **版本什么时候结束**（CLO-117）：CUSIP 不在下一季的 id_map 里（持有的机构少于 2 家，或者证券没了），版本照样有效到那一季结束，结束日是再下一季的第一天。"下一季"指 `STAGING.ID_MAP` 里下一个加载了的季度。这样 ticker 以后归了别的证券，股价不会接到旧 CUSIP 上（spec 5.4，BBBY）；信号之后那一季离开 13F 的公司，入场日也还有价格。只缺一季、回来时跟踪的列没变，算同一个版本；缺两季以上，版本结束，回来时开新版本。只有在最新一季 id_map 里的 CUSIP 有当前版本
 - **谁产出**：CLO-60 · Tianrun，数据来自 CLO-49 / CLO-50 · Jonathan（`staged/id_map/<季度>/`）
 - **谁在用**：13F → 公司、按日期限定的股价关联（spec 5.4）
 
@@ -234,7 +235,7 @@ erDiagram
   - 只用 `13F-HR`（含 combination report），不用 `13F-NT`；只算 `SSHPRNAMTTYPE = 'SH'`、`PUTCALL` 为空的行
   - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来；比最晚那份 RESTATEMENT 早交的 `NEW HOLDINGS` 不算，同一天交的按 accession number 分先后；只有 `NEW HOLDINGS`、没有原件和 RESTATEMENT 时，最早那份当 base；`13F-HR/A` 或 `ISAMENDMENT = Y` 都算更正版（spec 3.2）
   - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表先按 `cusip` join `dim_security`（取那个季度有效的版本）拿 `issuer_cik`，再按公司数 `DISTINCT fund_cik`（这张表自己没有 `issuer_cik`）：这家公司所有合格普通股的 CUSIP 合起来，按 `fund_cik` 去重（spec 第 2 节 D10 v4 规则 A）
-  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一
+  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一。**已知问题**：有的申报没照规定的单位填，按申报日换算以后仍差 1000 倍（两个方向都有），所以 `value_usd` 不能当准确金额用，见 [`docs/data_sources.md`](data_sources.md) 第 2 节的已知问题（CLO-118）
   - 这张表是"持有机构数"的**唯一来源**。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，不能拿来算信号
 - **谁产出**：check-in 是 CLO-60 · Tianrun（GCS 上 2025-06-30、2025-09-30 两期，`01jun2025-31aug2025`、`01sep2025-30nov2025` 两个文件）；M2 来自 Databricks Gold（CLO-54 / CLO-56 · Xinran）
 - **谁在用**：基金信号（CLO-71 / 72）、13F 对账（CLO-67）、EDA（CLO-76）

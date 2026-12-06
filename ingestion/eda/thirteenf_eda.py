@@ -545,8 +545,13 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "- **CUSIP 的清洗比仓库多一步**：这里做 `UPPER(TRIM())` 之后还会把 8 位的补回 9 位（`fix_stripped_zero`），"
           "并在数持有机构数时丢掉空 CUSIP；`snowflake/02_staging.sql` 只做 `UPPER(TRIM())`。"
           "所以极少数被 Excel 吃掉首位 0 的行，这里能并到正确的 CUSIP 上、仓库那边是另一个值。"
-          "对账时按机构数比不受影响（`funds_holding` 不过滤 CUSIP），按（机构, CUSIP）对比要知道有这一步差异。", "",
+          "对账时按机构数比不受影响（`funds_holding` 不过滤 CUSIP），按（机构, CUSIP）对比要知道有这一步差异。",
+          "- **0 股的行没有排除**：这份 EDA 的行数、机构数、持有机构数和分位数，都**含 `SSHPRNAMT = 0` 的行**（按 SH 行数，不看股数）。"
+          "`config/signals.yaml` v5（CLO-119，PR #85）起，信号数持有机构时只数 shares > 0 的行；全部 54 期里 0 股行占 SH 持仓行（不含期权）的 0.58%，"
+          "大头是一家券商（CIK 0000752798）2018Q3 起每季列 6,100–11,800 行 0 股（数字来自 Linear CLO-119 Frank 12/4 的评论，不是这个脚本算的）。"
+          "这里的数没有按新口径重算。", "",
           f"## 1. 每季度的机构数和持仓行数", "",
+          "![Funds and holding lines per quarter](1_funds_and_holdings.png)", "",
           f"- 申报机构数（45 天内）从 {first:%Y}Q{first.quarter} 的 {int(q.filers_dl.iloc[0]):,} 家增长到 "
           f"{last:%Y}Q{last.quarter} 的 {int(q.filers_dl.iloc[-1]):,} 家，最多 {int(q.filers_dl.max()):,} 家。",
           f"- 持仓行数共 {q.rows.sum():,} 行，单季最多 {int(q.rows.max()):,} 行；其中期权（`PUTCALL` 非空）"
@@ -562,13 +567,23 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "这些**全部是迟交或更正**（45 天内申报数为 0）：基金在很多年后为老季度补交 13F-HR/A。它们是真实数据，不是脏数据，"
           "但图和上面的数字都从数据集真正开始的那个季度算起。", "",
           "## 2. VALUE 的单位断点", "",
+          "![The VALUE unit changed on 2023-01-03: median implied price by filing month](2_value_unit_break.png)", "",
           f"- **按原样读，断点是 1000 倍**：2023-01-03 之前申报的中位数隐含价格是 ${before / 1000:,.3f}/股，"
           f"之后是 ${after:,.2f}/股。前者显然不是真实股价，因为那时 `VALUE` 的单位是千美元。",
           f"- 把之前的乘 1000 以后，两边都落在 ${before:,.2f} 和 ${after:,.2f} 这个量级上，图里的虚线就是换算后的序列——"
-          "断点消失说明换算是对的，而不是把两段数据硬拼在一起。",
+          "断点消失说明换算整体上是对的，而不是把两段数据硬拼在一起。",
           "- 这个断点按**申报日**切，不是按季度末切：同一个季度末的持仓，早交的用旧单位、晚交的用新单位，"
-          "所以换算一定要看 `FILING_DATE`（spec 和 CLO-58 的数据模型都这么定）。", "",
+          "所以换算一定要看 `FILING_DATE`（spec 和 CLO-58 的数据模型都这么定）。",
+          "- **中位数对上了，不等于每份申报都对**（CLO-118，定为已知数据问题，不修）：有的机构没照规定的单位填，"
+          "两个方向都有。按每份申报的隐含价格对季末收盘价看（报告期 2018Q2 起才有股价）："
+          "2023-01-03 以后交的、明细仍按千美元填的约 9,278 份、1,561 家、约 402 万行，"
+          "其中汇总页（`TABLEVALUETOTAL` = 明细合计 × 1000）能看出来的只有 329 份；"
+          "2023-01-03 以前交的、明细已经按美元填、换算时又乘了 1000 的约 1,397 份、325 家、约 93 万行，"
+          "会占 2018Q2–2022Q3 各季 13F 金额合计的 86%–94%。所以 `value_usd` 不能当准确金额用"
+          "（合计、按金额加权都会被这些申报带偏）；持有机构数不看金额，不受影响。"
+          "三种情况的数和使用规矩见 `docs/data_sources.md` 第 2 节。", "",
           "## 3. 持有机构数和增长的分布", "",
+          "![How many funds hold one security, by quarter](3_holders_per_cusip.png)", "",
           f"- 最新一季（{last:%Y}Q{last.quarter}）：共 {int(holders.cusips.iloc[-1]):,} 个 CUSIP，中位数 "
           f"{holders.p50.iloc[-1]:.0f} 家持有，80 分位 {holders.p80.iloc[-1]:.0f} 家，90 分位 {holders.p90.iloc[-1]:.0f} 家，"
           f"最多 {int(holders['max'].iloc[-1]):,} 家。",
@@ -581,14 +596,19 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
           "  **但这组数不能直接当信号的分位数用**：这里是按 CUSIP 配对、覆盖当季全部 CUSIP（含债券、ETF、ADR）；"
           "spec 3.2 的信号是按 **CIK** 配对（CUSIP 换了也接得上）、持有数把一家公司的各类合格普通股"
           "合起来按基金 CIK 去重（D10 v4，CLO-54）、而且只在第 2 节的 universe 里排。"
-          "量级可以参考，门槛要用 CLO-54 在 universe 里重算。", "",
+          "量级可以参考，门槛要用 CLO-54 在 universe 里重算。",
+          "- **这一节的持有机构数含 0 股行**（见口径最后一条）。v5 的信号不数 0 股行；CLO-119 的评论说 2026 年 0 股行只占 SH 行的 0.15%，"
+          "那家券商 2025Q3 起也不再交，所以 2026Q2 的分布推测变化不大，但没有重算。"
+          "0 股行能把门槛挪多少，看 2025Q3：80 分位门槛 9.89% → 11.93%（CLO-119）。", "",
           "## 4. CUSIP 覆盖率", "",
+          "![CUSIP coverage of stock holding lines](4_cusip_coverage.png)", "",
           f"- 股票持仓行 {int(cov_all.stock_rows):,} 行里，CUSIP 为空 {cov_all.cusip_blank / cov_all.stock_rows:.3%}，"
           f"9 位格式正确 {cov_all.cusip_9 / cov_all.stock_rows:.2%}，**校验位正确 {cov_all.check_ok / cov_all.stock_rows:.2%}**。",
           f"- `FIGI` 这一列有值的只有 {cov_all.figi / cov_all.stock_rows:.1%}（这一列是后来才加的），所以 CIK–CUSIP–ticker 的三方 join "
           "还是要靠 `id_map`（CLO-49），不能指望 13F 自带 FIGI。", "",
           "## 5. 异常值", "",
-          "隐含价格最高的 10 行（已按申报日换算成美元；这些要么是单位填错，要么是份额类资产，不能直接当股价用）：", "",
+          "隐含价格最高的 10 行（已按申报日换算成美元，但个别申报按申报日换算也会差 1000 倍，见第 2 节最后一条；"
+          "这些要么是单位填错，要么是份额类资产，不能直接当股价用）：", "",
           "| 季度 | 发行人 | CUSIP | 持仓金额 (USD) | 份额 | 隐含价格 (USD) | accession |",
           "|---|---|---|--:|--:|--:|---|"]
     for _, r in tops_show.iterrows():
@@ -604,7 +624,9 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            "## Findings that shaped the design", "",
            "1. **持有机构数必须按 `PERIODOFREPORT` 数，而且要跨文件去重。** 一个季度的申报会落在多个数据集文件里"
            f"（本数据里有 {straddling} 个季度这样），按文件分别数再相加会把同一家机构数两次。",
-           "2. **单位换算看申报日，不看季度末。** 2023-01-03 的断点是按申报日切的，同一个季度末会同时存在两种单位。",
+           "2. **单位换算看申报日，不看季度末。** 2023-01-03 的断点是按申报日切的，同一个季度末会同时存在两种单位。"
+           "但按申报日换算以后，仍有一部分申报差 1000 倍（两个方向都有，见第 2 节最后一条，CLO-118），"
+           "所以 `value_usd` 不能当准确金额用，信号只数持有机构。",
            "3. **股票持仓按 `SSHPRNAMTTYPE = 'SH'` 正着筛。** 期权和 PRN 占行数的 "
            f"{(q.option_rows.sum() + q.prn_rows.sum()) / q.rows.sum():.1%}，不去掉会把持有机构数和金额都抬高。"
            f"另外实测：既不是 SH、也不是 PRN、也不是期权的行有 **{q.other_rows.sum():,} 行**，"

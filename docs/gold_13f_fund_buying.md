@@ -130,7 +130,7 @@ v4 新增的两列：
 | `holders_rule` | `holders` 是按哪条规则数的，取自 `config/signals.yaml` 的 `universe.multi_class.holders`（现在是 `combine_distinct_funds`）。每行都有。下游靠它判断这张表是不是 v4 口径，不用猜 config 版本号；PR #56 的回测读到缺这一列或值不对就停（-20104 / -20105）。 |
 | `n_cusips` | 这家公司这个季度有几只合格普通股 CUSIP 被合进了 `holders`。多数是 1；大于 1 就是 D10 真正起作用的那些公司。 |
 
-`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。
+`holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。`value_usd` 继承了 13F 的单位问题，不能当准确金额用（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题）；信号只用 `holders`。
 
 `run_log`（grain：一次运行的一个阶段）：
 
@@ -158,6 +158,29 @@ WHERE quarter = '2025Q3' AND holder_growth IS NOT NULL
 2. **`holders` 已经是事件日口径**，不要再按申报日过滤一次。
 3. **一个季度一个发行公司只有一行**。`holders` 是这家公司所有合格普通股合起来、按基金去重的数（D10 规则 A），**不是** `cusip` 那一只的数——`cusip` 只是个标签。要挑回测取价的那只（规则 B），在 Snowflake 用 `thirteenf_holders_by_cusip` 按上季度自己挑。
 4. **先看 `holders_rule`**。不等于 `signals.yaml` 的 `universe.multi_class.holders` 就不要用这张表，说明 Gold 是按别的规则数的（比如 v3 的单只股票口径）。PR #56 第 0 节已经这样挡了。
+
+## 8.5 怎么进 Snowflake（CLO-56）
+
+Databricks Free Edition 连不上 Snowflake（CLO-51：account 域名 DNS 失败），所以走 Parquet → GCS → COPY：
+
+```
+spark/04_publish_gold.py                      snowflake/10_gold_publish.sql
+gold.<表>  →  volume 里写 Parquet             RAW.GOLD_13F_*   （COPY，append，保留每次运行）
+           →  Python 客户端上传到                ↓
+              gs://<bucket>/gold/<表>/        STAGING.GOLD_13F_*（只取最新 _run_id）
+              run_id=<时间戳>/
+           →  manifest 写到 gold/_manifests/
+```
+
+五个关键点：
+
+1. **serverless 也不能写 `gs://`**，和读一样。所以 Spark 写进 volume，再用 Python 客户端上传，是 CLO-52 读路径的反向。
+2. **`objectCreator` 不能覆盖**（IAM condition 限死在 `gold/` 前缀），所以每次运行写一个自己的路径 `run_id=<UTC 时间戳>`，不是日期——同一天跑两次不能撞路径。全程不删不改任何对象。
+3. **"可重跑"在 Snowflake 这边兑现**：同一个 RUN_ID 跑两遍，COPY 按它自己的 load metadata 跳过已读文件，加 0 行；换一个 RUN_ID（notebook 又跑了一次），RAW 会多一份（这是 lineage，和 `01_raw_copy.sql` 对重传文件的做法一致），但 STAGING 只取 `MAX(_run_id)`，行数不变。`_run_id` 是时间戳格式，所以 MAX 就是最新。
+4. **不需要新建 storage integration 或新 stage**。`00_setup.sql` 第 4 节的 `STORAGE_ALLOWED_LOCATIONS` 是整个 bucket，第 6 节的 stage URL 也是 bucket 根，`gold/` 本来就在里面。issue 里"待确认"的那条已经确认了。GCP 那边也确认了（Tianrun 11/27 查的 bucket IAM）：自定义角色 `snowflakeGcsReader` 绑在 bucket 级、没有 condition，所以 `gold/` 读得到。
+5. **加列要走 `ALTER TABLE`，不是改 `CREATE`**。RAW 的两张表是 `CREATE TABLE IF NOT EXISTS`（和 `01_raw_copy.sql` 一致，重建会让 Snowflake 忘掉自己读过哪些文件、整个重新加载一遍），所以改 `CREATE` 里的列对一张已经存在的表没有任何作用。v4 的 `HOLDERS_RULE` 和 `N_CUSIPS` 是靠第 2 节那两句 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补上去的。**漏了这两句不会报错，是会悄悄丢列**——Tianrun 11/27 实测：把带这两列的 Parquet COPY 进旧形状的表，结果是 `LOADED`、3 行、0 个错误，多出来的列直接被丢掉（PR #53 的 review，和 Frank 11/25 在 CLO-54 第 5 条说的一致）。所以这两句就是全部的迁移手段，漏了的话一路到 #56 的 -20104 才会有人发现。v4 之前加载的行这两列是 NULL，这是对的：那些行本来就是按另一条规则数的。第 4 节后面多了一句 `GROUP BY HOLDERS_RULE`，正常应该只出来一行 `combine_distinct_funds`。
+
+完成标准"行数对得上"是 `10_gold_publish.sql` 第 5 节：拿 GCS 上的 manifest 和 STAGING 的实际行数逐表比，每行都要 MATCH。结果记进 `OPS.GOLD_PUBLISH_LOG`（**不是** `OPS.RECON_CHECK`——那张表的报表按"最新一批"读，插进去会把 07 写的检查全挡住）。
 
 ## 9. 已知限制
 

@@ -90,6 +90,18 @@ WHERE is_effective AND is_stock_holding
 GROUP BY fund_cik, cusip, quarter
 ```
 
+> **这段 SQL 照搬会多出一批不是错误的 DIFF**（11/27 Tianrun 在 PR #51 上提的）。两边的**规则**一样，但看到的**申报范围**不一样：写进 Silver 这张表时用的是 `as_of=None`（Bronze 里有的全部申报，见本节上面那段），而仓库的 `sub` 只取申报日 ≤ 事件日的申报（`snowflake/05_mart.sql:289`）。
+>
+> 所以只要有在事件日之后才交的 `RESTATEMENT` 或 `NEW HOLDINGS`，两边挑的 base、合进来的申报就不同，`is_effective` 和 `row_is_amendment` 都会跟着不同——**这两边都是对的**，只是回答的不是同一个问题。
+>
+> 要逐行对账，先按事件日重新解析一次，再比，像 Gold 那样（`spark/03_gold_13f.py:223-226`）：
+>
+> ```python
+> resolutions = silver.resolve_amendments(filings, as_of=gold.event_dates(quarters))
+> ```
+>
+> 不想重新解析的话，就只比那些"最晚一份申报也在事件日之前"的（机构, 季度），其余的单独列出来，别当成错误。
+
 **测试**：`test_a_restatement_replaces_the_original`、`test_new_holdings_filed_before_the_restatement_is_not_added_again`、`test_same_day_filings_are_ordered_by_accession_number`、`test_only_new_holdings_and_nothing_else_makes_the_earliest_one_the_base`、`test_a_lone_orphan_new_holdings_is_counted_once_not_twice`、`test_an_amendment_with_a_blank_or_unknown_type_is_neither_base_nor_addition`、`test_as_of_hides_filings_that_were_not_public_yet` 等。
 
 ## 3. CUSIP：9 位大写
@@ -158,4 +170,4 @@ GROUP BY fund_cik, cusip
 - **还没在 Databricks 上真跑过**：CLO-52 的 Bronze 也还没跑（workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key）。这里验证过的是规则本身（pytest 覆盖每一条），没验证过的是 Spark 的读、两次 broadcast join 和 Delta 写。
 - **部分重建（填了 `periods`）省的是写，不是读。** 它点名的季度照样从整个 Bronze 重建——更正版规则必须看全一个季度，而且整季替换要求写进去的是全部行（见第 0 节）。所以它比整表重建快不了太多。
 - **`cache()` 在 serverless 上不一定有。** 按 Databricks 的 serverless limitations 文档，要环境版本 5 以上、而且开了 DataFrame caching 的 Public Preview；Free Edition 只有 serverless。notebook 走 `silver.cache_if_supported()`，没有就退回不缓存、打一行提示，不会因此跑挂。真跑过一次之后把结论记在 CLO-53 下。
-- `value_usd` 只保证单位正确，不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。
+- `value_usd` 按申报日换了单位，但个别申报换算后仍差 1000 倍（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题），所以既不保证单位每份都对，也不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。
