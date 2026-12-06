@@ -21,6 +21,8 @@ from data_checks import (
     recon_diffs_sql,
     recon_equal_count_sql,
     recon_layers_sql,
+    recon_retired_count_sql,
+    recon_retired_sql,
     recon_unequal_count_sql,
 )
 from queries import QUARTER
@@ -39,19 +41,22 @@ st.header("Reconciliation checks")
 st.caption(
     "OPS.RECON_CHECK, the P8 check table (read through MART.RECON_CHECK_V): one row per check per run, "
     "MATCH when the source number equals the warehouse number, otherwise DIFF (a missing number is DIFF). "
-    "A check's layer is the part of its name before ' | '. Each check counts once, with its newest row: "
-    "snowflake/07_recon_checks.sql and the Form 4 three-way check (CLO-68) write in separate runs, and the "
-    "three-way check writes only the quarters it was given. A check that no run writes any more (renamed, "
-    "or its source not loaded again) keeps its last row, so each layer shows its oldest and newest check time."
+    "A check's layer is the part of its name before ' | '. Only checks still written count, each once with "
+    "its newest row: in a layer of snowflake/07_recon_checks.sql, the checks of the layer's newest run (07 "
+    "writes all of its checks every run); in layers 5 and 6, which the Form 4 three-way check (CLO-68) writes "
+    "one quarter at a time, each check's newest row, so those layers can show an oldest and a newest check "
+    "time. A check that no run writes any more (renamed, or a period no longer checked) is retired: it is "
+    "listed at the end of this section and not counted."
 )
 
-layers_sql, diffs_sql = recon_layers_sql(), recon_diffs_sql()
+layers_sql, diffs_sql, retired_sql = recon_layers_sql(), recon_diffs_sql(), recon_retired_sql()
 layers = db.run_query(layers_sql)
 diffs = db.run_query(diffs_sql)
+retired = db.run_query(retired_sql)
 n_checks, n_match, n_diff = (int(layers[c].sum()) for c in ("n_checks", "n_match", "n_diff"))
 
 col_checks, col_match, col_diff = st.columns(3)
-col_checks.metric("Checks (each one's newest row)", f"{n_checks:,}")
+col_checks.metric("Checks (still written)", f"{n_checks:,}")
 col_match.metric("MATCH", f"{n_match:,}")
 col_diff.metric("DIFF", f"{n_diff:,}")
 
@@ -70,7 +75,7 @@ st.dataframe(
 
 st.subheader("DIFF checks")
 if diffs.empty:
-    st.success("No check's newest row is DIFF.")
+    st.success("No check still written is DIFF.")
 else:
     st.caption(
         "Difference = warehouse value − source value. When a DIFF is expected, its check name says why "
@@ -86,6 +91,28 @@ else:
             "warehouse_value": st.column_config.NumberColumn("Warehouse", format="localized"),
             "difference": st.column_config.NumberColumn("Difference", format="localized"),
             "checked_at_utc": st.column_config.DatetimeColumn("Checked (UTC)"),
+        },
+    )
+
+n_retired = len(retired)
+n_retired_diff = int((retired["result"] == "DIFF").sum()) if n_retired else 0
+with st.expander(f"Retired checks: {n_retired:,} no longer written, not counted above "
+                 f"({n_retired_diff:,} of them DIFF on their last row)"):
+    st.caption(
+        "Each retired check with its last row: a name that the newest run of its layer no longer writes, "
+        "e.g. layer 2's 'cloudsql/live/<table> -> (none)' of 12/2, renamed since. Kept in OPS.RECON_CHECK "
+        "for history; its MATCH / DIFF says nothing about the data loaded now."
+    )
+    st.dataframe(
+        retired,
+        hide_index=True,
+        column_config={
+            "layer": st.column_config.TextColumn("Layer"),
+            "check_name": st.column_config.TextColumn("Check"),
+            "result": st.column_config.TextColumn("Last result"),
+            "source_value": st.column_config.NumberColumn("Source", format="localized"),
+            "warehouse_value": st.column_config.NumberColumn("Warehouse", format="localized"),
+            "checked_at_utc": st.column_config.DatetimeColumn("Last written (UTC)"),
         },
     )
 
@@ -146,7 +173,7 @@ st.dataframe(
 # ---- Check expander --------------------------------------------------------------------------
 checks = [
     Check(
-        label="Checks (each check's newest row found by a GROUP BY join)",
+        label="Checks still written (found by a GROUP BY join)",
         page_value=n_checks,
         sql=recon_check_count_sql(),
         sql_value=_sql_number(recon_check_count_sql()),
@@ -169,6 +196,12 @@ checks = [
         sql=recon_unequal_count_sql(),
         sql_value=_sql_number(recon_unequal_count_sql()),
     ),
+    Check(
+        label="Retired checks (check names not among the checks still written)",
+        page_value=n_retired,
+        sql=recon_retired_count_sql(),
+        sql_value=_sql_number(recon_retired_count_sql()),
+    ),
 ]
 check_sqls = coverage_check_sqls(QUARTER)
 for m in COVERAGE_MEASURES:
@@ -187,5 +220,5 @@ checks.append(Check(
 render_check_expander(checks)
 
 with st.expander("SQL behind the tables"):
-    for query in (layers_sql, diffs_sql, coverage_sql, categories_sql):
+    for query in (layers_sql, diffs_sql, retired_sql, coverage_sql, categories_sql):
         st.code(query, language="sql")

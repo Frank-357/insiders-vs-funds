@@ -67,8 +67,9 @@ difference; anything about the connection stays in `db.py`.
 
 ## Data checks page (CLO-84)
 
-`pages/2_Data_checks.py` shows the reconciliation checks of `OPS.RECON_CHECK`, each check's newest row
-(MATCH / DIFF counts per layer, each layer's oldest and newest check time, and the DIFF rows), and the
+`pages/2_Data_checks.py` shows the reconciliation checks of `OPS.RECON_CHECK` that are still written
+(MATCH / DIFF counts per layer, each layer's oldest and newest check time, and the DIFF rows; checks no run
+writes any more are listed apart as retired and not counted, see `data_checks.py`), and the
 id_map coverage of the quarter's 13F CUSIPs; its SQL is in `data_checks.py`, its tests in
 `tests/test_data_checks.py` and `tests/test_data_checks_page.py`. The `AGENT` role reads only MART
 (`snowflake/00_setup.sql`), so the page reads `OPS.RECON_CHECK` through the view `MART.RECON_CHECK_V`:
