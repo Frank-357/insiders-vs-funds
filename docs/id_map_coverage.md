@@ -59,7 +59,7 @@ bound for `unknown` and exact for `common`.
 
 ## Validity ranges
 
-- `id_map_v2_ranges.csv`: 49,737 ranges for 31,768 CUSIPs. A range ends when the CIK or the
+- `id_map_v2_ranges.csv`: 49,735 ranges for 31,768 CUSIPs. A range ends when the CIK or the
   ticker changes or the CUSIP is missing from a quarter.
 - CUSIPs whose ticker changed at least once while the CIK stayed the same: 802.
 - CUSIPs that mapped to more than one CIK over time: 154 (review these first; the manual table is `ingestion/id_map/overrides.csv`).
