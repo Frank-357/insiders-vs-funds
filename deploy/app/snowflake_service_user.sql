@@ -10,17 +10,16 @@
 -- name in snowflake/14_agent_access.sql; without -D the CLI stops with "SQL rendering error" before running
 -- anything. The private key never goes to Snowflake.
 --
--- Creates no role and grants AGENT nothing new. AGENT comes from snowflake/00_setup.sql section 2: USAGE on
--- TEAM6_WH, INSIDERS and INSIDERS.MART, SELECT on MART's tables and views (future grants). That is exactly
--- what the app reads: MART.SIGNAL_COMPANY_QUARTER, DIM_COMPANY, DIM_SECURITY, DIM_DATE, FACT_DAILY_PRICE,
--- FACT_INSIDER_TXN, BRIDGE_FILING_OWNER, FACT_FUND_HOLDING (app/queries.py); the signal rules come from
--- config/signals.yaml in the image. Checked read-only on 12/5: SHOW GRANTS TO ROLE AGENT lists only USAGE on
--- the warehouse, the database and MART, and SELECT on MART's 10 tables and MART.SIGNAL_EVENT_V.
---
--- Open question (not decided, nothing below grants it): PR #76's Data checks page (app/pages/2_Data_checks.py)
--- reads INSIDERS.OPS.RECON_CHECK, which AGENT cannot read. Options: GRANT USAGE ON SCHEMA INSIDERS.OPS and
--- SELECT ON INSIDERS.OPS.RECON_CHECK to AGENT (the MCP agent would see it too), or a separate app role that
--- has AGENT plus that one table. Frank decides; until then that page fails on Cloud Run.
+-- Creates no role and grants AGENT nothing new: the app's service user uses AGENT itself, no separate app
+-- role (Frank, PR #90). AGENT comes from snowflake/00_setup.sql section 2: USAGE on TEAM6_WH, INSIDERS and
+-- INSIDERS.MART, SELECT on MART's tables and views (future grants). That is exactly what the app reads, all
+-- in MART (deploy/tests/test_deploy_files.py checks every app module): SIGNAL_EVENT_V, DIM_COMPANY,
+-- DIM_SECURITY, DIM_DATE, FACT_DAILY_PRICE, FACT_INSIDER_TXN, BRIDGE_FILING_OWNER, FACT_FUND_HOLDING
+-- (app/queries.py), and RECON_CHECK_V (app/data_checks.py, the Data checks page; the view over
+-- OPS.RECON_CHECK from snowflake/17_recon_check_view.sql). The signal rules come from config/signals.yaml in
+-- the image. Checked read-only on 12/6: SHOW GRANTS TO ROLE AGENT lists only USAGE on the warehouse, the
+-- database and MART, and SELECT on MART's 10 tables and the views MART.SIGNAL_EVENT_V and
+-- MART.RECON_CHECK_V; a session with role AGENT and secondary roles off reads MART.RECON_CHECK_V.
 --
 -- Secondary roles (14_agent_access.sql): a session also gets the privileges of the user's other roles unless
 -- secondary roles are off. This user has only AGENT, and DEFAULT_SECONDARY_ROLES = () turns them off anyway.

@@ -9,7 +9,7 @@
 ## 镜像里有什么
 
 - 只有 app 要用的文件：`app/*.py`、`app/pages/*.py`（以后加的页面自动带上）、`config/signals.yaml`（`app/queries.py` 从这里读信号规则，AGENT 读不了 `OPS.SIGNAL_CONFIG`）。不带 `app/tests/`、`.streamlit/`。
-- 注意：PR #76 的 Data checks 页（`app/pages/2_Data_checks.py`）读 `INSIDERS.OPS.RECON_CHECK`，AGENT 只能读 MART。#76 合进来以后，这一页在 Cloud Run 上会报权限错误，要先定怎么给读权限（见 `snowflake_service_user.sql` 文件头）。
+- Data checks 页（`app/pages/2_Data_checks.py`，#76）读 `MART.RECON_CHECK_V`（`snowflake/17_recon_check_view.sql` 建的、`OPS.RECON_CHECK` 上的视图），AGENT 通过 MART 视图的 future grant 能读，不用另建 app 角色（Frank 在 #90 定的）。12/6 只读核对过：AGENT 角色、关掉 secondary roles 能查这个视图。
 - 没有 `.env`、`.streamlit/secrets.toml`、私钥：Dockerfile 只 COPY 点名的文件，`.dockerignore` 也挡住这些。`deploy/tests/test_deploy_files.py` 核对 COPY 的文件覆盖了 app 的全部 import。
 
 ## 连接方式

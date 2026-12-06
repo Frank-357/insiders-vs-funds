@@ -76,8 +76,12 @@ def ingestion_closure(entry: str) -> set[str]:
     return need
 
 
+# app/'s own modules (the pages import them by bare name: db, queries, data_checks, ...).
+APP_MODULES = {p.stem for p in (ROOT / "app").glob("*.py")}
+
+
 def third_party(files) -> set[str]:
-    local = {"ingestion", "db", "queries", "check", "timeline"}
+    local = {"ingestion"} | APP_MODULES
     tops = {m.split(".")[0] for f in files for m in imports(ROOT / f)}
     return {t for t in tops if t not in sys.stdlib_module_names and t not in local}
 
@@ -193,8 +197,15 @@ def test_sync_role_covers_every_table_the_sync_writes():
 
 
 def test_app_reads_only_mart():
-    sql_text = (ROOT / "app" / "queries.py").read_text(encoding="utf-8")
+    # Every module and page the image carries: the service user has only AGENT, which reads MART only
+    # (the Data checks page reads OPS.RECON_CHECK through MART.RECON_CHECK_V).
+    app_py = [p for p in (ROOT / "app").glob("*.py")] + [p for p in (ROOT / "app" / "pages").glob("*.py")]
+    sql_text = "\n".join(p.read_text(encoding="utf-8") for p in app_py)
     tables = set(re.findall(r"INSIDERS\.([A-Z_]+)\.", sql_text))
     assert tables == {"MART"}
-    assert "GRANT ROLE AGENT TO USER SVC_STREAMLIT_APP;" in \
-        (ROOT / "deploy/app/snowflake_service_user.sql").read_text(encoding="utf-8")
+    assert "INSIDERS.MART.RECON_CHECK_V" in sql_text
+    user_sql = (ROOT / "deploy/app/snowflake_service_user.sql").read_text(encoding="utf-8")
+    assert "GRANT ROLE AGENT TO USER SVC_STREAMLIT_APP;" in user_sql
+    statements = "\n".join(l for l in user_sql.splitlines() if not l.lstrip().startswith("--"))
+    assert "CREATE ROLE" not in statements                                  # no separate app role
+    assert not re.search(r"^\s*GRANT\b.*\bTO ROLE\b", statements, re.M)    # AGENT gets nothing new
