@@ -109,7 +109,7 @@ company 查询第 1 次运行的 operator 树，两边一样：Result ← Sort �
    - 06 按 `quarter` 过滤，但它一季度跑一次，而且在原表上本来就只读 10.6 MB（第 7 节第 5 条）。
    - PR #56 的回测一次读全部 31 个季度。表里 86% 的行（3,285,492 / 3,800,464，07:05 UTC）落在 2018Q1–2025Q3，所以用哪个 key 最多也只能跳过约 14%。
    - 这两种 key 互相冲突（第 1 节），所以只选一个。
-2. **现在开不开 automatic clustering：我倾向先不开。** 理由是在现在的规模上用户感觉不到：execution 少了约 40 ms，elapsed 没有变短（第 7 节第 1 条）。而 automatic clustering 开着就会在后台持续花 credit，05 每次 MERGE 改了数据以后它还要再排一次。如果 Frank 决定开，语句是 `ALTER TABLE INSIDERS.MART.FACT_INSIDER_TXN CLUSTER BY (issuer_cik);`。开之后用 `INFORMATION_SCHEMA.AUTOMATIC_CLUSTERING_HISTORY` 看它花了多少 credit；初次重排和之后维护各要多少 credit，没测（未验证）。
+2. **现在开不开 automatic clustering：我倾向先不开。** 理由是在现在的规模上用户感觉不到：execution 少了约 29 ms（同样 8 个 partition 的两份副本比，54 → 25 ms，第 1 节），elapsed 没有变短（第 7 节第 1 条）。而 automatic clustering 开着就会在后台持续花 credit，05 每次 MERGE 改了数据以后它还要再排一次。如果 Frank 决定开，语句是 `ALTER TABLE INSIDERS.MART.FACT_INSIDER_TXN CLUSTER BY (issuer_cik);`。开之后用 `INFORMATION_SCHEMA.AUTOMATIC_CLUSTERING_HISTORY` 看它花了多少 credit；初次重排和之后维护各要多少 credit，没测（未验证）。
 3. **`MART.FACT_FUND_HOLDING`：现在不用动。** 它已经按 `quarter` 自然排好（depth 1.0）。现在只有 2025Q2、2025Q3 两个季度，一共 4,024,995 行（06:52 UTC）。全部历史加载以后表会大很多，按现在每季约 200 万行粗估是几千万行（未验证）。到时候 app 的 `holders_sql`（按公司的 `security_sk` 跨季度查）会是下一个值得测的地方，可以照本脚本的做法再测。
 4. **warehouse 大小：保持 X-Small。** 本实验每条被测查询的 execution 都在 100 ms 以内，queued 为 0，没有理由加大。
 

@@ -62,9 +62,9 @@ dimension joined without pinning its version; a different quarter or event date;
 
 That is `OPS.RECON_CHECK`, not something to recompute here. The AGENT role reads MART only, so OPS is
 refused by Snowflake; do not try. Quote the anchors in `CLAUDE.md` with their batch time and give this
-query as text for someone with the TRANSFORMER role. It takes the newest batch of each layer: layers 1-4
-come from `07_recon_checks.sql`, layers 5-6 (Form 4 through Cloud SQL, CLO-68) are written as a batch of
-their own.
+query as text for someone with the TRANSFORMER role. It takes the newest batch of each layer: layers 1-4,
+7 and 8 come from `07_recon_checks.sql`, layers 5-6 (Form 4 through Cloud SQL, CLO-68) are written as a
+batch of their own.
 
 ```sql
 SELECT check_name, source_value, warehouse_value, result, checked_at_utc
