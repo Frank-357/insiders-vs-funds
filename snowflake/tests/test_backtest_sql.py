@@ -467,3 +467,45 @@ def test_first_quarter_holders_prev_falls_back_to_the_cusip_table():
     assert "AS prev_holders_from_cusip_table" in co
     assert "c.prev_holders_from_cusip_table" in _code(BACKTEST)
     assert "FROM BT_ROWS WHERE prev_holders_from_cusip_table" in " ".join(_code(BACKTEST).split())
+
+
+# ---------------------------------------------------------------------------------------------
+# First Snowflake trial run (12/6), returns: dividing two tickers' adjusted closes gave +196,220,929x
+# (MURF -> CDT); following DIM_SECURITY day by day mixed two companies (42330P107: HLX / HOS).
+# ---------------------------------------------------------------------------------------------
+
+def _statement(name: str) -> str:
+    return " ".join(next(s for s in _statements(BACKTEST) if f"TEMPORARY TABLE {name} AS" in s).split())
+
+
+def test_return_is_chain_linked_across_a_ticker_change():
+    growth = _statement("BT_GROWTH")
+    assert "EXP(SUM(LN(IFF(price_ticker = prev_ticker, close_adj_usd / prev_close, 1))) OVER (PARTITION BY quarter, cusip ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS growth" in growth
+    # the entry close is the first point of the series
+    assert "SELECT e.quarter, e.cusip, q.entry_date, e.entry_price_usd, e.entry_ticker FROM BT_CAND_ENTRY e" in growth
+    code = " ".join(_code(BACKTEST).split())
+    assert "gz.growth - 1 AS stock_return" in code
+    assert "(gz.growth - 1) - (bx.bench_exit_usd / be.close_adj_usd - 1) AS excess_return" in code
+    assert "LEFT JOIN BT_GROWTH gz ON gz.quarter = e.quarter AND gz.cusip = e.price_cusip AND gz.date = e.eff_exit_date" in code
+    assert "/ e.entry_price_usd" not in code   # no ratio of two closes that may come from two tickers
+
+
+def test_series_stays_on_the_entry_ticker_until_its_last_close():
+    series = _statement("BT_SERIES")
+    assert "JOIN FACT_DAILY_PRICE px ON px.ticker = u.entry_ticker AND px.close_adj_usd > 0" in series
+    assert "COALESCE(MAX(f.date), u.entry_date) AS last_first_date" in series
+    assert "t.price_ticker <> fe.entry_ticker" in series
+    assert "px.date > fe.last_first_date AND px.date <= fe.last_exit_date" in series
+
+
+def test_entry_ticker_is_the_one_known_at_the_end_of_the_signal_quarter_first():
+    entry = _statement("BT_CAND_ENTRY")
+    order = entry[entry.index("ORDER BY"):]
+    assert order.index("(q.q_end >= t.valid_from AND q.q_end < t.valid_to) DESC") \
+        < order.index("(q.entry_date >= t.valid_from AND q.entry_date < t.valid_to) DESC")
+
+
+def test_a_zero_close_is_a_missing_close():
+    for name in ("BT_CAND_ENTRY", "BT_SERIES"):
+        stmt = _statement(name)
+        assert "close_adj_usd > 0" in stmt and "close_adj_usd IS NOT NULL" not in stmt

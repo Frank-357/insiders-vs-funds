@@ -345,18 +345,18 @@ erDiagram
 | `is_truncated` | BOOLEAN | `truncated` 或 `no_price_after_entry`（退市敏感性用，CLO-73） |
 | `truncated_at_date` | DATE | `truncated`：入场后最后一个有价日；`no_price_after_entry`：`entry_date`；其他为空 |
 | `entry_price_usd` | FLOAT | 入场日复权收盘价 |
-| `exit_price_usd` | FLOAT | `eff_exit_date` 的复权收盘价 |
+| `exit_price_usd` | FLOAT | `eff_exit_date` 的复权收盘价（`exit_ticker` 的；换过 ticker 时和 `entry_price_usd` 不在同一个复权基准上，不能直接相除） |
 | `exit_ticker` | VARCHAR(20) | 出场价来自哪个价格表 ticker（改名后可能和入场的不同） |
 | `bench_entry_usd` | FLOAT | `benchmark.ticker`（SPY）入场日收盘价 |
 | `bench_exit_usd` | FLOAT | SPY 在 `eff_exit_date` 或之前最近一天的收盘价 |
 | `bench_exit_date` | DATE | 上面那天 |
-| `stock_return` | FLOAT | `exit_price_usd / entry_price_usd - 1` |
+| `stock_return` | FLOAT | 从入场到 `eff_exit_date` 的收益，按天连乘：同一个 ticker 内是当天收盘 / 前一个收盘，换 ticker 的那一步记 0。没换过 ticker 时等于 `exit_price_usd / entry_price_usd - 1` |
 | `spy_return` | FLOAT | SPY 同一段日子的收益 |
 | `excess_return` | FLOAT | `stock_return - spy_return`；只有 `ok`、`truncated` 有值 |
 | `config_version` | NUMBER(10,0) | 用的 `OPS.signal_config` 版本 |
 | `built_at_utc` | TIMESTAMP_NTZ | 这次建表的时间 |
 
-- **规则**：按 spec 第 5 节。股价按 CUSIP 取：每天用 `dim_security` 当天有效的 ticker，没有再用同一 CUSIP 在窗口内的其他 ticker，所以改名（FB → META）是一条序列（5.3、5.4）；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
+- **规则**：按 spec 第 5 节。股价按 CUSIP 取：入场价用信号季度季末 `dim_security` 给这只 CUSIP 的 ticker（没有价再用入场日有效的、再用其他版本的）；入场以后一直用这个 ticker，它在窗口里最后一个收盘价之后才换到同一 CUSIP 的其他 ticker，所以改名（FB → META）是一条序列（5.3、5.4）。不按天跟着 `dim_security` 换：id_map 有的季度给错 ticker（42330P107 Helix 在 HLX、HOS 之间来回），按天换会把两家公司的价格拼在一起。换 ticker 时收益按天连乘、换的那一步记 0：两个 ticker 的复权价各自只按自己后来的拆股调整，直接相除会差几个数量级（12/6 试跑：MURF → CDT 读成 +1.96 亿倍）。收盘价为 0 当作没有价；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
 - **主结果包括截断的事件**：`12_backtest_report.sql` 只去掉 `window_not_available`；`no_price_after_entry` 算进 n，但没有收益。把截断的也丢掉，就是把后来退市的公司排除在外，等于重新引入幸存者偏差
 - **谁产出**：CLO-72 · Frank（`snowflake/11_backtest.sql`，全部历史）。check-in 的一个季度（CLO-71）是 `08_checkin_result.sql` 直接出图，没有建这张表
 - **谁在用**：CLO-73（显著性、敏感性）、`12_backtest_report.sql`、`analysis/backtest_check.py`、app 的回测页面（CLO-83）、MCP

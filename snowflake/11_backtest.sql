@@ -40,11 +40,16 @@
 --   * Price security (D10 rule B): last quarter's eligible common CUSIPs of the company that have an
 --     id_map ticker, most held first, ties by last quarter's value_usd, then CUSIP; the first with an
 --     entry price is used; none priced = no_entry_price.
---   * Prices by CUSIP, not by ticker: on each day the ticker DIM_SECURITY gives the CUSIP on that day,
---     else another ticker of the same CUSIP inside the event window (a rename, FB -> META, is one
---     security; spec 5.3 and rule B item 5).
+--   * Prices by CUSIP, not by ticker. Entry: the ticker DIM_SECURITY gives the CUSIP at the end of the
+--     signal quarter (known on the event date), else the one valid on the entry day, else another
+--     version's. After entry the series stays on the entry ticker while it has closes; after its last
+--     close in the window it moves to another ticker of the same CUSIP (a rename, FB -> META, is one
+--     security; spec 5.3 and rule B item 5). It does not switch day by day: id_map gives some CUSIPs
+--     a wrong ticker in some quarters (42330P107 Helix: HLX, HOS (Hornbeck), HLX, ...), and following
+--     DIM_SECURITY day by day mixed two companies' prices (first Snowflake trial run, 12/6).
 --   * Returns as in 08_checkin_result.sql, except that a company with no close at all after entry now
---     gets a NULL return, not 0 (CLO-71 review).
+--     gets a NULL return, not 0 (CLO-71 review), and that the return is chain-linked across a ticker
+--     change (section 6), not the ratio of two tickers' closes.
 -- Every threshold comes from OPS.SIGNAL_CONFIG (latest version); the rule names this SQL implements
 -- are checked against it first, so a config with a different rule stops the run instead of being
 -- silently ignored. The same goes for Gold: a GOLD_13F_FUND_BUYING without holders_rule or
@@ -490,14 +495,16 @@ WHERE s.price_ticker IS NOT NULL
   AND s.valid_from <= COALESCE(q.last_exit_date, '9999-12-31'::DATE)
   AND s.valid_to > q.q_start;
 
--- A day's close for a CUSIP: the ticker valid that day first, then the newest other version, then by ticker.
+-- The entry close of a CUSIP: the ticker valid at the end of the signal quarter first, then the one
+-- valid on the entry day, then the newest other version, then by ticker.
 CREATE OR REPLACE TEMPORARY TABLE BT_CAND_ENTRY AS
 SELECT t.quarter, t.cusip, t.price_ticker AS entry_ticker, px.close_adj_usd AS entry_price_usd
 FROM BT_CAND_TICKER t
 JOIN BT_QUARTER q ON q.quarter = t.quarter
-JOIN FACT_DAILY_PRICE px ON px.ticker = t.price_ticker AND px.date = q.entry_date AND px.close_adj_usd IS NOT NULL
+JOIN FACT_DAILY_PRICE px ON px.ticker = t.price_ticker AND px.date = q.entry_date AND px.close_adj_usd > 0
 QUALIFY ROW_NUMBER() OVER (PARTITION BY t.quarter, t.cusip
-                           ORDER BY (q.entry_date >= t.valid_from AND q.entry_date < t.valid_to) DESC,
+                           ORDER BY (q.q_end >= t.valid_from AND q.q_end < t.valid_to) DESC,
+                                    (q.entry_date >= t.valid_from AND q.entry_date < t.valid_to) DESC,
                                     t.valid_from DESC, t.price_ticker) = 1;
 
 -- Rule B items 2-4: the first candidate, in order, with an entry price.
@@ -627,6 +634,13 @@ LEFT JOIN BT_CUTOFF k ON k.quarter = r.quarter;
 --    trading_day_seq(entry) + N; no close that day -> the latest within exit_price_lookback_days trading
 --    days before it; still none -> truncated at the last close after entry, benchmark over the same days
 --    (D5); no close at all after entry -> NULL return. The benchmark uses the same entry and exit days.
+--    The stock return is chain-linked: day-to-day returns within one price-table ticker, multiplied
+--    from the entry close. Where the series moves to another ticker of the same CUSIP (a rename:
+--    FB -> META, MURF -> CDT) the two tickers' adjusted closes are not on one basis (each is
+--    back-adjusted only for its own later splits, so a later 1-for-1000 reverse split makes the new
+--    ticker's old closes 1000x the old ticker's), so that one step counts as 0, not as the ratio of
+--    the two closes (first Snowflake trial run, 12/6: 2023-02-15 MURF 10.32 -> 2023-11-02 CDT
+--    2,025,000,000 read as +196,220,929x). A close of 0 is a missing close, not a -100% return.
 -- =====================================================================
 CREATE OR REPLACE TEMPORARY TABLE BT_WINDOW AS
 SELECT w.value::INT AS window_trading_days FROM BT_P p, LATERAL FLATTEN(input => p.windows_trading_days) w;
@@ -640,19 +654,63 @@ CROSS JOIN BT_WINDOW w
 JOIN DIM_DATE d ON d.trading_day_seq = q.entry_seq + w.window_trading_days
 WHERE e.in_universe AND e.entry_price_usd IS NOT NULL;
 
--- Closes after entry, up to the longest window, of the securities actually used.
+-- Closes after entry, up to the longest window, of the securities actually used: the entry ticker's
+-- closes, then, after its last one, one other ticker of the CUSIP per day (valid that day first, then
+-- the newest version, then by ticker).
 CREATE OR REPLACE TEMPORARY TABLE BT_SERIES AS
-SELECT t.quarter, t.cusip, px.date, d.trading_day_seq, px.close_adj_usd, t.price_ticker
-FROM BT_CAND_TICKER t
-JOIN (SELECT DISTINCT quarter, price_cusip FROM BACKTEST_EVENT WHERE in_universe) u
-  ON u.quarter = t.quarter AND u.price_cusip = t.cusip
-JOIN BT_QUARTER q ON q.quarter = t.quarter
-JOIN FACT_DAILY_PRICE px ON px.ticker = t.price_ticker AND px.close_adj_usd IS NOT NULL
-                        AND px.date > q.entry_date AND px.date <= q.last_exit_date
-JOIN DIM_DATE d ON d.date = px.date
-QUALIFY ROW_NUMBER() OVER (PARTITION BY t.quarter, t.cusip, px.date
-                           ORDER BY (px.date >= t.valid_from AND px.date < t.valid_to) DESC,
-                                    t.valid_from DESC, t.price_ticker) = 1;
+WITH used AS (
+  SELECT e.quarter, e.cusip, e.entry_ticker, q.entry_date, q.last_exit_date
+  FROM BT_CAND_ENTRY e
+  JOIN (SELECT DISTINCT quarter, price_cusip FROM BACKTEST_EVENT WHERE in_universe) u
+    ON u.quarter = e.quarter AND u.price_cusip = e.cusip
+  JOIN BT_QUARTER q ON q.quarter = e.quarter
+), first_ticker AS (
+  SELECT u.quarter, u.cusip, px.date, px.close_adj_usd, u.entry_ticker AS price_ticker
+  FROM used u
+  JOIN FACT_DAILY_PRICE px ON px.ticker = u.entry_ticker AND px.close_adj_usd > 0
+                          AND px.date > u.entry_date AND px.date <= u.last_exit_date
+), first_end AS (
+  SELECT u.quarter, u.cusip, u.entry_ticker, u.last_exit_date, COALESCE(MAX(f.date), u.entry_date) AS last_first_date
+  FROM used u
+  LEFT JOIN first_ticker f ON f.quarter = u.quarter AND f.cusip = u.cusip
+  GROUP BY u.quarter, u.cusip, u.entry_ticker, u.last_exit_date, u.entry_date
+), later AS (
+  SELECT t.quarter, t.cusip, px.date, px.close_adj_usd, t.price_ticker
+  FROM first_end fe
+  JOIN BT_CAND_TICKER t ON t.quarter = fe.quarter AND t.cusip = fe.cusip AND t.price_ticker <> fe.entry_ticker
+  JOIN FACT_DAILY_PRICE px ON px.ticker = t.price_ticker AND px.close_adj_usd > 0
+                          AND px.date > fe.last_first_date AND px.date <= fe.last_exit_date
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY t.quarter, t.cusip, px.date
+                             ORDER BY (px.date >= t.valid_from AND px.date < t.valid_to) DESC,
+                                      t.valid_from DESC, t.price_ticker) = 1
+)
+SELECT s.quarter, s.cusip, s.date, d.trading_day_seq, s.close_adj_usd, s.price_ticker
+FROM (SELECT * FROM first_ticker UNION ALL SELECT * FROM later) s
+JOIN DIM_DATE d ON d.date = s.date;
+
+-- Cumulative gross return from the entry close to each later close of the series (1 = flat), and the
+-- number of ticker changes so far. Within a ticker: close / previous close; at a change: 1.
+CREATE OR REPLACE TEMPORARY TABLE BT_GROWTH AS
+WITH s AS (
+  SELECT quarter, cusip, date, close_adj_usd, price_ticker FROM BT_SERIES
+  UNION ALL
+  SELECT e.quarter, e.cusip, q.entry_date, e.entry_price_usd, e.entry_ticker
+  FROM BT_CAND_ENTRY e
+  JOIN BT_QUARTER q ON q.quarter = e.quarter
+  JOIN (SELECT DISTINCT quarter, price_cusip FROM BACKTEST_EVENT WHERE in_universe) u
+    ON u.quarter = e.quarter AND u.price_cusip = e.cusip
+), r AS (
+  SELECT s.*,
+         LAG(close_adj_usd) OVER (PARTITION BY quarter, cusip ORDER BY date) AS prev_close,
+         LAG(price_ticker)  OVER (PARTITION BY quarter, cusip ORDER BY date) AS prev_ticker
+  FROM s
+)
+SELECT quarter, cusip, date, close_adj_usd, price_ticker,
+       EXP(SUM(LN(IFF(price_ticker = prev_ticker, close_adj_usd / prev_close, 1)))
+           OVER (PARTITION BY quarter, cusip ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS growth,
+       SUM(IFF(price_ticker <> prev_ticker, 1, 0))
+           OVER (PARTITION BY quarter, cusip ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS ticker_changes
+FROM r;
 
 CREATE OR REPLACE TEMPORARY TABLE BT_BENCH AS
 SELECT px.date, px.close_adj_usd
@@ -721,14 +779,15 @@ SELECT e.issuer_cik, e.quarter, e.window_trading_days, e.cell, e.price_cusip,
        CASE e.return_status WHEN 'truncated' THEN e.last_price_date WHEN 'no_price_after_entry' THEN e.entry_date END,
        e.entry_price_usd, z.close_adj_usd, z.price_ticker,
        be.close_adj_usd, bx.bench_exit_usd, bx.bench_exit_date,
-       z.close_adj_usd / e.entry_price_usd - 1                                      AS stock_return,
+       gz.growth - 1                                                                AS stock_return,
        bx.bench_exit_usd / be.close_adj_usd - 1                                    AS spy_return,
-       (z.close_adj_usd / e.entry_price_usd - 1) - (bx.bench_exit_usd / be.close_adj_usd - 1) AS excess_return,
+       (gz.growth - 1) - (bx.bench_exit_usd / be.close_adj_usd - 1)               AS excess_return,
        p.config_version,
        CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
 FROM BT_EXIT_EFF e
 CROSS JOIN BT_P p
 LEFT JOIN BT_SERIES z ON z.quarter = e.quarter AND z.cusip = e.price_cusip AND z.date = e.eff_exit_date
+LEFT JOIN BT_GROWTH gz ON gz.quarter = e.quarter AND gz.cusip = e.price_cusip AND gz.date = e.eff_exit_date
 LEFT JOIN BT_BENCH be ON be.date = e.entry_date
 LEFT JOIN BT_BENCH_EXIT bx
   ON bx.issuer_cik = e.issuer_cik AND bx.quarter = e.quarter AND bx.window_trading_days = e.window_trading_days;
@@ -789,3 +848,11 @@ SELECT window_trading_days, return_status, COUNT(*) AS n, COUNT(excess_return) A
 FROM EVENT_RETURN
 GROUP BY window_trading_days, return_status
 ORDER BY window_trading_days, return_status;
+
+-- 7d. Returns whose series changed ticker between entry and exit (chain-linked, section 6).
+SELECT r.window_trading_days, COUNT(*) AS n_with_return, COUNT_IF(g.ticker_changes > 0) AS n_ticker_changed,
+       COUNT_IF(g.ticker_changes > 1) AS n_more_than_one_change, MAX(g.ticker_changes) AS max_ticker_changes
+FROM EVENT_RETURN r
+JOIN BT_GROWTH g ON g.quarter = r.quarter AND g.cusip = r.price_cusip AND g.date = r.eff_exit_date
+GROUP BY r.window_trading_days
+ORDER BY r.window_trading_days;

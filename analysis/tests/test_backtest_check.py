@@ -150,3 +150,27 @@ def test_cli_reads_real_config(tmp_path):
     _events().to_csv(ev, index=False)
     _returns().to_csv(rt, index=False)
     assert bc.main(["--events", str(ev), "--returns", str(rt)]) == 0
+
+
+# ---- Returns across a ticker change (11 section 6, first Snowflake trial run 12/6) --------------
+
+def test_one_ticker_is_the_plain_ratio():
+    closes = [("HLX", 4.0), ("HLX", 5.0), ("HLX", 3.0)]
+    assert bc.chain_linked_return(closes) == pytest.approx(3.0 / 4.0 - 1)
+
+
+def test_a_rename_links_the_two_series_and_counts_that_step_as_zero():
+    # FB 2022-06-08 191.47 -> META 2022-06-09 183.10 (no split between them): the -4.4% of that
+    # one day is not counted, everything else is.
+    closes = [("FB", 214.97), ("FB", 191.47), ("META", 183.10), ("META", 168.37)]
+    assert bc.chain_linked_return(closes) == pytest.approx((191.47 / 214.97) * (168.37 / 183.10) - 1)
+
+
+def test_two_tickers_on_different_adjustment_bases_are_not_divided():
+    # 12/6 trial run, 2022Q4 event of CUSIP 626642102: MURF until 2023-09-22, then CDT, whose closes are
+    # back-adjusted for later reverse splits (2023-09-25 14,700,000,000).
+    closes = [("MURF", 10.32), ("MURF", 20.0), ("CDT", 14_700_000_000.0), ("CDT", 2_025_000_000.0)]
+    linked = bc.chain_linked_return(closes)
+    assert linked == pytest.approx((20.0 / 10.32) * (2_025_000_000.0 / 14_700_000_000.0) - 1)
+    assert -1 < linked < 1
+    assert 2_025_000_000.0 / 10.32 - 1 > 1e8   # what dividing the two closes gave

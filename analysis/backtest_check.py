@@ -13,6 +13,9 @@ recomputes, from CSV exports of those two tables, what can be recomputed from th
 
 Thresholds come from config/signals.yaml. Exit code 1 when a row disagrees with the rules.
 
+`chain_linked_return` writes how 11 links a price series across a ticker change (first Snowflake
+trial run, 12/6), pinned by tests.
+
 `pick_price_security` writes D10 rule B (signals.yaml v4, Linear CLO-54) as code, so the order the
 SQL uses (most held last quarter, then value, then CUSIP; skip those without an entry price) is
 pinned by tests.
@@ -61,6 +64,22 @@ def pick_price_security(candidates):
         if c["has_entry_price"]:
             return c["cusip"], rank
     return None
+
+
+def chain_linked_return(closes) -> float:
+    """11_backtest.sql section 6: the return from the first close (the entry) to the last.
+
+    closes: (ticker, close) in date order, entry first. Day-to-day returns are multiplied within one
+    ticker; the step where the ticker changes counts as 0, because two tickers' adjusted closes are on
+    different bases (each is back-adjusted only for its own later splits). FB -> META has no split
+    between them, so linking loses only that one day; MURF -> CDT (a later reverse split) would read
+    as +196,220,929x if the two closes were divided.
+    """
+    growth = 1.0
+    for (t0, p0), (t1, p1) in zip(closes, closes[1:]):
+        if t0 == t1:
+            growth *= p1 / p0
+    return growth - 1.0
 
 
 def _bool(s: pd.Series) -> pd.Series:
