@@ -43,7 +43,8 @@ def sales_by_day(sales: pd.DataFrame) -> pd.DataFrame:
     )
     out = df.groupby(["public_date", "plan"], as_index=False).agg(
         n_lines=("accession", "size"),
-        # corrected_later is NULL when this version has no filing_date yet (a live filing).
+        # corrected_later = filing_date > root_filing_date. Both are public dates since CLO-47 (#75), so live
+        # filings have them too; it is NULL only if the filing has neither filing_date nor accepted_at_utc.
         n_corrected=("corrected_later", lambda v: int(v.fillna(False).astype(bool).sum())),
         shares=("shares", "sum"),
         value_usd=("value_usd", lambda v: v.sum(min_count=1)),
