@@ -387,3 +387,39 @@ def test_known_limit_is_written_down():
     assert "Known limit:" in header and "universe.require_cusip_check_digit" in header
     assert "has no column that says it applied the rule" not in header
 
+
+DATA_MODEL = (ROOT / "docs" / "data_model.md").read_text(encoding="utf-8")
+
+
+def _ddl_columns(table: str):
+    body = re.search(rf"CREATE OR REPLACE TABLE {table} \((.*?)\n\) COMMENT", _code(BACKTEST), flags=re.S).group(1)
+    cols = [line.split()[0].lower() for line in body.splitlines() if line.strip()]
+    return [c for c in cols if c != "primary"]
+
+
+def _documented_columns(table: str):
+    section = re.search(rf"^#### `MART\.{table.lower()}`\n(.*?)(?=^#### )", DATA_MODEL, flags=re.S | re.M).group(1)
+    return re.findall(r"^\| `(\w+)` \|", section, flags=re.M)
+
+
+@pytest.mark.parametrize("table", ["BACKTEST_EVENT", "EVENT_RETURN"])
+def test_data_model_documents_the_columns_11_builds(table):
+    # Tianrun's 11/24 review item 3: docs/data_model.md is the contract the app (CLO-83) and MCP (CLO-85)
+    # read, so its column list is the table 11 builds, same names, same order.
+    ddl = _ddl_columns(table)
+    assert len(ddl) > 15
+    assert _documented_columns(table) == ddl
+    section = re.search(rf"^#### `MART\.{table.lower()}`\n(.*?)(?=^#### )", DATA_MODEL, flags=re.S | re.M).group(1)
+    pk = re.search(r"PRIMARY KEY \(([^)]*)\)", _code(BACKTEST)[_code(BACKTEST).index(f"TABLE {table} ("):]).group(1)
+    assert f"**主键**：`({pk})`" in section
+
+
+def test_data_model_return_status_values_are_11s():
+    statuses = set(re.findall(r"THEN '(\w+)'", BACKTEST[BACKTEST.index("CREATE OR REPLACE TEMPORARY TABLE BT_EXIT AS"):
+                                                      BACKTEST.index("CREATE OR REPLACE TEMPORARY TABLE BT_EXIT_EFF")]))
+    statuses |= set(re.findall(r"ELSE '(\w+)' END AS return_status", BACKTEST))
+    assert statuses == {"ok", "truncated", "no_price_after_entry", "window_not_available"}
+    section = re.search(r"^#### `MART\.event_return`\n(.*?)(?=^#### )", DATA_MODEL, flags=re.S | re.M).group(1)
+    for status in statuses:
+        assert f"`{status}`" in section
+    assert "no_entry_price" not in section
