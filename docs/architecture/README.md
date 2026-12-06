@@ -32,6 +32,8 @@ PNG 用 docstring 里的 Chrome headless 命令，按 2 倍截 SVG。
 
 ## 组件和状态
 
+> 这张表、下面的线表和图都是 12/5 的状态（id_map 那行补到了 12/6）。之后变了的：Gold 12/5 晚发布过一次临时版（`gold/` 里有一个 run，Snowflake 里有 `STAGING.GOLD_13F_*`）；Cloud SQL → Snowflake 同步和 Streamlit app 12/6 上了 Cloud Run（同步手动触发，没开定时）；MART 12/5 晚重建了 32 季；OPS 最新一批对账是 12/6。图和这两张表没有跟着改（改状态就要重画图），现在的状态以主 README 的 "What runs where" 为准。
+
 | 组件 | 这一层做什么 | 状态 | 依据 |
 |---|---|---|---|
 | SEC EDGAR | 数据源：Form 3/4/5、13F、FSN 数据集，实时 Form 4 Atom feed；公共领域，免费 | —（外部） | `docs/data_sources.md` |
