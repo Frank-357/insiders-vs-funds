@@ -3,12 +3,13 @@ r"""Draw the Team 6 architecture diagram (dark isometric style) as SVG.
 Linear CLO-92 (the diagram) and CLO-113 (what each line carries). Standard library only.
 Run from the repo root.
 
-This draws v3.1 (12/6): the pipeline as it is on Dec 6. Same layout, colours and line
-numbers as v3; what changed is status: the Cloud SQL -> Snowflake sync (line 7) and the
-Streamlit app (line 14) run on Cloud Run, and 13F Bronze -> Silver -> Gold and the Gold
-publish (lines 10-12) ran once on Dec 5 (provisional; the official run from main is still
-to do). The app now has a small dashed "GCP · Cloud Run" box of its own, in the Google
-Cloud colour, so the boxes still say which cloud each part runs on. Every line has a
+This draws v3.2 (12/6, evening): the pipeline as it is on Dec 6 after the official Gold
+run. Same layout, colours and line numbers as v3 and v3.1. Changed from v3.1: 13F Gold is
+the official run from main (RUN_ID 20261206T191043Z, Dec 6; the Dec 5 run was provisional),
+and the full backtest (line 13) ran on it in Snowflake (code still in draft PR #56). As in
+v3.1, the Cloud SQL -> Snowflake sync (line 7) and the Streamlit app (line 14) run on Cloud
+Run, and the app has a small dashed "GCP · Cloud Run" box of its own, in the Google Cloud
+colour, so the boxes still say which cloud each part runs on. Every line has a
 number 1-15 and the script or job that moves the data; the full line table (data, format,
 batch or real time, frequency, which program, status) and the component table are in
 docs/architecture/README.md and use the same numbers. Colour = status, the same four in
@@ -18,15 +19,16 @@ Older versions are kept as they were shown:
   architecture_checkin.svg / .png  11/18 check-in, this script at commit 8b5071e
   architecture_v2.svg / .png       11/21-11/26, this script at commit c2944e6
   architecture_v3.svg / .png       12/5, this script at commit 6939343
+  architecture_v3_1.svg / .png     12/6 morning, this script at commit 5f55f1b
 
 SVG:
-    python3 docs/architecture/make_arch.py docs/architecture/architecture_v3_1.svg
+    python3 docs/architecture/make_arch.py docs/architecture/architecture_v3_2.svg
 
 PNG (3840x2160) is a headless Chrome screenshot of that SVG at 2x:
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
         --force-device-scale-factor=2 --window-size=1920,1080 \
-        --screenshot="$PWD/docs/architecture/architecture_v3_1.png" \
-        "file://$PWD/docs/architecture/architecture_v3_1.svg"
+        --screenshot="$PWD/docs/architecture/architecture_v3_2.png" \
+        "file://$PWD/docs/architecture/architecture_v3_2.svg"
 """
 import html
 import math
@@ -71,7 +73,7 @@ def plate(cx, cy, w, t, top, left, right, stroke, op=0.93):
 #   cloud   has run on the cloud service (Cloud Run, Cloud SQL, GCS, Databricks, Snowflake)
 #   paused  ran on the cloud, then stopped on purpose (the poller: Dec 1, ~5 h)
 #   local   runs only from a laptop so far (it may read or write cloud services)
-#   wip     code merged or in a PR, not run yet
+#   wip     code merged or in a PR, not run yet (a trial run on provisional data does not count)
 STATUS = {
     "cloud": ("RAN IN CLOUD", "#3ecf8e", "#113a32"),
     "paused": ("RAN · PAUSED", "#f2b33d", "#3a2d12"),
@@ -213,8 +215,8 @@ add(f'<rect width="{W}" height="{H}" fill="url(#dots)"/>')
 
 # ---------------------------------------------------------------- title + legend
 text(60, 78, "Insiders Sell, Funds Buy · Pipeline", 36, "#ffffff", "700")
-text(60, 114, "Status on Dec 6: sync and app on Cloud Run; 13F Gold ran once (provisional); "
-     "live poller paused; full backtest in progress.", 17.5, "#9aa4c0")
+text(60, 114, "Status on Dec 6: sync and app on Cloud Run; 13F Gold official run from main; "
+     "backtest ran on it; live poller paused.", 17.5, "#9aa4c0")
 # Legend: colour = status, on boxes, Cloud Run job dots and lines alike.
 for i, (k, (x, y)) in enumerate(zip(STATUS, [(1330, 62), (1600, 62), (1330, 100), (1600, 100)])):
     dash = f' stroke-dasharray="{LINE_DASH[k]}"' if LINE_DASH[k] else ""
@@ -241,7 +243,7 @@ link("M1555,272 L1578,300 L1578,680 L1512,698", "cloud")                     # 9
 link("M626,640 C760,690 990,740 1012,846", "cloud")                          # 10 staged/13f -> Bronze
 link("M962,866 C900,790 760,750 634,676", "cloud")                           # 11 Gold -> gold/
 link("M634,656 L1040,656 C1110,656 1150,712 1214,712", "cloud")               # 12 gold/ -> RAW/STAGING
-link("M1322,404 L1262,306", "wip")                                           # 13 MART -> backtest
+link("M1322,404 L1262,306", "cloud")                                         # 13 MART -> backtest
 link("M1510,450 C1590,446 1640,405 1706,392", "cloud")                       # 14 MART -> Streamlit
 link("M1505,466 C1600,490 1640,740 1708,758", "local")                       # 15 MART -> MCP
 
@@ -312,8 +314,8 @@ plate(1000, 915, 60, 9, "#aab4c6", "#7f899c", "#667083", "#dfe6f2", 0.7)
 plate(1000, 890, 60, 9, "#e0b84e", "#b08a2e", "#8c6d22", "#ffe08a", 0.75)
 text(920, 897, "Databricks · 13F lakehouse", 21, "#ffffff", "700", "end")
 text(920, 921, "Bronze raw Delta → Silver cleaned → Gold", 14.5, "#aab3cc", "400", "end")
-chip(920, 954, "cloud", "ran once on Dec 5 · provisional", anchor="end")
-text(920, 984, "official run from main still to do", 14, "#7f89a8", "400", "end")
+chip(920, 954, "cloud", "official run from main · Dec 6", anchor="end")
+text(920, 984, "Free Edition · RUN_ID 20261206T191043Z · rows MATCH", 14, "#7f89a8", "400", "end")
 
 # ---------------------------------------------------------------- Snowflake stack
 SX = 1367
@@ -326,13 +328,13 @@ for (y, name, sub, by) in [(690, "RAW", "rows as loaded", "loaded by 01, 04, 10 
     text(SX, y - 8, name, 21, "#151935", "800", "middle", 'letter-spacing="1.5"')
     text(SX, y + 12, sub, 13.5, "#20254a", "700", "middle")
     text(SX, y + 29, by, 12, "#2a3060", "600", "middle")
-# Backtest: 11_backtest.sql builds MART.BACKTEST_EVENT and MART.EVENT_RETURN, 12 reports the 2x2
-# (draft PR #56, not on main yet).
-add('<rect x="1150" y="212" width="190" height="92" rx="14" fill="#18224f" stroke="#9aa3b8" '
-    'stroke-width="1.6" stroke-dasharray="6 4"/>')
+# Backtest: 11_backtest.sql builds MART.BACKTEST_EVENT and MART.EVENT_RETURN, 12 reports the 2x2.
+# Ran in Snowflake on Dec 6 on the official Gold (CLO-72); the code is still in draft PR #56.
+add('<rect x="1150" y="212" width="190" height="92" rx="14" fill="#18224f" stroke="#3ecf8e" '
+    'stroke-width="1.6"/>')
 text(1245, 238, "Backtest 2018Q1–2025Q3", 14, "#ffffff", "700", "middle")
 text(1245, 259, "excess return by 2×2 cell", 12.5, "#aab3cc", "400", "middle")
-chip(1245, 288, "wip")
+chip(1245, 288, "cloud")
 # Marketplace prices: a Snowflake share; RAW.PRICE_SNAPSHOT copies the rows a run needs, with snapshot_date
 mx, my, mw, mh, mt = 1555, 240, 28, 14, 26
 poly([(mx - mw, my), (mx, my + mh), (mx, my + mh + mt), (mx - mw, my + mt)], "#1f4c73", "#5fd0ff", 1.2)
@@ -392,13 +394,14 @@ tag(1568, 330, 9, "04_price_snapshot.sql", "cloud", anchor="end")
 tag(958, 776, 10, "staged/13f → Bronze", "cloud", sub="spark/01 → 02 → 03")
 tag(938, 862, 11, "Gold Parquet: spark/04_publish_gold.py", "cloud", anchor="end")
 tag(905, 680, 12, "10_gold_publish.sql", "cloud", anchor="middle")
-tag(1272, 352, 13, "11_backtest → 12", "wip", sub="draft PR #56", anchor="end")
+tag(1272, 352, 13, "11_backtest → 12", "cloud", sub="Dec 6 · draft PR #56", anchor="end",
+    sub_end=True)
 tag(1512, 425, 14, "app/", "cloud")
 tag(1640, 600, 15, "mcp/server.py", "local", sub="AGENT role")
 
 # ---------------------------------------------------------------- footer
 add('<line x1="60" y1="1018" x2="1860" y2="1018" stroke="#2c3463" stroke-width="1"/>')
-text(60, 1050, "ADSP 31011 · Team 6 · v3.1, Dec 6 · lines 1–15 and status evidence: docs/architecture/README.md",
+text(60, 1050, "ADSP 31011 · Team 6 · v3.2, Dec 6 · lines 1–15 and status evidence: docs/architecture/README.md",
      15.5, "#7f89a8")
 text(1860, 1050, "GitHub: one repo · CI on every PR (ruff · pytest · gitleaks)", 15.5, "#7f89a8", "400", "end")
 
