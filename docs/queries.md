@@ -28,7 +28,7 @@ between queries in this file.
 | 1 | Which companies had insiders selling and funds buying in a quarter? | `snowflake/06_signal_quarter.sql:176-263` | as-of-event-date version filter, joint-filing dedupe, `PERCENT_RANK`, `PERCENTILE_CONT` written out, thresholds read from a VARIANT config | 0.1 s (reading the result table) | 0.2 MB |
 | 2 | Did each 2x2 cell beat SPY over 30 / 90 / 180 trading days? | `snowflake/08_checkin_result.sql:26-109` | `LATERAL FLATTEN` over the config's windows, trading-day arithmetic, price look-back and truncation, as-of benchmark price, `MEDIAN` / `STDDEV` | 2.0 s | 20.7 MB |
 | 3 | Which version of a Form 4 was current on a given day? | `snowflake/05_mart.sql:261-335` (MERGE: `:472`) | `FIRST_VALUE` / `LAG` / `LEAD` over amendment families, `COUNT_IF() OVER`, regex with negation for 10b5-1, SCD2 join on the public date, `MERGE` by natural key | 1.0 s | 669 MB |
-| 4 | How many funds held the company each quarter? (app timeline) | `app/queries.py:279-328` | SCD2 point-in-time security mapping, `COUNT(DISTINCT)` across share classes, `LISTAGG DISTINCT`, event date from the trading calendar | 0.5 s | 150 MB |
+| 4 | How many funds held the company each quarter? (app timeline) | `app/queries.py:337-393` | SCD2 point-in-time security mapping, `COUNT(DISTINCT)` across share classes, `LISTAGG DISTINCT`, event date from the trading calendar | 0.5 s | 150 MB |
 | 5 | What did a company's insiders do, by transaction code? (MCP tool) | `mcp/signal_tools.py:203-212` | current-version filter, grouped totals; clustering experiment on its filter column | 0.4 s | 646 MB |
 | 6 | Did the totals survive STAGING -> MART? | `snowflake/07_recon_checks.sql:161-250` (layer 8) | `FULL OUTER JOIN` of two aggregates, NULL side = DIFF, recomputing the 13F filing selection (`QUALIFY ROW_NUMBER`, `NOT EXISTS`), unit rule | 4.5 s | 4.0 GB |
 | 7 | Full backtest, 31 quarters at once | `snowflake/11_backtest.sql` on PR #56 (not on main) | `ASOF JOIN ... MATCH_CONDITION`, prices by CUSIP across ticker renames, percentiles `PARTITION BY quarter` | not run | not run |
@@ -172,7 +172,7 @@ micro-partitions, 180.8 MB, no clustering key (PR #78, section 2).
 **Question.** For one company, how many distinct 13F filers held its common stock at each quarter
 end, and when did that become public?
 
-**Where.** `app/queries.py:298-328` (`holders_sql`) with `_eligible_securities` at `:279-295`.
+**Where.** `app/queries.py:361-393` (`holders_sql`) with `_eligible_securities` at `:337-353`.
 Used by the company timeline page (CLO-82).
 
 **Techniques.**
@@ -181,7 +181,9 @@ Used by the company timeline page (CLO-82).
   to the company that id_map gave it in that quarter, not today.
 - All the company's eligible common share classes together, one count per fund:
   `COUNT(DISTINCT h.fund_cik)` (D10 v4 rule A); `LISTAGG(DISTINCT h.cusip, ', ')` shows which
-  CUSIPs were counted.
+  CUSIPs were counted. From `signals.yaml` v5 (`fund_buying.require_positive_shares`, CLO-119) only
+  rows with `shares > 0` count (`_positive_shares`, `:356-358`); the result below was run before the
+  app had this filter.
 - Public date = first trading day on or after quarter end + 45 days (`MIN(d.date)` over
   `DIM_DATE.is_trading_day`).
 
@@ -196,7 +198,7 @@ have no `security_sk` yet (05's header lists this simplification). The 32-quarte
 fills it after the re-run.
 
 **Checked.**
-- `holder_count_sql` (`app/queries.py:331-340`), a separate count the page compares against, gives
+- `holder_count_sql` (`app/queries.py:396-404`), a separate count the page compares against, gives
   5,320 for 2025Q3 (and 0 for 2025Q2).
 - By CUSIP: 037833100 (COM) 5,320 funds; 037833900 (title CALL) 2; 037833950 (title PUT) 2. The two
   option-like CUSIPs are category `unknown` and pass the eligibility regex, which does not list
