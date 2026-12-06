@@ -53,6 +53,8 @@ def make_backtest(G=31, firms=300, effect=0.0, shock_sd=0.10, noise_sd=0.30, see
                 cell = ("sell" if sellers[i] >= 3 else "nosell") + "_" + ("buy" if growth[i] > cut else "nobuy")
             ev.append({"ISSUER_CIK": cik, "QUARTER": q, "IN_UNIVERSE": bool(in_u[i]),
                        "N_INSIDER_SELLERS": int(sellers[i]), "HOLDER_GROWTH_PCT": growth[i],
+                       "IS_INSIDER_SELLING": bool(sellers[i] >= 3),
+                       "IS_FUND_BUYING": bool(growth[i] > cut) if in_u[i] else None,
                        "GROWTH_CUTOFF": cut if in_u[i] else None, "CELL": cell, "CONFIG_VERSION": 6})
             if not in_u[i]:
                 continue
@@ -318,3 +320,19 @@ def test_main_writes_the_three_files(tmp_path):
     assert "| A-C | 180d |" in md and "口径" in md and "v6" in md
     # the CIK column stayed a string with its leading zeros
     assert sig.read_export(tmp_path / "be.csv").issuer_cik.str.len().eq(10).all()
+
+
+def test_cells_agree_with_backtest_check():
+    """assign_cells and analysis/backtest_check.py (CLO-72) give the same cutoffs and cells."""
+    import backtest_check as bc
+
+    ev, _ = make_backtest(G=5, firms=200, seed=12)
+    assert len(bc.check_events(ev, 0.80)) == 0  # the synthetic events follow the rules
+    for p in (0.70, 0.80, 0.90):
+        ours = sig.assign_cells(ev, 3, p)
+        u = ev[sig._bool(ev.in_universe)]
+        for q, g in u.groupby("quarter"):
+            cut = bc.percentile_cont(g.holder_growth_pct.tolist(), p)
+            expected = [bc.cell(s >= 3, x > cut) for s, x in zip(g.n_insider_sellers, g.holder_growth_pct)]
+            got = ours.reindex(pd.MultiIndex.from_arrays([g.issuer_cik, g.quarter])).tolist()
+            assert got == expected, q
