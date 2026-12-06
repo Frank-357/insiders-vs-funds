@@ -30,9 +30,9 @@ A first one-quarter look (2025Q3 only, made for the check-in, not a conclusion) 
 
 ## Architecture
 
-![Architecture](docs/architecture/architecture_v3.png)
+![Architecture](docs/architecture/architecture_v3_1.png)
 
-This is v3, drawn from the state of `main` on 2026-12-05 ([SVG](docs/architecture/architecture_v3.svg); the box and line colors give each component's status on that day). Since then the Gold run has been published once (provisional) and the sync and the app have moved to Cloud Run; the table below is current. The earlier v2 (2026-11-21) is kept as [`architecture_v2.png`](docs/architecture/architecture_v2.png).
+This is v3.1, drawn from the state on 2026-12-06 ([SVG](docs/architecture/architecture_v3_1.svg); the box and line colors give each component's status on that day, and match the table below). The sync and the app run on Cloud Run (the sync by hand, with no schedule); 13F Bronze → Silver → Gold ran once on 2026-12-05 and was published, but that run is provisional and the official run from `main` is still to do. The earlier versions are kept: v3 (2026-12-05) as [`architecture_v3.png`](docs/architecture/architecture_v3.png), v2 (2026-11-21) as [`architecture_v2.png`](docs/architecture/architecture_v2.png).
 Each numbered line on the diagram (what flows, format, batch or live, which program) is explained in [`docs/architecture/README.md`](docs/architecture/README.md).
 
 ```
