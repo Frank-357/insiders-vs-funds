@@ -145,7 +145,8 @@ Each command's full options (all-history values, roles) are in the header of the
 
    ```bash
    scripts/run_snowflake.sh snowflake/01_raw_copy.sql -D "STAGED=@INSIDERS.RAW.GCS_RAW/staged" \
-     -D "FORM345_PERIODS=2025q3" -D "FORM13F_PERIODS=01sep2025-30nov2025" -D "ID_MAP_QUARTERS=2025Q3"
+     -D "FORM345_PERIODS=2025q3" -D "FORM13F_PERIODS=01sep2025-30nov2025" -D "ID_MAP_QUARTERS=2025Q3" \
+     -D "ID_MAP_EXPECTED=1"
    # with the Cloud SQL Auth Proxy running (docs/setup.md section 3):
    ./.venv/bin/python -m ingestion.sync.cloudsql_to_snowflake --connection "$SNOWFLAKE_DEFAULT_CONNECTION_NAME"
    scripts/run_snowflake.sh snowflake/02_staging.sql -D "FORM345_SOURCE=cloudsql"
