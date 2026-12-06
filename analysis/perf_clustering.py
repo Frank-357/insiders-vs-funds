@@ -27,7 +27,7 @@ import pandas as pd  # noqa: E402
 RUN_COLUMNS = {"query_name", "layout", "run", "start_time", "warehouse_size", "elapsed_ms", "execution_ms",
                "compilation_ms", "queued_ms", "partitions_scanned", "partitions_total", "scan_bytes"}
 QUERIES = [  # order and labels used on the slide
-    ("company", "One company's Form 4 lines (app / MCP, issuer_cik = ...)"),
+    ("company", "One company's Form 4 lines (MCP txn_summary_sql, issuer_cik = ...)"),
     ("quarter", "One quarter's insider-selling lines (06, quarter = ...)"),
 ]
 LAYOUTS = [
