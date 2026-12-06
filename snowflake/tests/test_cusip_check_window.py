@@ -66,19 +66,31 @@ def test_the_window_starts_at_the_first_fact_fund_holding_quarter():
     assert "FROM ID_MAP" in CHECKS[WINDOW] and "ID_MAP" not in CHECKS[REPORT]
 
 
-def _run(expr: str, submissions, infotable, id_map) -> int:
-    """One section 6 expression on SQLite. Dates are ISO text, which compares like DATE; TOTAL of the
-    0/1 condition plays COUNT_IF (both give 0 on no rows)."""
+class _CountIf:
+    """Snowflake COUNT_IF: the rows whose condition is TRUE, but NULL (not 0) when there are no rows
+    at all (checked on Snowflake 12/6). SQLite has no COUNT_IF, and its TOTAL / COUNT give 0 there."""
+    def __init__(self):
+        self.n = None
+
+    def step(self, cond):
+        self.n = (self.n or 0) + (cond == 1)
+
+    def finalize(self):
+        return self.n
+
+
+def _run(expr: str, submissions, infotable, id_map):
+    """One section 6 expression on SQLite. Dates are ISO text, which compares like DATE."""
     db = sqlite3.connect(":memory:")
     db.create_function("REGEXP_LIKE", 2, lambda s, p: None if s is None else int(re.fullmatch(p, s) is not None))
+    db.create_aggregate("COUNT_IF", 1, _CountIf)
     db.execute("CREATE TABLE FORM13F_SUBMISSION (ACCESSION_NUMBER TEXT, PERIODOFREPORT TEXT)")
     db.execute("CREATE TABLE FORM13F_INFOTABLE (ACCESSION_NUMBER TEXT, CUSIP TEXT)")
     db.execute("CREATE TABLE ID_MAP (cusip TEXT)")
     db.executemany("INSERT INTO FORM13F_SUBMISSION VALUES (?, ?)", submissions)
     db.executemany("INSERT INTO FORM13F_INFOTABLE VALUES (?, ?)", infotable)
     db.executemany("INSERT INTO ID_MAP VALUES (?)", [(c,) for c in id_map])
-    sql = "SELECT " + expr.replace("::DATE", "").replace("COUNT_IF(", "TOTAL(")
-    return int(db.execute(sql).fetchone()[0])
+    return db.execute("SELECT " + expr.replace("::DATE", "")).fetchone()[0]
 
 
 SUBMISSIONS = [("a2016q3", "2016-09-30"), ("a2017q3", "2017-09-30"), ("a2017q4", "2017-12-31"),
@@ -104,6 +116,18 @@ def test_on_the_12_5_shape_the_window_is_0_and_the_old_rows_are_reported():
     ([("a2017q3", "0378"), ("a2017q4", "0378")], ["0378"], 2, 1),
 ])
 def test_bad_cusips_from_2017q4_or_in_id_map_are_not_0(infotable, id_map, window, report):
+    args = (SUBMISSIONS, infotable, id_map)
+    assert _run(CHECKS[WINDOW], *args) == window
+    assert _run(CHECKS[REPORT], *args) == report
+
+
+@pytest.mark.parametrize("infotable, id_map, window, report", [
+    ([("a2025q3", GOOD)], [GOOD], 0, 0),                  # check-in: no 13F before 2017Q4
+    ([("a2016q3", "0378")], ["0378331"], 1, 1),           # no 13F from 2017Q4: ID_MAP still counted
+    ([], [], 0, 0),                                       # nothing staged
+])
+def test_no_rows_on_one_side_gives_0_not_null(infotable, id_map, window, report):
+    # COUNT_IF over no rows is NULL in Snowflake, so each count needs COALESCE(..., 0).
     args = (SUBMISSIONS, infotable, id_map)
     assert _run(CHECKS[WINDOW], *args) == window
     assert _run(CHECKS[REPORT], *args) == report

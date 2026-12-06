@@ -685,15 +685,18 @@ UNION ALL SELECT 'CIK not 10 digits (FILING, FILING_OWNER, FORM13F_SUBMISSION, I
 --     (8 characters 149,965, 7 characters 30,375, 1-6 characters 4,966; none NULL, all upper case),
 --     the latest in report quarter 2016Q3. They are not in the 32 quarters (2017Q4-2025Q3), so
 --     FACT_FUND_HOLDING never reads them. The same 12/5 count from 2017Q4 on was 0 (of 93,060,173 rows).
+--   COALESCE(..., 0): in Snowflake COUNT_IF over no rows is NULL, not 0 (checked 12/6). Without it a
+--     run with no 13F before 2017Q4 (check-in) would print NULL here, and an empty window would turn
+--     the ID_MAP count into NULL too.
 UNION ALL SELECT 'CUSIP not 9 upper-case characters (FORM13F_INFOTABLE 2017Q4 on, ID_MAP)',
-  (SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
-   FROM FORM13F_INFOTABLE i LEFT JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
-   WHERE COALESCE(s.PERIODOFREPORT >= '2017-10-01'::DATE, TRUE))
-  + (SELECT COUNT_IF(NOT REGEXP_LIKE(cusip, '[0-9A-Z]{9}')) FROM ID_MAP)
+  COALESCE((SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
+            FROM FORM13F_INFOTABLE i LEFT JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
+            WHERE COALESCE(s.PERIODOFREPORT >= '2017-10-01'::DATE, TRUE)), 0)
+  + COALESCE((SELECT COUNT_IF(NOT REGEXP_LIKE(cusip, '[0-9A-Z]{9}')) FROM ID_MAP), 0)
 UNION ALL SELECT 'CUSIP not 9 upper-case characters (FORM13F_INFOTABLE before 2017Q4), report only',
-  (SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
-   FROM FORM13F_INFOTABLE i JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
-   WHERE s.PERIODOFREPORT < '2017-10-01'::DATE)
+  COALESCE((SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
+            FROM FORM13F_INFOTABLE i JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
+            WHERE s.PERIODOFREPORT < '2017-10-01'::DATE), 0)
 UNION ALL SELECT 'TRANSACTION_LINE acquired_disposed not A/D', COUNT_IF(acquired_disposed NOT IN ('A', 'D')) FROM TRANSACTION_LINE
 UNION ALL SELECT 'TRANSACTION_LINE direct_indirect not D/I', COUNT_IF(direct_indirect NOT IN ('D', 'I')) FROM TRANSACTION_LINE
 UNION ALL SELECT 'TRANSACTION_LINE holding with a code', COUNT_IF(is_holding AND transaction_code IS NOT NULL) FROM TRANSACTION_LINE
