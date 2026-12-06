@@ -152,13 +152,15 @@ st.dataframe(
         "covered_when": st.column_config.TextColumn("Covered when"),
     },
 )
-st.caption(
+st.caption(   # the {QUARTER} sentence assumes it was filed from 2023-01-03 on (the test checks QUARTER >= 2023Q1)
     "13F holding value tied to an issuer CIK (USD): a known data issue (CLO-118, not fixed). 13F `VALUE` is "
-    "not an exact dollar amount: SEC switched it from thousands of dollars to dollars for filings from 2023-01-03 and "
-    "`snowflake/05_mart.sql` converts by filing date, but some filers did not follow the rule, in both directions: "
-    "some filings from 2023-01-03 on still report thousands, and some earlier filings already reported dollars "
-    "and get multiplied by 1,000 again. So this value-weighted share is only indicative. The other three rows "
-    "count holdings, CUSIPs and issuers, not value, and are not affected. "
+    "not an exact dollar amount. SEC switched it from thousands of dollars to dollars for filings from 2023-01-03, "
+    "and `snowflake/05_mart.sql` converts by filing date, but some filers did not follow the rule. "
+    f"All {QUARTER} filings came after the switch, so the issue here is filings that still report thousands: "
+    "their value_usd is about 1,000 times too small (for some, the share count may be 1,000 times too large "
+    "instead). Filings before 2023-01-03 (not in this quarter) can be off the other way: some already reported "
+    "dollars and get multiplied by 1,000 again. So this value-weighted share is only indicative. The other three "
+    "rows count holdings, CUSIPs and issuers, not value, and are not affected. "
     "Numbers: `docs/data_sources.md`, section 2 (13F), known issues."
 )
 

@@ -154,8 +154,12 @@ def test_value_weighted_row_carries_the_13f_value_unit_caveat(monkeypatch):
     assert "see the note below the table" in coverage.at[value_row, "one_row"]
     assert not coverage.drop(index=value_row)["one_row"].str.contains("not an exact dollar amount").any()
     (note,) = [c.value for c in at.caption if c.value.startswith(value_row + ":")]
-    assert "CLO-118" in note and "in both directions" in note
-    assert "only indicative" in note and "`docs/data_sources.md`, section 2 (13F)" in note
+    assert "CLO-118" in note and "only indicative" in note
+    # The page's quarter is filed after the 2023-01-03 switch, so the note names that direction for it.
+    assert QUARTER >= "2023Q1", "the note says all of QUARTER's filings came after the 2023-01-03 switch"
+    assert f"All {QUARTER} filings came after the switch" in note and "about 1,000 times too small" in note
+    assert "(not in this quarter)" in note
+    assert "`docs/data_sources.md`, section 2 (13F)" in note
     # The note sits between the coverage table and the category table.
     captions = [c.value for c in at.caption]
     assert captions.index(note) == captions.index(next(c for c in captions if c.startswith("The quarter's 13F CUSIPs"))) - 1
