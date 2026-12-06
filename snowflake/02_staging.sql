@@ -654,7 +654,8 @@ SELECT * FROM INSIDERS.OPS.RECON_STAGING_ROWS ORDER BY source, period, sec_table
 
 
 -- =====================================================================
--- 6. Keys and the Cloud SQL CHECK rules (Snowflake does not enforce either). Expect 0 everywhere.
+-- 6. Keys and the Cloud SQL CHECK rules (Snowflake does not enforce either). Expect 0 everywhere,
+--    except the one row whose name ends in "report only" (CUSIP before 2017Q4, see below).
 -- =====================================================================
 SELECT 'FILING duplicate accession' AS check_name, COUNT(*) - COUNT(DISTINCT accession) AS n_bad FROM FILING
 UNION ALL SELECT 'FILING_OWNER duplicate (accession, owner_cik)', COUNT(*) - COUNT(DISTINCT accession, owner_cik) FROM FILING_OWNER
@@ -672,9 +673,27 @@ UNION ALL SELECT 'CIK not 10 digits (FILING, FILING_OWNER, FORM13F_SUBMISSION, I
   + (SELECT COUNT_IF(NOT REGEXP_LIKE(owner_cik, '[0-9]{10}')) FROM FILING_OWNER)
   + (SELECT COUNT_IF(NOT REGEXP_LIKE(CIK, '[0-9]{10}')) FROM FORM13F_SUBMISSION)
   + (SELECT COUNT_IF(NOT REGEXP_LIKE(cik, '[0-9]{10}')) FROM ID_MAP)
-UNION ALL SELECT 'CUSIP not 9 upper-case characters (FORM13F_INFOTABLE, ID_MAP)',
-  (SELECT COUNT_IF(NOT REGEXP_LIKE(CUSIP, '[0-9A-Z]{9}')) FROM FORM13F_INFOTABLE)
+-- CUSIP, split by the 13F report quarter (FORM13F_SUBMISSION.PERIODOFREPORT, the column 05 picks
+-- FACT_FUND_HOLDING's quarters by). The two rows add up to every bad CUSIP in FORM13F_INFOTABLE and ID_MAP.
+--   2017Q4 on, and ID_MAP: expect 0. 2017Q4 is the first of the 32 all-history HOLDING_QUARTERS
+--     (05_mart.sql header; config/signals.yaml backtest.first_quarter 2018Q1 needs the quarter before).
+--     It is written here because 02 runs before 05 and does not take HOLDING_QUARTERS;
+--     snowflake/tests/test_cusip_check_window.py checks the two agree. A row whose accession is not in
+--     FORM13F_SUBMISSION is counted here too, so it cannot fall out of both rows.
+--   Before 2017Q4: report only, not expected to be 0 (CLO-72, Frank 12/5). In the raw SEC 13F the
+--     CUSIP of these rows has the wrong length: 185,306 rows measured 12/5 on the 54 staged periods
+--     (8 characters 149,965, 7 characters 30,375, 1-6 characters 4,966; none NULL, all upper case),
+--     the latest in report quarter 2016Q3. They are not in the 32 quarters (2017Q4-2025Q3), so
+--     FACT_FUND_HOLDING never reads them. The same 12/5 count from 2017Q4 on was 0 (of 93,060,173 rows).
+UNION ALL SELECT 'CUSIP not 9 upper-case characters (FORM13F_INFOTABLE 2017Q4 on, ID_MAP)',
+  (SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
+   FROM FORM13F_INFOTABLE i LEFT JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
+   WHERE COALESCE(s.PERIODOFREPORT >= '2017-10-01'::DATE, TRUE))
   + (SELECT COUNT_IF(NOT REGEXP_LIKE(cusip, '[0-9A-Z]{9}')) FROM ID_MAP)
+UNION ALL SELECT 'CUSIP not 9 upper-case characters (FORM13F_INFOTABLE before 2017Q4), report only',
+  (SELECT COUNT_IF(NOT REGEXP_LIKE(i.CUSIP, '[0-9A-Z]{9}'))
+   FROM FORM13F_INFOTABLE i JOIN FORM13F_SUBMISSION s USING (ACCESSION_NUMBER)
+   WHERE s.PERIODOFREPORT < '2017-10-01'::DATE)
 UNION ALL SELECT 'TRANSACTION_LINE acquired_disposed not A/D', COUNT_IF(acquired_disposed NOT IN ('A', 'D')) FROM TRANSACTION_LINE
 UNION ALL SELECT 'TRANSACTION_LINE direct_indirect not D/I', COUNT_IF(direct_indirect NOT IN ('D', 'I')) FROM TRANSACTION_LINE
 UNION ALL SELECT 'TRANSACTION_LINE holding with a code', COUNT_IF(is_holding AND transaction_code IS NOT NULL) FROM TRANSACTION_LINE
