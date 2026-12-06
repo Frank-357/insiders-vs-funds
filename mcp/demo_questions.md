@@ -30,7 +30,7 @@ MCP 演示（Linear CLO-17）用的 5 个问题。每个问题写了：问题原
 |---|---|
 | CLO-118：部分 2025 年 13F 的 `value_usd` 小了 1000 倍 | 第 4 题的 Berkshire 不受影响：GOOGL 持仓的 `value_usd / shares` = 243.10 美元，价格表 2025-09-30 的 `close_raw_usd` 是 242.51 美元，量级一致。别的机构的金额没核对，演示时不要拿金额排名 |
 | CLO-119：0 股的占位申报 | Berkshire 两季 0 股的行都是 0。第 4 题比持仓的 SQL 两季都只取 `shares > 0` 的行（和 signals.yaml v5 数持有机构的口径一样），换成会报占位申报的机构，也不会凭空多出"新买""清仓" |
-| CLO-117（#80）：05 按多季 id_map 重跑以后，只有最新一季 id_map 里的 CUSIP 有 `is_current` 的版本 | 第 4 题不再用 `is_current` 接 `DIM_SECURITY`：持仓行有 `security_sk` 就接它指向的版本（这一季该用的那一版），没有的（id_map 没加载那一季，现在 2025Q2 的 41 行都是这样）接这只 CUSIP 最新的版本 |
+| CLO-117（#80）：05 按多季 id_map 重跑以后，只有最新一季 id_map 里的 CUSIP 有 `is_current` 的版本 | 第 4 题不再用 `is_current` 接 `DIM_SECURITY`，改成按持仓行的 `security_sk` 接（这一季该用的那一版）。现在 2025Q2 的 41 行 `security_sk` 都是 NULL（id_map 只有 2025Q3），清仓的 DHI 名字要等 05 按 32 季重跑后才有 |
 | CLO-69：201 行交易日期是错的 | 201 行里，第 5 题那一周申报的有 0 行，HOOD 和 GETY 的也是 0 行（`clo69` 那条 SQL，06:59:39 UTC） |
 
 ```sql
@@ -291,13 +291,11 @@ WITH q3 AS (
          q2.value_usd AS value_usd_2025q2, q3.value_usd AS value_usd_2025q3
   FROM q3 FULL OUTER JOIN q2 ON q2.cusip = q3.cusip
 ), named AS (
-  -- the version the holding row points to (security_sk); a row from a quarter id_map has no version
-  -- for (security_sk is NULL) gets the CUSIP's latest version instead
+  -- the version the holding row points to: 05 links each 13F row to the DIM_SECURITY version valid on
+  -- the quarter's period end (security_sk), so no is_current is needed
   SELECT c.*, s.ticker, s.name_13f, s.title_13f
   FROM c
-  LEFT JOIN INSIDERS.MART.DIM_SECURITY s ON s.cusip = c.cusip
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY c.cusip
-                             ORDER BY IFF(s.security_sk = c.security_sk, 0, 1), s.valid_from DESC) = 1
+  LEFT JOIN INSIDERS.MART.DIM_SECURITY s ON s.security_sk = c.security_sk
 )
 SELECT change, cusip, ticker, name_13f, title_13f,
        shares_2025q2, shares_2025q3, value_usd_2025q2, value_usd_2025q3,
@@ -306,7 +304,7 @@ FROM named
 ORDER BY change, cusip
 ```
 
-为什么不用 `DIM_SECURITY.is_current` 接名字：CLO-117（#80）以后，只有最新一季 id_map 里的 CUSIP 有当前版本；不在最新一季 id_map 里的 CUSIP（没人持有了，或者持有的机构不到 2 家）一个当前版本都没有，`is_current` 一接，`ticker`、`name_13f` 就成了 NULL。持仓行的 `security_sk` 指向这一季该用的那一版；id_map 没加载的季度（现在的 2025Q2）`security_sk` 是 NULL，就退回这只 CUSIP 最新的版本。两季都只取 `shares > 0` 的行：0 股的占位行不算持有（CLO-119，signals.yaml v5）。
+为什么不用 `DIM_SECURITY.is_current` 接名字：CLO-117（#80）以后，只有最新一季 id_map 里的 CUSIP 有当前版本；不在最新一季 id_map 里的 CUSIP（没人持有了，或者持有的机构不到 2 家）一个当前版本都没有，`is_current` 一接，`ticker`、`name_13f` 就成了 NULL。持仓行的 `security_sk` 是 05 按季度末那天有效的版本接的，指向这一季该用的那一版，所以按它接。现在 MART 的 id_map 只有 2025Q3，2025Q2 的持仓行 `security_sk` 都是 NULL：只在 2025Q2 出现的 CUSIP（清仓的 DHI）今天跑这条 SQL，`ticker`、`name_13f` 是空的；32 季 id_map 加载、05 重跑以后才会接上（未验证，12/8 数据冻结后用 AGENT 重核）。两季都只取 `shares > 0` 的行：0 股的占位行不算持有（CLO-119，signals.yaml v5）。
 
 **核对 SQL**：用 `EXCEPT` 比两个季度的 CUSIP 集合，再核对两季的合计，并用隐含价格检查金额单位（CLO-118）：
 
@@ -359,7 +357,7 @@ WHERE h.fund_cik = '0001067983' AND h.quarter = '2025Q3' AND h.cusip = '02079K30
 
   工具那 42 行按季度加起来，行数和金额与这张表一样。这两个合计假设 Berkshire 每一行的金额单位都一样，只用 GOOGL 一行验过单位（下一条）；CLO-118 写明 2025 年部分 13F 的 `value_usd` 小了 1000 倍，`value_usd` 不能当准确金额用（`docs/gold_13f_fund_buying.md`），演示时金额只说量级。
 - 隐含价格的 SQL 返回 1 行：GOOGL 持仓 4,338,397,121 / 17,846,142 = 243.10 美元。价格表 2025-09-30 的 `close_raw_usd` 是 242.51 美元，所以金额单位是美元，不是千美元。
-- 12/6 00:07–00:10 UTC（TRANSFORMER，MART 还没按 #80 重跑 05）按改过的 SQL 重跑：比持仓的 SQL 42 行，和改之前的写法逐行一样；`EXCEPT`、合计、隐含价格三条的结果也和上面一样。另外在查询里把 GOOGL、DHI 两只 CUSIP 改成"没有当前版本"（模拟 #80 之后它们不在最新一季 id_map 里）：旧写法这两行的 `ticker`、`name_13f` 都是 NULL，隐含价格那条返回 0 行；新写法照样是 GOOGL / ALPHABET INC、DHI / D R HORTON INC，隐含价格返回 1 行。
+- 12/6 00:18–00:20 UTC（TRANSFORMER，MART 还没按 #80 和 32 季 id_map 重跑 05）按改过的 SQL 重跑：比持仓的 SQL 42 行，五组还是新买 1、清仓 1、加仓 6、减仓 5、不变 29，新买那行是 GOOGL / ALPHABET INC。清仓的 DHI 那行 `ticker`、`name_13f` 是 NULL：它只在 2025Q2 出现，而现在 2025Q2 的持仓行没有 `security_sk`（id_map 只有 2025Q3）。另有一行 Liberty Media（531229854）`ticker` 是 NULL，是 `DIM_SECURITY` 那一版本来就没有 ticker（`name_13f` 是 LIBERTY MEDIA CORP DEL），和接法无关。`EXCEPT` 2 行、合计 2 行和上面一样，隐含价格 1 行（243.10 对 242.51）。32 季 id_map 加载、05 重跑以后，DHI 那行应该接上 2025-06-30 有效的版本（未验证），12/8 数据冻结后用 AGENT 重核时确认。
 
 **注意点**：
 
