@@ -1,33 +1,67 @@
-"""CLO-80 · Flagged companies this quarter: insiders selling while funds are buying (cell A).
+"""CLO-80 / CLO-83 · Flagged companies in a quarter: insiders selling while funds are buying (cell A).
 
 Run from the repo root:  streamlit run app/streamlit_app.py   (setup: app/README.md)
-Reads MART.SIGNAL_COMPANY_QUARTER (snowflake/06_signal_quarter.sql) and MART.DIM_COMPANY.
+Reads MART.SIGNAL_EVENT_V (snowflake/13_signal_event_view.sql) and MART.DIM_COMPANY.
 """
 
+import pandas as pd
 import streamlit as st
 
 import db
 from check import Check, render_check_expander
-from queries import QUARTER, flagged_companies_sql, flagged_count_sql, universe_count_sql
+from queries import (
+    CELLS,
+    cell_counts_sql,
+    default_quarter,
+    flagged_companies_sql,
+    flagged_count_sql,
+    quarters_sql,
+    universe_count_sql,
+)
 
 st.set_page_config(page_title="Insiders vs. funds", layout="wide")
 
-st.title(f"Flagged companies · {QUARTER}")
+quarters = list(db.run_query(quarters_sql())["quarter"])
+if not quarters:
+    st.warning("MART.SIGNAL_EVENT_V has no rows: no quarter to show.")
+    st.stop()
+quarter = st.sidebar.selectbox("Quarter", options=quarters, index=quarters.index(default_quarter(quarters)))
+
+st.title(f"Flagged companies · {quarter}")
 st.caption(
     "Insiders are selling while funds are buying: cell A of the 2×2 (`cell = 'sell_buy'`), "
     "companies in the universe only. Rules: docs/signal_spec.md; thresholds: config/signals.yaml."
 )
 
-table_sql = flagged_companies_sql(QUARTER)
-count_sql = flagged_count_sql(QUARTER)
-universe_sql = universe_count_sql(QUARTER)
+table_sql = flagged_companies_sql(quarter)
+count_sql = flagged_count_sql(quarter)
+universe_sql = universe_count_sql(quarter)
+cells_sql = cell_counts_sql(quarter)
 
 flagged = db.run_query(table_sql)
 n_universe = int(db.run_query(universe_sql).iloc[0, 0])
+cells = db.run_query(cells_sql)
+cell_counts = dict(zip(cells["cell"], cells["n_companies"]))
+two_by_two = pd.DataFrame(
+    {
+        label: [int(cell_counts.get(CELLS[(selling, buying)], 0)) for selling in (True, False)]
+        for label, buying in (("Funds buying", True), ("Funds not buying", False))
+    },
+    index=["Insiders selling", "Insiders not selling"],
+)
 
 col_flagged, col_universe = st.columns(2)
 col_flagged.metric("Flagged companies", f"{len(flagged):,}")
 col_universe.metric("Companies in the universe", f"{n_universe:,}")
+
+st.subheader("The 2×2: companies in the universe per cell")
+st.table(two_by_two)
+st.caption(
+    "Cells A (top left: the flagged companies below), B, C and D of docs/signal_spec.md section 6. "
+    "Insiders selling: at least insider_selling.min_distinct_people officers or directors sold in the "
+    "quarter; funds buying: 13F holder growth above the quarter's fund_buying.growth_percentile "
+    "(config/signals.yaml, the version in config_version)."
+)
 
 event_dates = ", ".join(sorted({str(d) for d in flagged["event_date"]}))
 versions = ", ".join(sorted({str(v) for v in flagged["config_version"]}))
@@ -58,12 +92,13 @@ st.dataframe(
     },
 )
 
+n_flagged_sql = int(db.run_query(count_sql).iloc[0, 0])
 render_check_expander([
     Check(
         label="Flagged companies = rows in the table above",
         page_value=len(flagged),
         sql=count_sql,
-        sql_value=int(db.run_query(count_sql).iloc[0, 0]),
+        sql_value=n_flagged_sql,
     ),
     Check(
         label="Companies in the universe (the metric is this query's result)",
@@ -71,7 +106,20 @@ render_check_expander([
         sql=universe_sql,
         sql_value=n_universe,
     ),
+    Check(
+        label="Cell A of the 2×2 (top left) = flagged companies",
+        page_value=int(two_by_two.loc["Insiders selling", "Funds buying"]),
+        sql=count_sql,
+        sql_value=n_flagged_sql,
+    ),
+    Check(
+        label="The 2×2's four cells add up to the companies in the universe",
+        page_value=int(two_by_two.to_numpy().sum()),
+        sql=universe_sql,
+        sql_value=n_universe,
+    ),
 ])
 
-with st.expander("SQL behind the table"):
+with st.expander("SQL behind the table and the 2×2"):
     st.code(table_sql, language="sql")
+    st.code(cells_sql, language="sql")

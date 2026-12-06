@@ -1,25 +1,30 @@
-# Streamlit app (CLO-80, CLO-82)
+# Streamlit app (CLO-80, CLO-82, CLO-83)
 
 Two pages:
 
-* **Flagged companies this quarter** (`streamlit_app.py`, CLO-80): the companies where insiders are
-  selling while funds are buying (cell A of the 2×2, `cell = 'sell_buy'`), from
-  `MART.SIGNAL_COMPANY_QUARTER WHERE quarter = '2025Q3' AND in_universe`. Company names come from
-  `MART.DIM_COMPANY` (the version valid on the event date).
+* **Flagged companies** (`streamlit_app.py`, CLO-80 / CLO-83): pick a quarter in the sidebar (it opens on
+  2025Q3, or on the newest quarter if 2025Q3 is not there) and see the 2×2 (companies in the universe per
+  cell: insiders selling or not × funds buying or not) and the companies where insiders are selling while
+  funds are buying (cell A, `cell = 'sell_buy'`). Everything comes from `MART.SIGNAL_EVENT_V`
+  (`snowflake/13_signal_event_view.sql`, `WHERE quarter = ... AND in_universe`): today the view is over
+  `MART.SIGNAL_COMPANY_QUARTER` (2025Q3 only); after the full backtest it is repointed at
+  `MART.BACKTEST_EVENT` (every quarter) with the same columns, and the page needs no change. Company names
+  come from `MART.DIM_COMPANY` (the version valid on the event date).
 * **Company timeline** (`pages/1_Company_timeline.py`, CLO-82): pick a ticker (AMZN by default) and see
   the company's insider sales, the number of 13F funds holding it and its stock price on one shared time
   axis. Form 4 sales sit on the original filing date, with shares and value from the latest version,
   which a later 4/A may have changed or added (the tooltip and the table mark those lines as corrected
   later); a quarter's 13F holder count sits on its 13F deadline (quarter end + 45 days, next trading
   day; only filings made by then count). Sales are Form 4 Table I code `S` by officers and directors, 10b5-1 sales shown
-  apart; holders are distinct 13F filers over the company's eligible common CUSIPs, tied to the company
+  apart; holders are distinct 13F filers over the company's eligible common CUSIPs (only lines with more than 0
+  shares, `fund_buying.require_positive_shares` in signals.yaml v5), tied to the company
   by the id_map version valid at the quarter end (`FACT_FUND_HOLDING.security_sk`). The rules are read
   from `config/signals.yaml` (the AGENT role cannot read `OPS.SIGNAL_CONFIG`), so `config/` has to ship
   with the app.
 
 | File | What it does |
 |---|---|
-| `streamlit_app.py` | The flagged-companies page (the app's entry point) |
+| `streamlit_app.py` | The flagged-companies page with the quarter picker and the 2×2 (the app's entry point) |
 | `pages/1_Company_timeline.py` | The company timeline page |
 | `db.py` | The only place that talks to Snowflake: `run_query(sql)` over `st.connection("snowflake")` |
 | `queries.py` | The SQL; no Streamlit import, tested without a connection |

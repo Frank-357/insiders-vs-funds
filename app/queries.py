@@ -1,4 +1,4 @@
-"""SQL behind the app's pages (CLO-80, CLO-82). No Streamlit import, so it is tested without a connection.
+"""SQL behind the app's pages (CLO-80, CLO-82, CLO-83). No Streamlit import, so it is tested without a connection.
 
 The quarter (and on the timeline page the ticker, CIK and CUSIP) is written into the SQL as a
 literal (after a format check) instead of a bind parameter, so the SQL shown in a Check expander is
@@ -11,13 +11,25 @@ from pathlib import Path
 
 import yaml
 
-# Check-in quarter (Linear CLO-24 / CLO-60). MART.SIGNAL_COMPANY_QUARTER only has this quarter so far.
+# Check-in quarter (Linear CLO-24 / CLO-60). The flagged-companies page opens on it when the signal
+# view has it, otherwise on the view's latest quarter.
 QUARTER = "2025Q3"
 
 # Cell A of the 2x2: insiders selling while funds are buying (docs/signal_spec.md, data_model.md).
 FLAGGED_CELL = "sell_buy"
 
-SIGNAL_TABLE = "INSIDERS.MART.SIGNAL_COMPANY_QUARTER"
+# The 2x2 (docs/signal_spec.md section 6): (insiders selling?, funds buying?) -> cell value in the view.
+CELLS = {
+    (True, True): "sell_buy",        # A
+    (True, False): "sell_nobuy",     # B
+    (False, True): "nosell_buy",     # C
+    (False, False): "nosell_nobuy",  # D
+}
+
+# The app reads signal events only through this view (snowflake/13_signal_event_view.sql, Linear CLO-65
+# item 7): today it is MART.SIGNAL_COMPANY_QUARTER (2025Q3), after the full backtest MART.BACKTEST_EVENT
+# (every quarter); the columns stay the same, so the pages do not change.
+SIGNAL_VIEW = "INSIDERS.MART.SIGNAL_EVENT_V"
 COMPANY_TABLE = "INSIDERS.MART.DIM_COMPANY"
 
 _QUARTER_RE = re.compile(r"\d{4}Q[1-4]")
@@ -27,6 +39,21 @@ def _quarter_literal(quarter: str) -> str:
     if not isinstance(quarter, str) or not _QUARTER_RE.fullmatch(quarter):
         raise ValueError(f"quarter must look like 2025Q3, got {quarter!r}")
     return f"'{quarter}'"
+
+
+def quarters_sql() -> str:
+    """The quarters the signal view has, newest first (the page's quarter picker)."""
+    return f"""SELECT DISTINCT quarter
+FROM {SIGNAL_VIEW}
+ORDER BY quarter DESC"""
+
+
+def default_quarter(quarters) -> str | None:
+    """QUARTER when the view has it, otherwise the newest quarter; None when the view is empty."""
+    quarters = list(quarters)
+    if QUARTER in quarters:
+        return QUARTER
+    return max(quarters) if quarters else None
 
 
 def flagged_companies_sql(quarter: str) -> str:
@@ -47,7 +74,7 @@ def flagged_companies_sql(quarter: str) -> str:
        s.holder_growth_pctile,
        s.event_date,
        s.config_version
-FROM {SIGNAL_TABLE} s
+FROM {SIGNAL_VIEW} s
 LEFT JOIN {COMPANY_TABLE} c
   ON c.cik = s.issuer_cik
  AND s.event_date >= c.valid_from AND s.event_date < c.valid_to
@@ -61,7 +88,7 @@ def flagged_count_sql(quarter: str) -> str:
     """Number of flagged companies, counted in SQL (checks the row count of the page's table)."""
     q = _quarter_literal(quarter)
     return f"""SELECT COUNT(*) AS n_flagged
-FROM {SIGNAL_TABLE}
+FROM {SIGNAL_VIEW}
 WHERE quarter = {q}
   AND in_universe
   AND cell = '{FLAGGED_CELL}'"""
@@ -71,9 +98,21 @@ def universe_count_sql(quarter: str) -> str:
     """Number of companies in the quarter's universe."""
     q = _quarter_literal(quarter)
     return f"""SELECT COUNT(*) AS n_universe
-FROM {SIGNAL_TABLE}
+FROM {SIGNAL_VIEW}
 WHERE quarter = {q}
   AND in_universe"""
+
+
+def cell_counts_sql(quarter: str) -> str:
+    """The 2x2 of the quarter: in-universe companies per cell (the four counts add up to the universe)."""
+    q = _quarter_literal(quarter)
+    return f"""SELECT cell,
+       COUNT(*) AS n_companies
+FROM {SIGNAL_VIEW}
+WHERE quarter = {q}
+  AND in_universe
+GROUP BY cell
+ORDER BY cell"""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -122,6 +161,7 @@ class TimelineRules:
     include_unknown_if_mapped: bool       # universe.include_unknown_if_mapped
     require_cusip_check_digit: bool       # universe.require_cusip_check_digit
     disclosure_lag_days: int              # fund_buying.disclosure_lag_days
+    require_positive_shares: bool         # fund_buying.require_positive_shares (v5, CLO-119)
 
     @classmethod
     def from_config(cls, config: dict) -> "TimelineRules":
@@ -134,7 +174,25 @@ class TimelineRules:
             include_unknown_if_mapped=bool(universe["include_unknown_if_mapped"]),
             require_cusip_check_digit=bool(universe["require_cusip_check_digit"]),
             disclosure_lag_days=int(fund["disclosure_lag_days"]),
+            require_positive_shares=_require_positive_shares(config),
         )
+
+
+def _require_positive_shares(config: dict) -> bool:
+    """fund_buying.require_positive_shares, read the way docs/signal_spec.md 3.2 says (as 06's -20007 check).
+
+    Version 4 or earlier may leave it out: read as false (the old rule, 0-share rows count). From
+    version 5 it is required. Present but not a boolean ('true', 1, null) is an error in any version.
+    """
+    fund = config["fund_buying"]
+    if "require_positive_shares" not in fund:
+        if int(config["version"]) <= 4:
+            return False
+        raise ValueError("fund_buying.require_positive_shares is required from signals.yaml version 5")
+    value = fund["require_positive_shares"]
+    if not isinstance(value, bool):
+        raise ValueError(f"fund_buying.require_positive_shares must be true or false, got {value!r}")
+    return value
 
 
 def normalize_ticker(raw) -> str:
@@ -295,14 +353,21 @@ def _eligible_securities(cik: str, rules: TimelineRules) -> str:
   AND {category}{check_digit}"""
 
 
+def _positive_shares(rules: TimelineRules, keyword: str) -> str:
+    """With fund_buying.require_positive_shares (v5), a 13F row with 0 shares is not a holder (spec 3.2)."""
+    return f"\n  {keyword} h.shares > 0" if rules.require_positive_shares else ""
+
+
 def holders_sql(cik: str, rules: TimelineRules) -> str:
     """One row per quarter: distinct 13F filers holding the company's eligible common stock.
 
     Spec 3.2 / D10 v4 rule A: all eligible CUSIPs of the company together, one count per fund CIK.
-    FACT_FUND_HOLDING already keeps only filings made by the quarter's 13F deadline. The CUSIP is
-    tied to the company through FACT_FUND_HOLDING.security_sk, the DIM_SECURITY version valid at the
-    quarter end (that quarter's id_map); a quarter with no such version has no row. public_date is
-    the deadline: quarter end + fund_buying.disclosure_lag_days, moved to the next trading day.
+    With require_positive_shares (v5, CLO-119) only rows with shares > 0 count; FACT_FUND_HOLDING keeps
+    the 0-share rows. FACT_FUND_HOLDING already keeps only filings made by the quarter's 13F deadline.
+    The CUSIP is tied to the company through FACT_FUND_HOLDING.security_sk, the DIM_SECURITY version
+    valid at the quarter end (that quarter's id_map); a quarter with no such version has no row.
+    public_date is the deadline: quarter end + fund_buying.disclosure_lag_days, moved to the next
+    trading day.
     """
     return f"""WITH eligible AS (
   {_eligible_securities(cik, rules)}
@@ -312,7 +377,7 @@ def holders_sql(cik: str, rules: TimelineRules) -> str:
          COUNT(DISTINCT h.fund_cik) AS n_funds,
          LISTAGG(DISTINCT h.cusip, ', ') WITHIN GROUP (ORDER BY h.cusip) AS cusips
   FROM {FUND_HOLDING_TABLE} h
-  JOIN eligible e ON e.security_sk = h.security_sk
+  JOIN eligible e ON e.security_sk = h.security_sk{_positive_shares(rules, "WHERE")}
   GROUP BY h.quarter, h.period_end_date
 )
 SELECT q.quarter,
@@ -336,4 +401,4 @@ FROM {FUND_HOLDING_TABLE} h
 WHERE h.quarter = {q}
   AND h.security_sk IN (
   {_eligible_securities(cik, rules)}
-  )"""
+  ){_positive_shares(rules, "AND")}"""
