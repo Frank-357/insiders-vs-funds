@@ -423,3 +423,47 @@ def test_data_model_return_status_values_are_11s():
     for status in statuses:
         assert f"`{status}`" in section
     assert "no_entry_price" not in section
+
+
+# ---------------------------------------------------------------------------------------------
+# First Snowflake trial run (12/6): -20103 asked GOLD_13F_FUND_BUYING for the quarter before the first
+# backtest quarter (2017Q4), which Gold never writes (spark/03_gold_13f.py NO_PREVIOUS: a quarter is
+# written only with the quarter before it). Only GOLD_13F_HOLDERS_BY_CUSIP needs it.
+# ---------------------------------------------------------------------------------------------
+GOLD_NOTEBOOK = (ROOT / "spark" / "03_gold_13f.py").read_text(encoding="utf-8")
+
+
+def test_gold_coverage_asks_fund_buying_only_for_backtest_quarters():
+    assert "NO_PREVIOUS = gold.missing_previous_quarters(" in GOLD_NOTEBOOK   # the Gold rule the check follows
+    block = _block(_code(BACKTEST), "missing_gold")
+    both = "(SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER)"
+    company = block.index("NOT EXISTS (SELECT 1 FROM BT_GOLD_CO g WHERE g.quarter = q.quarter)")
+    cusip = block.index("NOT EXISTS (SELECT 1 FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter)")
+    # FUND_BUYING: backtest quarters only; HOLDERS_BY_CUSIP: backtest quarters and the quarter before
+    assert block.rindex("FROM BT_QUARTER q", 0, company) > block.rfind(both, 0, company)
+    assert block.rindex(both, 0, cusip) > block.rindex("FROM BT_QUARTER q", 0, cusip)
+    assert company < cusip
+    assert "or the quarter before one has no rows in STAGING.GOLD_13F_HOLDERS_BY_CUSIP" in _message("missing_gold")
+
+
+def _bt_co() -> str:
+    return " ".join(next(s for s in _statements(BACKTEST) if "TEMPORARY TABLE BT_CO AS" in s).split())
+
+
+def test_first_quarter_holders_prev_falls_back_to_the_cusip_table():
+    # A company not held now in the first backtest quarter has no Gold holders_prev and no Gold row last
+    # quarter; without a fallback it would get 0 and drop out as prev_holders_lt_10, unlike every later
+    # quarter (spec 2, D2: stocks funds sold out of stay in).
+    co = _bt_co()
+    assert ("COALESCE(gc.holders_prev, gp.holders, IFF(gq.quarter IS NULL, f.prev_max_cusip_holders, NULL), 0) "
+            "AS n_holders_prev") in co
+    # only for a quarter whose previous quarter is not in GOLD_13F_FUND_BUYING at all
+    assert "gold_quarters AS ( SELECT DISTINCT quarter FROM BT_GOLD_CO )" in co
+    assert "LEFT JOIN gold_quarters gq ON gq.quarter = q.prev_quarter" in co
+    # last quarter's eligible CUSIPs only (the same eligibility as prev_eligible)
+    assert ("MAX(IFF(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok, s.holders, NULL)) "
+            "AS prev_max_cusip_holders") in co
+    # flagged and counted in 7b
+    assert "AS prev_holders_from_cusip_table" in co
+    assert "c.prev_holders_from_cusip_table" in _code(BACKTEST)
+    assert "FROM BT_ROWS WHERE prev_holders_from_cusip_table" in " ".join(_code(BACKTEST).split())

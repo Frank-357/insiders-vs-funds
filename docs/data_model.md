@@ -299,7 +299,7 @@ erDiagram
 | `insider_signal_date` | DATE | 凑满第 `min_distinct_people` 个人的那份申报日，只作参考 |
 | `is_insider_selling` | BOOLEAN | `n_insider_sellers >= min_distinct_people` |
 | `n_holders` | NUMBER(10,0) | Gold 的 `holders`：这家公司所有合格普通股合起来、按 `fund_cik` 去重（D10 v4 规则 A）；v5 起只数合计 `shares > 0` 的机构（CLO-119） |
-| `n_holders_prev` | NUMBER(10,0) | 上一季，同一口径（Gold 的 `holders_prev`，没有就用上季 Gold 的 `holders`，都没有记 0） |
+| `n_holders_prev` | NUMBER(10,0) | 上一季，同一口径（Gold 的 `holders_prev`，没有就用上季 Gold 的 `holders`，都没有记 0。第一个回测季度（2018Q1）本季不在 Gold 的公司例外：`GOLD_13F_FUND_BUYING` 没有 2017Q4，改用上季 `GOLD_13F_HOLDERS_BY_CUSIP` 里持有数最多的那只合格 CUSIP 的数，只有一只时相同，多只时是下限；11 第 7b 节数这些行） |
 | `holder_growth_pct` | FLOAT | `n_holders / n_holders_prev - 1`，小数，0.15 = +15%；`n_holders_prev = 0` 时为空 |
 | `holder_growth_pctile` | FLOAT | 这季 universe 内的 `PERCENT_RANK`，只作参考（universe 外为空） |
 | `growth_cutoff` | FLOAT | 这季 universe 的 `PERCENTILE_CONT(growth_percentile)`（universe 外为空） |
@@ -320,7 +320,7 @@ erDiagram
 - **规则**：按 spec 第 2–4 节和 D10 v4，门槛全部从 `OPS.signal_config` 最新版本取。基金一侧读 Gold（`STAGING.GOLD_13F_FUND_BUYING` 的持有数、`STAGING.GOLD_13F_HOLDERS_BY_CUSIP` 挑取价证券），universe 规则按 config 重判，再加 Form 3/4/5 回看和入场价两条
 - **谁产出**：CLO-72 · Frank（`snowflake/11_backtest.sql`）
 - **谁在用**：`12_backtest_report.sql`、`analysis/backtest_check.py`、CLO-73（显著性、敏感性）；`signal_event_v` 换来源以后，app（CLO-83）和 MCP（CLO-85）经 view 读
-- **怎么加载**：每次整张 `CREATE OR REPLACE`（全量），可以重跑。建表前 11 先停在不满足的输入上：config 缺值或规则不同（-20101 / -20102），Gold 缺列、缺季度、规则列和 config 不一致、两张表不是同一次运行（-20103 – -20108），id_map / `dim_security` / 股价没覆盖全部季度（-20109 / -20110）
+- **怎么加载**：每次整张 `CREATE OR REPLACE`（全量），可以重跑。建表前 11 先停在不满足的输入上：config 缺值或规则不同（-20101 / -20102），Gold 缺列、缺季度（`GOLD_13F_FUND_BUYING` 要有每个回测季度，`GOLD_13F_HOLDERS_BY_CUSIP` 还要有第一个回测季度的上一季）、规则列和 config 不一致、两张表不是同一次运行（-20103 – -20108），id_map / `dim_security` / 股价没覆盖全部季度（-20109 / -20110）
 - **怎么对账**：11 第 7a 节（每季候选数、各 `exclude_reason`、四个 cell），第 7b 节（和 Gold 的 `holders_prev`、`holder_growth` 对，应为 0）；`analysis/backtest_check.py` 从导出的 CSV 重算每季 cutoff、`is_fund_buying`、`cell`
 
 #### `MART.event_return`

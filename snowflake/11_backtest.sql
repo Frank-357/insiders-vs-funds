@@ -55,7 +55,8 @@
 --   Gold 13F for 2017Q4-2025Q3 (CLO-54 v4 / CLO-56), MART Form 4 history from 2017Q2 (CLO-114 /
 --   CLO-61), DIM_SECURITY from id_map v2 for every quarter (CLO-50), price snapshot from 2018-05-01
 --   (04_price_snapshot.sql with PRICE_FROM=2018-05-01).
--- Checked before anything is built (PR #56 review): Gold (section 2, -20103), STAGING.ID_MAP and
+-- Checked before anything is built (PR #56 review): Gold (section 2, -20103: GOLD_13F_FUND_BUYING for
+-- every backtest quarter, GOLD_13F_HOLDERS_BY_CUSIP also for the quarter before), STAGING.ID_MAP and
 -- DIM_SECURITY for every backtest quarter and the quarter before it, FACT_DAILY_PRICE from the first
 -- entry day (section 1b, -20109 / -20110). Form 3/4/5 history is not checked here: STAGING.FILING
 -- starts 2017-01-03 since CLO-61 (Tianrun, 12/2).
@@ -282,8 +283,14 @@ FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP h CROSS JOIN BT_P p
 WHERE h.cik IS NOT NULL
   AND h.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
 
--- Every backtest quarter and the quarter before it must be in both Gold tables. Listed first, then enforced.
+-- Every backtest quarter must be in both Gold tables; the quarter before it must be in
+-- GOLD_13F_HOLDERS_BY_CUSIP (the price candidates and the prior-quarter eligibility are read there).
+-- GOLD_13F_FUND_BUYING is not required for the quarter before the first backtest quarter: Gold writes a
+-- quarter only when it also has the quarter before it (spark/03_gold_13f.py NO_PREVIOUS,
+-- docs/gold_13f_fund_buying.md section 5), so with id_map from 2017Q4 its first quarter is 2018Q1, and
+-- 2018Q1's holders_prev already holds 2017Q4's count. Listed first, then enforced.
 SELECT q.quarter,
+       q.quarter IN (SELECT quarter FROM BT_QUARTER)                    AS is_backtest_quarter,
        (SELECT COUNT(*) FROM BT_GOLD_CO g WHERE g.quarter = q.quarter)  AS gold_company_rows,
        (SELECT COUNT(*) FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter) AS gold_cusip_rows
 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
@@ -291,11 +298,12 @@ ORDER BY q.quarter;
 
 EXECUTE IMMEDIATE $$
 DECLARE
-  missing_gold EXCEPTION (-20103, 'A backtest quarter, or the quarter before it, has no rows in STAGING.GOLD_13F_FUND_BUYING or STAGING.GOLD_13F_HOLDERS_BY_CUSIP (see the query above). Publish Gold first (CLO-56).');
+  missing_gold EXCEPTION (-20103, 'A backtest quarter has no rows in STAGING.GOLD_13F_FUND_BUYING or STAGING.GOLD_13F_HOLDERS_BY_CUSIP, or the quarter before one has no rows in STAGING.GOLD_13F_HOLDERS_BY_CUSIP (see the query above). Publish Gold first (CLO-56).');
 BEGIN
-  IF (EXISTS (SELECT 1 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
-              WHERE NOT EXISTS (SELECT 1 FROM BT_GOLD_CO g WHERE g.quarter = q.quarter)
-                 OR NOT EXISTS (SELECT 1 FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter))) THEN
+  IF (EXISTS (SELECT 1 FROM BT_QUARTER q
+              WHERE NOT EXISTS (SELECT 1 FROM BT_GOLD_CO g WHERE g.quarter = q.quarter))
+      OR EXISTS (SELECT 1 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
+                 WHERE NOT EXISTS (SELECT 1 FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter))) THEN
     RAISE missing_gold;
   END IF;
   RETURN 'Gold covers every quarter';
@@ -363,7 +371,12 @@ $$;
 -- quarter and by nobody now has no Gold row this quarter; it stays in with 0 holders, otherwise the
 -- stocks funds sold out of would drop out of "funds not buying" (spec 2, D2).
 -- holders_prev: Gold's own holders_prev, else last quarter's Gold holders (the same number by
--- construction; section 6 counts where they differ).
+-- construction; section 6 counts where they differ). A company with no Gold row this quarter in the
+-- first backtest quarter has neither: GOLD_13F_FUND_BUYING does not have the quarter before the first
+-- (section 2, -20103). Then the most held of its eligible CUSIPs last quarter in
+-- GOLD_13F_HOLDERS_BY_CUSIP is used: the same number when it has one CUSIP, a lower bound (D10 v4
+-- counts distinct funds over all of them) when it has more. Only the min_holders test reads it: with 0
+-- holders now its growth is -100% whatever the number. Section 7b counts these rows.
 CREATE OR REPLACE TEMPORARY TABLE BT_CO AS
 WITH keys AS (
   SELECT q.quarter, g.issuer_cik FROM BT_QUARTER q JOIN BT_GOLD_CO g ON g.quarter = q.quarter
@@ -374,14 +387,21 @@ WITH keys AS (
          BOOLOR_AGG(s.category_ok)                                           AS any_category_ok,
          BOOLOR_AGG(s.category = 'adr')                                      AS any_adr,
          BOOLOR_AGG(s.quarter = q.prev_quarter AND s.category_ok)            AS prev_category_ok,
-         BOOLOR_AGG(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok) AS prev_eligible
+         BOOLOR_AGG(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok) AS prev_eligible,
+         MAX(IFF(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok, s.holders, NULL))
+                                                                             AS prev_max_cusip_holders
   FROM BT_QUARTER q JOIN BT_GOLD_SEC s ON s.quarter IN (q.quarter, q.prev_quarter)
   GROUP BY q.quarter, s.issuer_cik
+), gold_quarters AS (
+  SELECT DISTINCT quarter FROM BT_GOLD_CO
 )
 SELECT k.quarter, k.issuer_cik,
        COALESCE(gc.holders, 0)                       AS n_holders,
-       COALESCE(gc.holders_prev, gp.holders, 0)      AS n_holders_prev,
+       COALESCE(gc.holders_prev, gp.holders,
+                IFF(gq.quarter IS NULL, f.prev_max_cusip_holders, NULL), 0) AS n_holders_prev,
        gc.issuer_cik IS NOT NULL                     AS in_gold_quarter,
+       gc.holders_prev IS NULL AND gp.holders IS NULL AND gq.quarter IS NULL
+         AND f.prev_max_cusip_holders IS NOT NULL    AS prev_holders_from_cusip_table,
        gc.holders_prev                               AS gold_holders_prev,
        gp.holders                                    AS gold_prev_quarter_holders,
        gc.gold_holder_growth,
@@ -393,6 +413,7 @@ FROM keys k
 JOIN BT_QUARTER q ON q.quarter = k.quarter
 LEFT JOIN BT_GOLD_CO gc ON gc.quarter = k.quarter AND gc.issuer_cik = k.issuer_cik
 LEFT JOIN BT_GOLD_CO gp ON gp.quarter = q.prev_quarter AND gp.issuer_cik = k.issuer_cik
+LEFT JOIN gold_quarters gq ON gq.quarter = q.prev_quarter
 LEFT JOIN flags f ON f.quarter = k.quarter AND f.issuer_cik = k.issuer_cik;
 
 
@@ -517,6 +538,7 @@ SELECT c.issuer_cik, c.quarter, q.prev_quarter,
        -- FLOAT division: dividing two integers in Snowflake rounds to 6 decimals.
        IFF(c.n_holders_prev > 0, c.n_holders::FLOAT / c.n_holders_prev - 1, NULL) AS holder_growth_pct,
        c.in_gold_quarter, c.gold_holders_prev, c.gold_prev_quarter_holders, c.gold_holder_growth,
+       c.prev_holders_from_cusip_table,
        q.event_date, q.entry_date,
        pp.price_cusip, pp.price_category, pp.entry_ticker AS price_ticker, pp.price_candidate_rank,
        COALESCE(pp.n_price_candidates, 0) AS n_price_candidates, pp.entry_price_usd,
@@ -747,6 +769,10 @@ UNION ALL SELECT 'Gold holder_growth differs from holders / holders_prev - 1 by 
 FROM BT_ROWS WHERE gold_holder_growth IS NOT NULL AND ABS(gold_holder_growth - holder_growth_pct) > 1e-9
 UNION ALL SELECT 'in universe with no Gold row this quarter (0 holders now; expected, not 0)', COUNT(*)
 FROM BT_ROWS WHERE exclude_reason IS NULL AND NOT in_gold_quarter
+UNION ALL SELECT 'first quarter, no Gold row now: n_holders_prev from HOLDERS_BY_CUSIP (expected, not 0)', COUNT(*)
+FROM BT_ROWS WHERE prev_holders_from_cusip_table
+UNION ALL SELECT 'first quarter, n_holders_prev from HOLDERS_BY_CUSIP, in universe', COUNT(*)
+FROM BT_ROWS WHERE prev_holders_from_cusip_table AND exclude_reason IS NULL
 UNION ALL SELECT 'price candidates (quarter, CUSIP) with no ticker in DIM_SECURITY', COUNT(*)
 FROM (SELECT DISTINCT quarter, cusip FROM BT_CANDIDATE) c
 WHERE NOT EXISTS (SELECT 1 FROM BT_CAND_TICKER t WHERE t.quarter = c.quarter AND t.cusip = c.cusip)
