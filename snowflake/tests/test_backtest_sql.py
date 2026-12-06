@@ -509,3 +509,16 @@ def test_a_zero_close_is_a_missing_close():
     for name in ("BT_CAND_ENTRY", "BT_SERIES"):
         stmt = _statement(name)
         assert "close_adj_usd > 0" in stmt and "close_adj_usd IS NOT NULL" not in stmt
+
+
+def test_series_ends_at_a_gap_longer_than_the_exit_lookback():
+    # GPOR 2020Q3: old shares stop 2020-11-25, the ticker returns 2021-05-17 for the post-bankruptcy
+    # shares (spec 5.4); read as +402x before. A gap uses the config's lookback, no new constant.
+    series = _statement("BT_SERIES")
+    gap = "SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))"
+    assert series.count(gap) == 2   # the entry ticker's run, then the whole series
+    assert "COALESCE(LAG(f.trading_day_seq) OVER (PARTITION BY f.quarter, f.cusip ORDER BY f.date), f.entry_seq) AS prev_seq" in series
+    assert "COALESCE(LAG(a.trading_day_seq) OVER (PARTITION BY a.quarter, a.cusip ORDER BY a.date), q.entry_seq) AS prev_seq" in series
+    assert series.count("WHERE gaps = 0") == 2
+    # the switch to another ticker starts after the entry ticker's last close before its first gap
+    assert series.index("first_ticker AS (") < series.index("first_end AS (") < series.index("later AS (")

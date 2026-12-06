@@ -356,7 +356,7 @@ erDiagram
 | `config_version` | NUMBER(10,0) | 用的 `OPS.signal_config` 版本 |
 | `built_at_utc` | TIMESTAMP_NTZ | 这次建表的时间 |
 
-- **规则**：按 spec 第 5 节。股价按 CUSIP 取：入场价用信号季度季末 `dim_security` 给这只 CUSIP 的 ticker（没有价再用入场日有效的、再用其他版本的）；入场以后一直用这个 ticker，它在窗口里最后一个收盘价之后才换到同一 CUSIP 的其他 ticker，所以改名（FB → META）是一条序列（5.3、5.4）。不按天跟着 `dim_security` 换：id_map 有的季度给错 ticker（42330P107 Helix 在 HLX、HOS 之间来回），按天换会把两家公司的价格拼在一起。换 ticker 时收益按天连乘、换的那一步记 0：两个 ticker 的复权价各自只按自己后来的拆股调整，直接相除会差几个数量级（12/6 试跑：MURF → CDT 读成 +1.96 亿倍）。收盘价为 0 当作没有价；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
+- **规则**：按 spec 第 5 节。股价按 CUSIP 取：入场价用信号季度季末 `dim_security` 给这只 CUSIP 的 ticker（没有价再用入场日有效的、再用其他版本的）；入场以后一直用这个 ticker，它在窗口里最后一个收盘价之后才换到同一 CUSIP 的其他 ticker，所以改名（FB → META）是一条序列（5.3、5.4）。不按天跟着 `dim_security` 换：id_map 有的季度给错 ticker（42330P107 Helix 在 HLX、HOS 之间来回），按天换会把两家公司的价格拼在一起。换 ticker 时收益按天连乘、换的那一步记 0：两个 ticker 的复权价各自只按自己后来的拆股调整，直接相除会差几个数量级（12/6 试跑：MURF → CDT 读成 +1.96 亿倍）。收盘价为 0 当作没有价；一段超过 `exit_price_lookback_days` 个交易日没有收盘价的空档当作这只证券停止交易，序列截在空档前（空档后同一个 ticker 往往是破产重组后的新股，比如 GPOR 2020-11-25 停、2021-05-17 新股接着用 GPOR，试跑里读成 +402 倍，spec 5.4）；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
 - **主结果包括截断的事件**：`12_backtest_report.sql` 只去掉 `window_not_available`；`no_price_after_entry` 算进 n，但没有收益。把截断的也丢掉，就是把后来退市的公司排除在外，等于重新引入幸存者偏差
 - **谁产出**：CLO-72 · Frank（`snowflake/11_backtest.sql`，全部历史）。check-in 的一个季度（CLO-71）是 `08_checkin_result.sql` 直接出图，没有建这张表
 - **谁在用**：CLO-73（显著性、敏感性）、`12_backtest_report.sql`、`analysis/backtest_check.py`、app 的回测页面（CLO-83）、MCP

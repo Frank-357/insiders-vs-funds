@@ -655,38 +655,64 @@ JOIN DIM_DATE d ON d.trading_day_seq = q.entry_seq + w.window_trading_days
 WHERE e.in_universe AND e.entry_price_usd IS NOT NULL;
 
 -- Closes after entry, up to the longest window, of the securities actually used: the entry ticker's
--- closes, then, after its last one, one other ticker of the CUSIP per day (valid that day first, then
--- the newest version, then by ticker).
+-- closes up to its last one before a gap, then one other ticker of the CUSIP per day (valid that day
+-- first, then the newest version, then by ticker). A gap = more than exit_price_lookback_days trading
+-- days without a close, the same span after which an exit has no price (D5): the security stopped
+-- trading there, and closes after it under the same ticker are another security's (spec 5.4: GPOR's
+-- old shares stop 2020-11-25, the ticker comes back 2021-05-17 for the post-bankruptcy shares, read as
+-- +402x in the first trial run). The series ends at the first gap of what is left.
 CREATE OR REPLACE TEMPORARY TABLE BT_SERIES AS
 WITH used AS (
-  SELECT e.quarter, e.cusip, e.entry_ticker, q.entry_date, q.last_exit_date
+  SELECT e.quarter, e.cusip, e.entry_ticker, q.entry_date, q.entry_seq, q.last_exit_date
   FROM BT_CAND_ENTRY e
   JOIN (SELECT DISTINCT quarter, price_cusip FROM BACKTEST_EVENT WHERE in_universe) u
     ON u.quarter = e.quarter AND u.price_cusip = e.cusip
   JOIN BT_QUARTER q ON q.quarter = e.quarter
-), first_ticker AS (
-  SELECT u.quarter, u.cusip, px.date, px.close_adj_usd, u.entry_ticker AS price_ticker
+), first_raw AS (
+  SELECT u.quarter, u.cusip, px.date, d.trading_day_seq, px.close_adj_usd, u.entry_ticker AS price_ticker,
+         u.entry_seq
   FROM used u
   JOIN FACT_DAILY_PRICE px ON px.ticker = u.entry_ticker AND px.close_adj_usd > 0
                           AND px.date > u.entry_date AND px.date <= u.last_exit_date
+  JOIN DIM_DATE d ON d.date = px.date
+), first_ticker AS (
+  SELECT quarter, cusip, date, trading_day_seq, close_adj_usd, price_ticker
+  FROM (SELECT g.*,
+               SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))
+                 OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps
+        FROM (SELECT f.*,
+                     COALESCE(LAG(f.trading_day_seq) OVER (PARTITION BY f.quarter, f.cusip ORDER BY f.date), f.entry_seq) AS prev_seq
+              FROM first_raw f) g
+        CROSS JOIN BT_P p)
+  WHERE gaps = 0
 ), first_end AS (
-  SELECT u.quarter, u.cusip, u.entry_ticker, u.last_exit_date, COALESCE(MAX(f.date), u.entry_date) AS last_first_date
+  SELECT u.quarter, u.cusip, u.entry_ticker, u.entry_seq, u.last_exit_date,
+         COALESCE(MAX(f.date), u.entry_date) AS last_first_date
   FROM used u
   LEFT JOIN first_ticker f ON f.quarter = u.quarter AND f.cusip = u.cusip
-  GROUP BY u.quarter, u.cusip, u.entry_ticker, u.last_exit_date, u.entry_date
+  GROUP BY u.quarter, u.cusip, u.entry_ticker, u.entry_seq, u.last_exit_date, u.entry_date
 ), later AS (
-  SELECT t.quarter, t.cusip, px.date, px.close_adj_usd, t.price_ticker
+  SELECT t.quarter, t.cusip, px.date, d.trading_day_seq, px.close_adj_usd, t.price_ticker
   FROM first_end fe
   JOIN BT_CAND_TICKER t ON t.quarter = fe.quarter AND t.cusip = fe.cusip AND t.price_ticker <> fe.entry_ticker
   JOIN FACT_DAILY_PRICE px ON px.ticker = t.price_ticker AND px.close_adj_usd > 0
                           AND px.date > fe.last_first_date AND px.date <= fe.last_exit_date
+  JOIN DIM_DATE d ON d.date = px.date
   QUALIFY ROW_NUMBER() OVER (PARTITION BY t.quarter, t.cusip, px.date
                              ORDER BY (px.date >= t.valid_from AND px.date < t.valid_to) DESC,
                                       t.valid_from DESC, t.price_ticker) = 1
+), all_rows AS (
+  SELECT * FROM first_ticker UNION ALL SELECT * FROM later
 )
-SELECT s.quarter, s.cusip, s.date, d.trading_day_seq, s.close_adj_usd, s.price_ticker
-FROM (SELECT * FROM first_ticker UNION ALL SELECT * FROM later) s
-JOIN DIM_DATE d ON d.date = s.date;
+SELECT quarter, cusip, date, trading_day_seq, close_adj_usd, price_ticker
+FROM (SELECT g.*,
+             SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))
+               OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps
+      FROM (SELECT a.*,
+                   COALESCE(LAG(a.trading_day_seq) OVER (PARTITION BY a.quarter, a.cusip ORDER BY a.date), q.entry_seq) AS prev_seq
+            FROM all_rows a JOIN BT_QUARTER q ON q.quarter = a.quarter) g
+      CROSS JOIN BT_P p)
+WHERE gaps = 0;
 
 -- Cumulative gross return from the entry close to each later close of the series (1 = flat), and the
 -- number of ticker changes so far. Within a ticker: close / previous close; at a change: 1.
