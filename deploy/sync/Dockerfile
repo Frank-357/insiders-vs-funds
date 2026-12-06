@@ -14,8 +14,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY ingestion/__init__.py ingestion/cloudsql_conn.py ingestion/
 COPY ingestion/sync/__init__.py ingestion/sync/cloudsql_to_snowflake.py ingestion/sync/
 
-RUN useradd --create-home sync
-USER sync
+# Not "sync": Debian (the python:3.12-slim base) already has a system user sync (uid 4); useradd fails.
+RUN useradd --create-home syncjob
+USER syncjob
 
 ENTRYPOINT ["python"]
 CMD ["-m", "ingestion.sync.cloudsql_to_snowflake"]

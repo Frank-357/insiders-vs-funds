@@ -126,6 +126,23 @@ def test_sync_image_has_no_connections_toml_and_runs_the_sync():
     assert "snowflake-connector-python[pandas]" in (ROOT / "deploy/sync/requirements.txt").read_text()
 
 
+# System users already in the Debian base image (python:3.12-slim; base-passwd and apt). `useradd sync` failed
+# on 2026-12-06 with "user 'sync' already exists" (CLO-127); the offline tests never built the image.
+DEBIAN_SYSTEM_USERS = {"root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp",
+                       "proxy", "www-data", "backup", "list", "irc", "gnats", "nobody", "_apt",
+                       "systemd-network", "systemd-timesync", "messagebus"}
+DOCKERFILES = ["deploy/poller/Dockerfile", "deploy/sync/Dockerfile", "deploy/app/Dockerfile"]
+
+
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_image_user_is_not_a_debian_system_user(dockerfile):
+    text = (ROOT / dockerfile).read_text(encoding="utf-8")
+    added = re.findall(r"^RUN useradd\b.*?(\S+)\s*$", text, re.M)
+    assert len(added) == 1, added
+    assert added[0] not in DEBIAN_SYSTEM_USERS, added[0]
+    assert re.findall(r"^USER\s+(\S+)\s*$", text, re.M) == added      # runs as the user it made, not root
+
+
 def test_dockerignore_has_the_gitignore_secret_patterns():
     ignored = set((ROOT / ".dockerignore").read_text(encoding="utf-8").split())
     for pattern in (".env", "*.pem", "*.p8", "*.key", "connections.toml", ".streamlit/secrets.toml",
@@ -173,12 +190,31 @@ def test_poller_jobs_get_512mi_and_load_dataset_keeps_load_memory():
     assert 'LOAD_MEMORY="${LOAD_MEMORY:-2Gi}"' in text
 
 
+def test_docs_do_not_create_secrets_with_automatic_replication():
+    # The organization policy constraints/gcp.resourceLocations rejects automatic (= global) replication
+    # (2026-12-06, CLO-127); secrets go to one region, like cloudsql-app-pw (cloudsql/setup_instance.sh).
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    hits = []
+    for name in tracked.splitlines():
+        if not name.endswith((".md", ".sh", ".py", ".yaml", ".yml", ".txt")) or name.startswith("deploy/tests/"):
+            continue
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore").replace("\\\n", " ")
+        for line in text.splitlines():
+            if "gcloud secrets create" in line:
+                if "automatic" in line or "--locations=" not in line:
+                    hits.append(f"{name}: {line.strip()}")
+    assert not hits, hits
+
+
 # ---------------------------------------------------------------- Snowflake drafts
 
 @pytest.mark.parametrize("sql", ["deploy/sync/snowflake_service_user.sql", "deploy/app/snowflake_service_user.sql"])
 def test_service_user_drafts(sql):
     text = (ROOT / sql).read_text(encoding="utf-8")
-    assert "DRAFT, NOT RUN" in text and "需 Frank 用有权限的角色执行" in text
+    assert "2026-12-06 已用 SECURITYADMIN 跑过" in text and "DRAFT" not in text   # run once on 12/6 (CLO-127)
     assert "RSA_PUBLIC_KEY = '<% PUBLIC_KEY %>'" in text                 # the key comes in with -D
     assert "TYPE = SERVICE" in text and "DEFAULT_SECONDARY_ROLES = ()" in text
     assert "PASSWORD" not in text.replace("has_password", "")
