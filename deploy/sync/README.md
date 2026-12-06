@@ -41,9 +41,11 @@
 3. **私钥放进 Secret Manager**（从本机文件读入，命令里不出现私钥内容）：
 
    ```
-   gcloud secrets create snowflake-sync-key --replication-policy=automatic \
+   gcloud secrets create snowflake-sync-key --replication-policy=user-managed --locations=us-central1 \
      --data-file="$HOME/.snowflake/keys/svc_cloudsql_sync.p8" --project=$GCP_PROJECT_ID
    ```
+
+   不用 `--replication-policy=automatic`：这个 project 的组织策略（`constraints/gcp.resourceLocations`）把 automatic 当成 global，直接拒（12/6 部署时遇到）。和已有的 `cloudsql-app-pw` 一样放 `us-central1`（见 `docs/setup.md`、`cloudsql/setup_instance.sh`）。
 
    以后换 key：`gcloud secrets versions add snowflake-sync-key --data-file=...`，再重跑 `deploy.sh`（它固定用最新的 ENABLED 版本）。
 

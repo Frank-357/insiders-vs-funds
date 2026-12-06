@@ -44,9 +44,11 @@
 3. **私钥放进 Secret Manager**（从本机文件读入）：
 
    ```
-   gcloud secrets create snowflake-app-key --replication-policy=automatic \
+   gcloud secrets create snowflake-app-key --replication-policy=user-managed --locations=us-central1 \
      --data-file="$HOME/.snowflake/keys/svc_streamlit_app.p8" --project=$GCP_PROJECT_ID
    ```
+
+   不用 `--replication-policy=automatic`：这个 project 的组织策略（`constraints/gcp.resourceLocations`）把 automatic 当成 global，直接拒（12/6 部署时遇到）。和已有的 `cloudsql-app-pw` 一样放 `us-central1`（见 `docs/setup.md`、`cloudsql/setup_instance.sh`）。
 
 4. **部署**（要 project Owner：`APP_PUBLIC=1` 要给 service 加 allUsers 的 Run Invoker）：
 

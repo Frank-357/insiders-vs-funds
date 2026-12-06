@@ -1,5 +1,5 @@
 -- deploy/sync/snowflake_service_user.sql
--- DRAFT, NOT RUN. 需 Frank 用有权限的角色执行（SECURITYADMIN；ACCOUNTADMIN 也可以）。
+-- 2026-12-06 已用 SECURITYADMIN 跑过（Frank 的连接 team6_v2，Claude 执行）。重跑要有权限的角色（SECURITYADMIN；ACCOUNTADMIN 也可以）。
 -- CLO-47 · The Snowflake side of the Cloud Run Job cloudsql-sync (deploy/sync/): a service user that logs in
 -- with a key pair only, and a role that can do exactly what ingestion/sync/cloudsql_to_snowflake.py does.
 --
