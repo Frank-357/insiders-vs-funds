@@ -176,9 +176,11 @@ print("building {} quarter(s), writing {}".format(len(BUILD_QUARTERS), len(QUART
 # (CLAUDE.md). A config this job does not implement stops the run here, before
 # anything is written -- see parse_signal_rules.
 RULES = gold.load_signal_rules()
-print("signals.yaml v{}: holders={}, min_holders={}, growth_percentile={}".format(
-    RULES.version, RULES.holders_rule, RULES.min_prior_holders, RULES.growth_percentile
-))
+print("signals.yaml v{}: holders={}, min_holders={}, growth_percentile={}, "
+      "require_positive_shares={}".format(
+          RULES.version, RULES.holders_rule, RULES.min_prior_holders,
+          RULES.growth_percentile, RULES.require_positive_shares
+      ))
 
 EVENT_DATES = gold.event_dates(BUILD_QUARTERS)
 display(
@@ -272,7 +274,13 @@ holding_df = holding_all.where(holding_all["quarter"].isin(BUILD_QUARTERS))
 
 with timer("stock holdings", note="SH only, effective on the event day") as stage:
     stock_df = silver.cache_if_supported(
-        gold.stock_holdings_df(spark, holding_df, accessions), "stock holdings"
+        gold.stock_holdings_df(
+            spark,
+            holding_df,
+            accessions,
+            require_positive_shares=RULES.require_positive_shares,
+        ),
+        "stock holdings",
     )
     stage.rows = stock_df.count()
 

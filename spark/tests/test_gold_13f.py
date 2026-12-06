@@ -12,12 +12,14 @@ from datetime import date, timedelta
 import pytest
 import yaml
 
+from jobs import gold_13f
 from jobs.gold_13f import (
     CATEGORY_ADR,
     CATEGORY_COMMON,
     CATEGORY_UNKNOWN,
     DEADLINE_DAYS,
     HOLDERS_RULE_COMBINE_DISTINCT_FUNDS,
+    REQUIRE_POSITIVE_SHARES_FROM_VERSION,
     SIGNALS_YAML,
     UNIVERSE_CONDITIONS_NOT_APPLIED,
     FundBuyingRow,
@@ -59,12 +61,14 @@ def rules(
     holders_rule=HOLDERS_RULE_COMBINE_DISTINCT_FUNDS,
     min_prior_holders=MIN_PRIOR_HOLDERS,
     growth_percentile=GROWTH_PERCENTILE,
+    require_positive_shares=False,
 ):
     return SignalRules(
         version=4,
         holders_rule=holders_rule,
         min_prior_holders=min_prior_holders,
         growth_percentile=growth_percentile,
+        require_positive_shares=require_positive_shares,
     )
 
 
@@ -79,6 +83,15 @@ def config_v4(**overrides):
         },
         "universe": {"multi_class": {"holders": HOLDERS_RULE_COMBINE_DISTINCT_FUNDS}},
     }
+    config.update(overrides)
+    return config
+
+
+def config_v5(**overrides):
+    """A signals.yaml the way v5 writes it: v4 plus require_positive_shares."""
+    config = config_v4()
+    config["version"] = 5
+    config["fund_buying"]["require_positive_shares"] = True
     config.update(overrides)
     return config
 
@@ -398,6 +411,100 @@ def test_the_repo_config_still_carries_the_thresholds_gold_expects():
     assert config["fund_buying"]["min_holders"] == MIN_PRIOR_HOLDERS
     assert config["fund_buying"]["growth_percentile"] == GROWTH_PERCENTILE
     assert config["fund_buying"]["min_holders_basis"] == "prior_quarter"
+
+
+# --- fund_buying.require_positive_shares (signals.yaml v5, CLO-119) ------
+#
+# The same three rules snowflake/06_signal_quarter.sql enforces with -20007.
+# They are here because the two sides must not drift: a Gold built counting
+# 0-share placeholder rows and a signal table built without them differ by
+# about 0.9% of "funds buying" under identical thresholds, and nothing in the
+# numbers themselves says which rule produced them.
+
+
+def test_v5_reads_the_positive_shares_rule():
+    assert parse_signal_rules(config_v5()).require_positive_shares is True
+
+
+def test_v5_can_turn_the_rule_off_explicitly():
+    config = config_v5()
+    config["fund_buying"]["require_positive_shares"] = False
+    assert parse_signal_rules(config).require_positive_shares is False
+
+
+def test_v5_without_the_key_is_refused_rather_than_guessed():
+    config = config_v5()
+    del config["fund_buying"]["require_positive_shares"]
+    with pytest.raises(ValueError, match="require_positive_shares"):
+        parse_signal_rules(config)
+
+
+def test_v4_without_the_key_keeps_the_old_rule():
+    # v4 was written before the key existed. Reading a missing key as "count
+    # every row" is what v4 Gold actually did, so an old config still builds
+    # the table it used to build.
+    assert config_v4().get("fund_buying", {}).get("require_positive_shares") is None
+    assert parse_signal_rules(config_v4()).require_positive_shares is False
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", "false", None, []])
+def test_a_non_boolean_is_refused_at_any_version(value):
+    # isinstance(True, int) is True in Python, so `require_positive_shares: 1`
+    # would read as true if the check were loose. 06 refuses it too.
+    for config in (config_v4(), config_v5()):
+        config["fund_buying"]["require_positive_shares"] = value
+        with pytest.raises(ValueError, match="require_positive_shares"):
+            parse_signal_rules(config)
+
+
+def test_the_version_the_key_becomes_required_at_matches_06():
+    # 06_signal_quarter.sql: "only version 4 or earlier may leave it out".
+    assert REQUIRE_POSITIVE_SHARES_FROM_VERSION == 5
+
+
+def test_the_repo_config_is_v5_and_says_what_it_wants():
+    with open(str(SIGNALS_YAML), "r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    if int(config["version"]) < REQUIRE_POSITIVE_SHARES_FROM_VERSION:
+        pytest.skip("config/signals.yaml is still pre-v5; the key lands with PR #85")
+    assert isinstance(config["fund_buying"]["require_positive_shares"], bool)
+    assert load_signal_rules().require_positive_shares is True
+
+
+def test_the_rule_is_stamped_on_every_output_row():
+    # Same reason as holders_rule: PR #56's backtest reads the table, not the
+    # config, so the table has to say how its numbers were counted.
+    rows = fund_buying_rows(
+        {"2025Q3": [holder("2025Q3", "037833100", 12)]},
+        rules(require_positive_shares=True),
+    )
+    assert rows
+    assert all(row.require_positive_shares is True for row in rows)
+
+
+def test_the_shares_filter_sums_per_fund_and_cusip_before_comparing():
+    """Pins the Spark expression; there is no pyspark in CI to run it.
+
+    06 filters ``FACT_FUND_HOLDING.shares > 0``, and that table is already one
+    row per (fund, CUSIP, quarter), summed from the INFOTABLE rows. Gold's
+    rows are still per INFOTABLE line, so the sum has to happen first. Filter
+    line by line instead and the two sides count different funds: a fund whose
+    lines are +500 and -500 would stay a holder here and not in Snowflake, and
+    one whose lines are 0 and +500 would be dropped here and kept there.
+    """
+    import inspect
+
+    source = inspect.getsource(gold_13f.stock_holdings_df)
+    assert 'Window.partitionBy("quarter", "fund_cik", "cusip")' in source
+    assert 'F.sum("shares").over(per_fund_cusip)' in source
+    assert '"_fund_cusip_shares") > 0' in source
+
+
+def test_the_filter_is_off_unless_the_config_asks_for_it():
+    import inspect
+
+    signature = inspect.signature(gold_13f.stock_holdings_df)
+    assert signature.parameters["require_positive_shares"].default is False
 
 
 def test_the_repo_config_is_readable_once_the_v4_yaml_lands():

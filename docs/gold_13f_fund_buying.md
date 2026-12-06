@@ -57,6 +57,13 @@ GROUP BY quarter, cusip
 - **只算股票持仓**：`is_stock_holding`（= `SSHPRNAMTTYPE = 'SH'` 且 `PUTCALL` 为空）。持有看涨 / 看跌期权不等于持有股票。
 - **只算事件日当天已公开的申报**：拿 `silver.thirteenf_filing` 重新调一次 `resolve_amendments(filings, as_of={季度: 事件日})`。重算要读**全部**季度的申报，哪怕只重建一两个季度——更正版规则按（机构, 季度）分组，而一个季度的申报散在好几个数据集文件里（53 个季度里 52 个这样，CLO-76）。
 - **按机构去重，不是数行数**：同一家机构同一只 CUSIP 可以报好几行（不同投资经理、不同投资权限）。
+- **0 股不算持有**（`signals.yaml` v5 新增，CLO-119）：读 `fund_buying.require_positive_shares`，为 true 时先把一家机构在这个（季度, CUSIP）上的 `shares` 加起来，合计 **不大于 0** 的那家机构整组去掉。有的机构（主要是券商 Concourse，CIK 0000752798）每季把上万只证券列成 0 股当占位申报，算进来会让持有数和 80 分位门槛随它交不交而整体移动（2025Q3 门槛 9.89% → 11.93%）。Silver 照样留这些行，只在这里数持有数时不算。
+
+  **为什么先汇总再判、而不是逐行判**：Snowflake 的 `06_signal_quarter.sql` 过滤的是 `FACT_FUND_HOLDING.shares > 0`，而那张表的 grain 已经是（机构, CUSIP, 季度）、`shares` 是 INFOTABLE 多行加总的（`docs/data_model.md` 的 `MART.fact_fund_holding`）。Gold 这边还是 INFOTABLE 单行，逐行判就和 Snowflake 数的不是同一批机构：几行加起来正好抵消成 0 的机构会被这边留下，而 0 股 + 500 股的机构会被这边删掉。两种错法都会让 CLO-67 的对账出现查不出原因的差额。
+
+  `shares` 为 NULL 时两边行为一致：SUM 结果是 NULL，`NULL > 0` 不成立，这家机构不算持有。
+
+  配置怎么读（和 06 的 -20007 三条规则逐条相同）：`version <= 4` 缺这个键按 false（v4 就是这么数的）；`version >= 5` 缺键直接报错；值不是布尔，任何版本都报错（`require_positive_shares: 1` 不会被当成 true）。
 
 notebook 第 2 段会打印"Silver 不设截止日时有多少份有效申报、事件日砍掉了多少份"。这个差值是 0 的话，说明截止日没起作用，要查。
 
@@ -121,7 +128,7 @@ GROUP BY h.quarter, m.cik
 
 `thirteenf_fund_buying`（grain：一个季度一个发行公司 CIK）：
 
-`quarter` · `cik` · `cusip`（标签，不是算持有数用的那只）· `ticker` · `category` · `title_of_class` · `holders` · **`holders_rule`** · **`n_cusips`** · `prev_quarter` · `cusip_prev` · `holders_prev` · `holder_growth` · `holder_growth_p80_lakehouse` · `in_universe_lakehouse` · `is_fund_buying_lakehouse` · `holding_rows` · `value_usd` · `needs_review`
+`quarter` · `cik` · `cusip`（标签，不是算持有数用的那只）· `ticker` · `category` · `title_of_class` · `holders` · **`holders_rule`** · **`require_positive_shares`** · **`n_cusips`** · `prev_quarter` · `cusip_prev` · `holders_prev` · `holder_growth` · `holder_growth_p80_lakehouse` · `in_universe_lakehouse` · `is_fund_buying_lakehouse` · `holding_rows` · `value_usd` · `needs_review`
 
 v4 新增的两列：
 
@@ -129,6 +136,12 @@ v4 新增的两列：
 |---|---|
 | `holders_rule` | `holders` 是按哪条规则数的，取自 `config/signals.yaml` 的 `universe.multi_class.holders`（现在是 `combine_distinct_funds`）。每行都有。下游靠它判断这张表是不是 v4 口径，不用猜 config 版本号；PR #56 的回测读到缺这一列或值不对就停（-20104 / -20105）。 |
 | `n_cusips` | 这家公司这个季度有几只合格普通股 CUSIP 被合进了 `holders`。多数是 1；大于 1 就是 D10 真正起作用的那些公司。 |
+
+v5 新增的一列（CLO-119）：
+
+| 列 | 意思 |
+|---|---|
+| `require_positive_shares` | 这次跑有没有把 0 股的占位申报排除在 `holders` 之外，取自 `config/signals.yaml` 的 `fund_buying.require_positive_shares`。每行都有。和 `holders_rule` 同一个用处：门槛数值一个没动，但两种口径的 `holders` 不一样（全部 31 季约 0.9% 的"基金在买"翻转），光看数字分不出是哪一种。v5 之前发布的行是 NULL，表示按旧规则数的。 |
 
 `holding_rows` 和 `value_usd` 现在也是按公司合计的（所有合格 CUSIP），和 `holders` 同一个口径。`value_usd` 继承了 13F 的单位问题，不能当准确金额用（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题）；信号只用 `holders`。
 
