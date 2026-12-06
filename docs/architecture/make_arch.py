@@ -7,10 +7,12 @@ This draws v3.1 (12/6): the pipeline as it is on Dec 6. Same layout, colours and
 numbers as v3; what changed is status: the Cloud SQL -> Snowflake sync (line 7) and the
 Streamlit app (line 14) run on Cloud Run, and 13F Bronze -> Silver -> Gold and the Gold
 publish (lines 10-12) ran once on Dec 5 (provisional; the official run from main is still
-to do). Every line has a number 1-15 and the script or job that moves the data; the full
-line table (data, format, batch or real time, frequency, which program, status) and the
-component table are in docs/architecture/README.md and use the same numbers. Colour =
-status, the same four in the legend, on the boxes and on the lines.
+to do). The app now has a small dashed "GCP · Cloud Run" box of its own, in the Google
+Cloud colour, so the boxes still say which cloud each part runs on. Every line has a
+number 1-15 and the script or job that moves the data; the full line table (data, format,
+batch or real time, frequency, which program, status) and the component table are in
+docs/architecture/README.md and use the same numbers. Colour = status, the same four in
+the legend, on the boxes and on the lines.
 
 Older versions are kept as they were shown:
   architecture_checkin.svg / .png  11/18 check-in, this script at commit 8b5071e
@@ -350,6 +352,7 @@ text(1380, 928, "Snowflake · warehouse", 21, "#ffffff", "700", "middle")
 chip(SX, 962, "cloud", "SQL files run with snow CLI")
 
 # ---------------------------------------------------------------- Streamlit (monitor)
+region(1652, 246, 246, 308, "GCP · Cloud Run", "#c0567a")  # the app runs on Cloud Run since Dec 6
 add('<g transform="translate(1700,292) skewY(-9.5)">')
 add('<rect x="0" y="0" width="144" height="104" rx="6" fill="#20285a" stroke="#7fa6ff" stroke-width="2"/>')
 add('<rect x="0" y="0" width="144" height="15" rx="6" fill="#33408a"/>')
@@ -362,7 +365,7 @@ add('</g>')
 poly([(1762, 386), (1784, 382), (1788, 404), (1758, 409)], "#33408a", "#7fa6ff", 1.2)
 text(1772, 448, "Streamlit app", 23, "#ffffff", "700", "middle")
 text(1772, 472, "flagged companies · timeline", 15, "#aab3cc", "400", "middle")
-text(1772, 494, "Cloud Run service · GCP", 15, "#aab3cc", "400", "middle")
+text(1772, 494, "Cloud Run service", 15, "#aab3cc", "400", "middle")
 chip(1772, 527, "cloud", "since Dec 6")
 
 # ---------------------------------------------------------------- Claude + MCP

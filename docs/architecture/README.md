@@ -4,7 +4,7 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `architecture_v3_1.svg` / `.png` | 现在用的版本（v3.1，12/6），按 12/6 的真实状态画。版面、配色、编号和 v3 一样，只改了状态和标签：Cloud SQL → Snowflake 同步（线 7）和 Streamlit app（线 14）上了 Cloud Run，Databricks 的 13F Bronze → Silver → Gold 和 Gold 发布（线 10–12）12/5 跑过一次临时版。线旁边的编号 1–15 对应下面"每条线是什么"那张表的行；框和线的颜色是状态，对应"组件和状态"那张表。PNG 是 3840×2160（16:9），给 slides 用 |
+| `architecture_v3_1.svg` / `.png` | 现在用的版本（v3.1，12/6），按 12/6 的真实状态画。版面、配色、编号和 v3 一样，只改了状态和标签，另外 Streamlit 外面加了一个 "GCP · Cloud Run" 虚线小框：Cloud SQL → Snowflake 同步（线 7）和 Streamlit app（线 14）上了 Cloud Run，Databricks 的 13F Bronze → Silver → Gold 和 Gold 发布（线 10–12）12/5 跑过一次临时版。线旁边的编号 1–15 对应下面"每条线是什么"那张表的行；框和线的颜色是状态，对应"组件和状态"那张表。PNG 是 3840×2160（16:9），给 slides 用 |
 | `architecture_v3.svg` / `.png` | 12/5 用的版本，原样保留（按 12/5 main `d26ce3a` 的状态画）。用 commit `6939343` 的 `make_arch.py` 重新生成，SVG 和这份逐字节相同。它的两张表见 commit `19d94ba` 的这份 README |
 | `architecture_v2.svg` / `.png` | 11/21–11/26 用的版本，原样保留。用 commit `c2944e6` 的 `make_arch.py` 重新生成，SVG 和这份逐字节相同。它的线表（编号 1–12）见 commit `faeb9fa` 的这份 README |
 | `architecture_checkin.svg` / `.png` | 11/18 check-in 课上用的那一版，原样保留。用 commit `8b5071e` 的 `make_arch.py` 重新生成，SVG 和这份逐字节相同 |
@@ -82,7 +82,7 @@ Snowflake 内部的几步没有单独画线，写在各层的标签上：RAW →
 - **11、12 不直接连 Snowflake。** Databricks Free Edition 连不上 Snowflake（account 域名解析失败，CLO-51），所以 Gold 先写成 Parquet 放进 GCS 的 `gold/`，再由 Snowflake 用 8 那个 stage COPY 进来（`docs/gold_13f_fund_buying.md` 第 8.5 节）。
 - **7 写进 RAW 而不是 STAGING。** 同步把 Cloud SQL 原样镜像进 `RAW.CLOUDSQL_*`，`snowflake/02_staging.sql` 再从那里建 STAGING（CLO-61）。当初这样分，是因为 02 那时每次都整个重建 STAGING，直接 MERGE 进 STAGING 的行会被冲掉（CLO-47）。
 - **6 和 7 是 OLTP → OLAP。** Form 4 先进 Cloud SQL（业务库，一份申报一个 transaction），仓库再从业务库建出来（CLO-47 11/23 的决定）。
-- **7、8、12 是跨云。** GCS、Cloud SQL 在 GCP us-central1，Snowflake 账号在 AWS us-east-2（CLO-65）。数据从 GCP 出到 AWS 要付出口流量费，按要进 Snowflake 的量，Frank 估计一两美元，从 GCP 额度里扣（CLO-65，11/23）。12/6 起 14 也跨云，方向反过来：app 在 GCP 的 Cloud Run 上，查询结果从 Snowflake（AWS）回到 GCP；只是页面上的查询结果，量很小。图上 Streamlit 的位置没动（还在两个云的框外面），框里写了 "Cloud Run service · GCP"。
+- **7、8、12 是跨云。** GCS、Cloud SQL 在 GCP us-central1，Snowflake 账号在 AWS us-east-2（CLO-65）。数据从 GCP 出到 AWS 要付出口流量费，按要进 Snowflake 的量，Frank 估计一两美元，从 GCP 额度里扣（CLO-65，11/23）。12/6 起 14 也跨云，方向反过来：app 在 GCP 的 Cloud Run 上，查询结果从 Snowflake（AWS）回到 GCP；只是页面上的查询结果，量很小。图上 Streamlit 的位置没动，外面加了一个和 Google Cloud 大框同样式的虚线小框 "GCP · Cloud Run"，表示它在 GCP 上；线 14 从 Snowflake 框穿进这个小框，和 7、8、12 一样是跨云的画法。
 - **9 是 share 加快照。** 共享表本身不复制数据，但复权价会被追溯修改，所以要把一次运行用到的那段存一份进 RAW，结果才能重现（`docs/data_model.md` 的"存快照"那条）。
 
 ## 数字的出处

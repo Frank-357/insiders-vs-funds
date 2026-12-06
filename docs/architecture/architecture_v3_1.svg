@@ -250,6 +250,8 @@
 <rect x="1197.4" y="946" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
 <text x="1264.8" y="962.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
 <text x="1342.2" y="963.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >SQL files run with snow CLI</text>
+<rect x="1652" y="246" width="246" height="308" rx="24" fill="#c0567a" fill-opacity="0.035" stroke="#c0567a" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="1775.0" y="253.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">GCP · Cloud Run</text>
 <g transform="translate(1700,292) skewY(-9.5)">
 <rect x="0" y="0" width="144" height="104" rx="6" fill="#20285a" stroke="#7fa6ff" stroke-width="2"/>
 <rect x="0" y="0" width="144" height="15" rx="6" fill="#33408a"/>
@@ -265,7 +267,7 @@
 <polygon points="1762.0,386.0 1784.0,382.0 1788.0,404.0 1758.0,409.0" fill="#33408a" stroke="#7fa6ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
 <text x="1772.0" y="448.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Streamlit app</text>
 <text x="1772.0" y="472.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >flagged companies · timeline</text>
-<text x="1772.0" y="494.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Cloud Run service · GCP</text>
+<text x="1772.0" y="494.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Cloud Run service</text>
 <rect x="1660.0" y="511" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
 <text x="1727.4" y="527.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
 <text x="1804.8" y="528.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >since Dec 6</text>
