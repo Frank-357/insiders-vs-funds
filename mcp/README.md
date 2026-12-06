@@ -97,7 +97,8 @@ deliverable". Start Claude **in `mcp/kit/`** to use it: Claude Code reads `.clau
 Differences from the Week 5 kit: its `list_tables` / `describe_table` tools and schema resource are
 `run_readonly_sql` over `INFORMATION_SCHEMA.COLUMNS` here; its `reconcile` prompt is `/plan-verify` plus the
 number-check skill. AGENT cannot read `OPS`, so the check table's MART numbers are in `CLAUDE.md` as
-anchors, with their batch time.
+anchors, with their batch time; the check table itself is readable through the view `MART.RECON_CHECK_V`
+(`snowflake/17_recon_check_view.sql`), which is how the anchors are refreshed after MART is reloaded.
 
 To use it: steps 1-4 of "Set up" above, then `cd mcp/kit && claude`, trust the folder, approve
 `insiders-snowflake` if asked, and check `/mcp`. The hook and the server both run with the repo's
