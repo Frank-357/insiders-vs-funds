@@ -19,7 +19,7 @@ MCP 演示（Linear CLO-17）用的 5 个问题。每个问题写了：问题原
 | 数据 | MART 里有什么 | 对题目的影响 |
 |---|---|---|
 | 信号 `SIGNAL_EVENT_V` | 只有 2025Q3，5,885 行（一行 = 一家候选公司 × 一个信号季度），v3 | 只能问 2025Q3；问别的季度，工具会说"没有数据"（第 1 题追问） |
-| Form 4 `FACT_INSIDER_TXN` | 3,800,464 行（一行 = 一份 Form 4 / 5 的一行交易），申报日 2017-01-03 到 2025-12-31 | "这周"改成"数据里最后一周"：申报日 2025-12-29 到 2025-12-31（第 5 题）。实时申报还在 `RAW.CLOUDSQL_FILING`，没进 MART |
+| Form 4 `FACT_INSIDER_TXN` | 3,800,464 行（一行 = 一份 Form 4 / 5 的一行交易），申报日 2017-01-03 到 2025-12-31。12/6 MART 重建后是 3,801,266 行，多出的 802 行是实时 feed 的申报（申报日 2026-11-30、2026-12-01；2026-01 到 2026-10 没有）（CLO-128） | "这周"改成"2025 年最后一周"：申报日 2025-12-29 到 2025-12-31（第 5 题，Frank 12/6 定的问法） |
 | 13F `FACT_FUND_HOLDING` | 2025Q2、2025Q3 两季，4,024,995 行（一行 = 一家机构 × 一只证券 × 一个季度） | "上个季度"改成 2025Q3，也就是 MART 里最新的一季（第 4 题）。STAGING 里 13F 已经有到 2026-08 的申报，但没进 MART |
 | `DIM_SECURITY`（id_map） | 只有 2025Q3 一份 | CUSIP → ticker 用的是 2025Q3 的对照 |
 | 股价 `FACT_DAILY_PRICE` | 2025-07-01 到 2026-08-27；HOOD、SPY 的快照日是 2026-11-27 | 第 3 题的 180 个交易日窗口到 2026-08-07，在范围内 |
@@ -373,9 +373,9 @@ FROM INSIDERS.STAGING.FORM13F_SUBMISSION WHERE cik = '0001067983' AND periodofre
 
 ---
 
-## 第 5 题：数据里最后一周，哪家公司的高管集中卖出？
+## 第 5 题：2025 年最后一周，哪家公司的高管集中卖出？
 
-**问题原文**（Linear 原题"这周哪家公司的高管集中卖出？"。MART 的 Form 4 到 2025-12-31 为止，所以改成数据里的最后一周）："Form 4 申报日在 2025-12-29 到 2025-12-31（数据里最后一周）的，哪家公司卖出的高管最多？"
+**问题原文**（Linear 原题"这周哪家公司的高管集中卖出？"。12/2 时 MART 的 Form 4 到 2025-12-31 为止，所以改成那一周；12/6 以后 MART 里还有实时 feed 的两天，Frank 12/6 定了明确问 2025 年最后一周，答案不变，CLO-128）："Form 4 申报日在 2025-12-29 到 2025-12-31（2025 年最后一周）的，哪家公司卖出的高管最多？"
 
 "集中卖出"的口径沿用 spec 3.1 数人头的规则：Form 4 / 4A、Table I、代码 S、officer 或 director、一份申报只算 `owner_cik` 最小的那个人。不同的是，**按申报日划这一周**，用现在的最新版本（`is_current_version`），10b5-1 不排除，单独列出不是 10b5-1 的人数。
 
@@ -410,7 +410,7 @@ LIMIT 5
 
 2. 再看第一名的明细：`company_timeline(company="GETY", transaction_code="S", limit=20)`。
 
-**核对 SQL**：不取代表人，直接数 GETY 这一周的申报人、行数、股数和金额；再确认数据的最后申报日：
+**核对 SQL**：不取代表人，直接数 GETY 这一周的申报人、行数、股数和金额；再确认 2025 年的最后申报日：
 
 ```sql
 SELECT COUNT(DISTINCT b.owner_cik) AS n_owners, COUNT(DISTINCT t.accession) AS n_filings,
@@ -428,7 +428,8 @@ WHERE t.issuer_cik = '0001898496'
 ```
 
 ```sql
-SELECT MAX(filing_date) AS last_filing_date,
+SELECT MAX(IFF(YEAR(filing_date) = 2025, filing_date, NULL)) AS last_filing_date_2025,
+       MAX(filing_date) AS last_filing_date_all,
        COUNT_IF(filing_date BETWEEN '2025-12-29' AND '2025-12-31') AS n_lines_in_week,
        COUNT(DISTINCT IFF(filing_date BETWEEN '2025-12-29' AND '2025-12-31', filing_date, NULL)) AS n_filing_days_in_week
 FROM INSIDERS.MART.FACT_INSIDER_TXN
@@ -448,7 +449,7 @@ FROM INSIDERS.MART.FACT_INSIDER_TXN
 
 - 核对 SQL 返回 1 行：GETY 这一周 11 个申报人、11 份申报、12 行交易，一共 82,776 股，105,125.52 美元。交易日都是 2025-12-24，价格都是 1.27 美元（加权平均）。10b5-1 的行是 0，不是 officer 或 director 的也是 0。11 人里有 CEO（Peters Craig Warren，也是 director）、CFO、General Counsel 等。
 - `company_timeline(GETY, S, 20)` 返回 20 行，`truncated = true`。其中申报日在这一周的 12 行，股数和金额与核对 SQL 一样，都是 2025-12-30 交的。它的 `signal_quarters`：GETY 2025Q3 在 `sell_nobuy`（cell B），`n_insider_sellers` = 12，持有机构 96 → 97。
-- 第二条核对 SQL 返回 1 行：最后申报日是 2025-12-31；这一周（3 个申报日）一共 3,016 行交易，什么代码、哪个 Table 都算在内。
+- 第二条核对 SQL 返回 1 行：2025 年的最后申报日是 2025-12-31；这一周（3 个申报日）一共 3,016 行交易，什么代码、哪个 Table 都算在内。`last_filing_date_all` 是 2026-12-01（12/6 AGENT 重跑，CLO-128）：实时 feed 的申报在 MART 里，所以题目要写明 2025 年。
 
 **注意点**：
 
@@ -489,4 +490,4 @@ FROM f
 
 - 第 5 名是 4 人，不止一家公司是 4 人，`LIMIT 5` 按 `issuer_cik` 取了 Jack in the Box。演示时只讲第 1 名。
 - 这一周按申报日划。交易日在 12 月最后几天、2026 年 1 月才申报的那些，不在 MART 里。
-- 真正的"这周"（实时申报，`RAW.CLOUDSQL_FILING`）还没进 MART，MCP 答不了。
+- 真正的"这周"：12/6 MART 重建后，实时 feed 的申报进了 `FACT_INSIDER_TXN`（申报日 2026-11-30 153 行、2026-12-01 649 行），中间 2026-01 到 2026-10 没有数据。演示按 Frank 12/6 的决定只问 2025 年最后一周。

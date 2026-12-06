@@ -101,7 +101,9 @@ anchors, with their batch time; the check table itself is readable through the v
 (`snowflake/17_recon_check_view.sql`), which is how the anchors are refreshed after MART is reloaded.
 
 To use it: steps 1-4 of "Set up" above, then `cd mcp/kit && claude`, trust the folder, approve
-`insiders-snowflake` if asked, and check `/mcp`. The hook and the server both run with the repo's
+`insiders-snowflake` if asked, and check `/mcp`. Use a checkout under your home folder: started in a
+checkout under `/tmp` (`/private/tmp` on macOS), Claude Code loaded no project `CLAUDE.md`, so the kit's contract
+was missing (checked 12/6, Linear CLO-128). The hook and the server both run with the repo's
 `.venv/bin/python` (a POSIX path: on Windows neither starts, and the hook then blocks every call it sees).
 Claude Code v2.1.314 or later is needed for all of it: the hook's `"onFailure": "block"` (a hook that times
 out or cannot start blocks the call) needs v2.1.295, `blockWritesOutsideWorkingDirectories` v2.1.314; an

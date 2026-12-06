@@ -2,7 +2,7 @@
 
 期末视频第 17 页要演示 app、MCP 和实时 feed。录之前要确认三件事：用 AGENT 角色时 app 和 MCP 都能跑，而且只能读；`mcp/kit/` 真的开过 Claude 会话；kit 里的数字和最新一批数据对得上。
 
-全部由 Claude（CLO-128 的执行 subagent）在 **2026-12-06 21:06–21:30 UTC** 跑，只读。除第 2 节查授权（TRANSFORMER 跑 `SHOW GRANTS`）和 secondary roles 对照那一条以外，用的都是 **AGENT 角色、secondary roles 关掉**（`USE SECONDARY ROLES NONE`，和 `mcp/server.py` 一样），会话里 `CURRENT_ROLE()` = `AGENT`，`CURRENT_SECONDARY_ROLES()` = `{"roles":"","value":""}`。没有执行任何 GRANT，没有改表、warehouse、角色。app 和 MCP 的代码是 main `5b0b065`；之后 main 到了 `929c1bf`（#56、#104、#105），`app/`、`mcp/server.py`、`mcp/signal_tools.py` 都没变，只有 number-check 的 `SKILL.md` 改了一行说明。
+全部由 Claude（CLO-128 的执行 subagent）在 **2026-12-06 21:06–21:39 UTC** 跑，只读。除第 2 节查授权（TRANSFORMER 跑 `SHOW GRANTS`）和 secondary roles 对照那一条以外，用的都是 **AGENT 角色、secondary roles 关掉**（`USE SECONDARY ROLES NONE`，和 `mcp/server.py` 一样），会话里 `CURRENT_ROLE()` = `AGENT`，`CURRENT_SECONDARY_ROLES()` = `{"roles":"","value":""}`。没有执行任何 GRANT，没有改表、warehouse、角色。app 和 MCP 的代码是 main `5b0b065`；之后 main 到了 `929c1bf`（#56、#104、#105），`app/`、`mcp/server.py`、`mcp/signal_tools.py` 都没变，只有 number-check 的 `SKILL.md` 改了一行说明。
 
 ## 1. 结论
 
@@ -13,7 +13,7 @@
 | app 三页（本地，AGENT） | ✅ 首页、公司时间线、数据检查都不报错，Check 4/4、3/3、15/15 |
 | app 三页（线上 Cloud Run） | ✅ 同样三页，数字和本地完全一样 |
 | MCP 3 个工具 + 5 个演示问题 | ✅ 5 题的数字和 `mcp/demo_questions.md` 一致；写操作被 guard 拦，OPS / STAGING 被 Snowflake 拒 |
-| `mcp/kit/` 实测（headless `claude -p`） | ⚠️ MCP 连上，hook 记日志、拦写 `../server.py` 和别的 connector，verifier / number-check / `/plan-verify` 都跑通。**但 kit 的 `CLAUDE.md` 没有被加载**：repo 在 Frank 的 Claude Code 里还没点过 trust，headless 会话不读项目的 `CLAUDE.md`，也忽略 `permissions.allow`（第 5 节）。要 Frank 在自己终端里开一次 `claude`、点 trust，之后再验一遍 |
+| `mcp/kit/` 实测（headless `claude -p`） | ✅ MCP 连上，hook 记日志、拦写 `../server.py` 和别的 connector，verifier / number-check / `/plan-verify` 都跑通。第一轮（A–E）kit 的 `CLAUDE.md` 没有加载，原因是那份 checkout 在 `/private/tmp` 下，不是没点 trust（第 5 节）。Frank 点了 trust 以后，换一份在 home 目录下的 checkout 复测：`CLAUDE.md` 加载了，E 按层取最新一批，D 也 MATCH（第 8 节） |
 | kit 的 anchors | ❌ → ✅ 原来是 12/1 那一批，6 个全部 DIFF；已换成 12/6 06:11 UTC 那一批，再跑 number-check 6 个都 MATCH |
 
 ## 2. AGENT 的权限
@@ -34,10 +34,11 @@
 - 检查 2b：MART 的 future grants 给 AGENT 的有 **2 行**（TABLE、VIEW 的 SELECT）。
 - `deploy/app/snowflake_service_user.sql` 文件头写的是"MART's 10 tables"。现在是 12 张，多出来的 `BACKTEST_EVENT`、`EVENT_RETURN` 是 #56 回测 12/6 建的，也靠 future grant 拿到 SELECT。
 
-**AGENT 授给了谁**（`SHOW GRANTS OF ROLE AGENT`，2 行）：用户 `SVC_STREAMLIT_APP`（Cloud Run 上的 app），角色 `SYSADMIN`。
+**AGENT 授给了谁**（`SHOW GRANTS OF ROLE AGENT`）：21:06 UTC 查的时候是 2 行，用户 `SVC_STREAMLIT_APP`（Cloud Run 上的 app）和角色 `SYSADMIN`。
 
-- `14_agent_access.sql` 还没给任何组员跑过。Frank 的用户默认角色是 ACCOUNTADMIN，ACCOUNTADMIN → SYSADMIN → AGENT，所以 Frank 能直接用 AGENT，这次冒烟就是这么连的。
-- 另外 3 个组员的用户（默认角色 TRANSFORMER）没有 AGENT。谁要在自己电脑上开 MCP 或 kit，要先给他跑 14 的第 1 节。
+- 12/6 授给了 `TIANRUN_LIAO`（Frank 同意，主会话执行 `GRANT ROLE AGENT TO USER TIANRUN_LIAO`），现在是 3 行。Jonathan、Xinran 没有授。
+- Frank 的用户默认角色是 ACCOUNTADMIN，ACCOUNTADMIN → SYSADMIN → AGENT，所以 Frank 能直接用 AGENT，这次冒烟就是这么连的。
+- 其他组员要在自己电脑上开 MCP 或 kit，先给他跑 14 的第 1 节。
 
 **写不了**（AGENT、secondary roles 关掉，21:07 UTC，每条都是 0 行的写法，即使有权限也不会改数据）：
 
@@ -53,7 +54,7 @@
 
 - MCP server 自己会关 secondary roles。
 - Cloud Run 的 `SVC_STREAMLIT_APP` 只有 AGENT 一个角色，`DEFAULT_SECONDARY_ROLES = ()`，不受影响。
-- 但本地照 `app/README.md` 用 `.streamlit/secrets.toml`（`role = "AGENT"`）跑 app 时，`app/db.py` 不关 secondary roles。所以**本地 app 不是真正的"只读 AGENT"**：页面只发 SELECT，不会写，只是权限上没拦住。演示的"只读"要拿线上那份说。
+- 但本地照 `app/README.md` 用 `.streamlit/secrets.toml`（`role = "AGENT"`）跑 app 时，`app/db.py` 不关 secondary roles。所以**本地 app 不是真正的"只读 AGENT"**：页面只发 SELECT，不会写，只是权限上没拦住。**这是已知局限，先不修**（Frank 12/6 定）：演示的"只读"拿线上 app 说。
 
 ## 3. app 冒烟
 
@@ -100,11 +101,21 @@
 | `run_readonly_sql` 读 `MART.RECON_CHECK_V` | 0.13 s | 5,447 行 | 预期（CLO-84 方案 B） |
 | `run_readonly_sql` 传 `max_rows = 10000` | 0.12 s | 返回 500 行，`truncated = true` | 预期 |
 
-**和文档不一样的一处：第 5 题的"数据里最后一周"已经不是最后一周了。** 核对 SQL 的 `MAX(filing_date)` 现在是 **2026-12-01**，文档写的是 2025-12-31。
+**和文档不一样的一处：第 5 题原来的"数据里最后一周"已经不是最后一周了。** 核对 SQL 的 `MAX(filing_date)` 是 **2026-12-01**，文档写的是 2025-12-31。
 
 - 原因：MART 12/6 重建后，`FACT_INSIDER_TXN` 多了 802 行，是实时 feed 进来的：2026-11-30 的 153 行（50 份申报）和 2026-12-01 的 649 行（261 份申报）。2026-01 到 2026-10 一行都没有。
-- 影响：第 5 题按固定日期 2025-12-29 到 2025-12-31 问，答案没变。但文档里"MART 的 Form 4 到 2025-12-31 为止""实时申报还在 `RAW.CLOUDSQL_FILING`，没进 MART"这两句已经过时了。
-- 第 5 题怎么问（还用 2025 年底那一周，还是改成真的"这周"）由 Frank 定，这次没改 `demo_questions.md`。
+- 影响：第 5 题按固定日期 2025-12-29 到 2025-12-31 问，答案不变。
+- **已改**：Frank 12/6 定了，第 5 题明确问"2025 年最后一周"，答案不变。`mcp/demo_questions.md` 改了：
+  - 标题、问题原文；
+  - 数据现状表那一行；
+  - 第二条核对 SQL：拆成 `last_filing_date_2025` 和 `last_filing_date_all`；
+  - 最后一条注意点。
+- 改完用 AGENT 通过 MCP 重跑了第 5 题的 4 次调用（21:39 UTC）：
+  - 排名和上面一样，GETY 11 / 11 / 11；
+  - `company_timeline(GETY, S, 20)` 里这一周 12 行、82,776 股、105,125.52 美元；
+  - 核对 SQL：11 人、11 份、12 行；
+  - `last_filing_date_2025` = 2025-12-31，`last_filing_date_all` = 2026-12-01，这一周 3,016 行、3 个申报日。
+  - 和文件里写的一样。
 
 ## 5. `mcp/kit/` 实测
 
@@ -128,13 +139,15 @@
 
 hook 的 `$CLAUDE_PROJECT_DIR` 是 `mcp/kit/`，日志写在 kit 目录下，和设计一样。
 
-**kit 的 `CLAUDE.md` 没被加载（E 出错的原因）**：
+**第一轮 kit 的 `CLAUDE.md` 没被加载（E 出错的原因）**：
 
-- 每次 headless 跑都提示 `Ignoring 4 permissions.allow entries from .claude/settings.json: this workspace has not been trusted`。trust 记在 repo 的主工作区目录上（这次的 worktree 也算在它下面），Frank 还没在这个 repo 里点过 trust。
-- 在 kit 里问 Claude 上下文里有哪些 `CLAUDE.md`：只有 Frank 的全局 `~/.claude/CLAUDE.md`，没有 `mcp/kit/CLAUDE.md`，也没有 repo 根目录的。对照：在一个点过 trust 的文件夹里问同一个问题，项目的 `CLAUDE.md` 都在。
-- 所以 A–E 是在**没有 kit 合同**的情况下跑的：deny 规则、hook、slash command、skill、子代理都生效（它们不受 trust 影响），`CLAUDE.md` 里的规则和 anchors 没进上下文；C1 和 A 的 verifier 是自己用 Read 打开 `CLAUDE.md` 才看到 anchors 的。
-- 3 个 MCP 工具能用，是因为 Frank 的默认权限模式是 auto，不是因为 allow 规则。
-- 推断：点过 trust 以后 `CLAUDE.md` 会加载，E 会按每层取最新一批。这一点还没验证，要等 Frank 点 trust 后再跑一次 E（见第 8 节）。
+- A–E 都在 `/private/tmp/.../wt-smoke` 这份 worktree 里跑。每次都提示 `Ignoring 4 permissions.allow entries from .claude/settings.json: this workspace has not been trusted`。
+- 在 kit 里问 Claude 上下文里有哪些 `CLAUDE.md`：只有 Frank 的全局 `~/.claude/CLAUDE.md`，没有 `mcp/kit/CLAUDE.md`，也没有 repo 根目录的。
+- 所以 A–E 是在**没有 kit 合同**的情况下跑的：
+  - deny 规则、hook、slash command、skill、子代理都生效；
+  - `CLAUDE.md` 里的规则和 anchors 没进上下文，C1 和 A 的 verifier 是自己用 Read 打开 `CLAUDE.md` 才看到 anchors 的；
+  - 3 个 MCP 工具能用，是因为 Frank 的默认权限模式是 auto，不是因为 allow 规则。
+- 当时以为原因是没点 trust。**这个推断错了**，原因见第 8 节：Frank 点了 trust 以后，"not trusted"的提示没了，可在 `/private/tmp` 下还是不加载；换到 home 目录下的 checkout 就加载了。
 
 **anchors**（`mcp/kit/CLAUDE.md`，`OPS.RECON_CHECK` 第 3 层的 MART 一侧）：
 
@@ -157,7 +170,7 @@ hook 的 `$CLAUDE_PROJECT_DIR` 是 `mcp/kit/`，日志写在 kit 目录下，和
 1. **先把线上 app 打开一次**。冷启动 10 秒左右，录之前先访问一遍首页。
 2. **时间线换 ticker 以后，等右上角的 "Running" / "Stop" 消失再讲**。页面重跑的那一两秒里，上面的数字已经是新公司的，图还是旧公司的。
 3. **"只读"拿线上 app 和 MCP 讲**。本地 app 用 Frank 的用户连，secondary roles 没关（第 2 节）。
-4. **录之前一定要在 kit 里点过 trust**（第 8 节）。不点的话 kit 的 `CLAUDE.md` 不加载，Claude 不知道 anchors、不知道"每层取最新一批"这些规则（第 5 节 E）；allow 规则也不生效，换成没设 auto 模式的电脑，3 个工具每次都会问。
+4. **录 kit 要用 home 目录下的 checkout**，比如 Frank 主工作区切到 main 以后的 `mcp/kit/`，不要用 `/tmp` 或 `/private/tmp` 下的 worktree，那里 kit 的 `CLAUDE.md` 不加载（第 8 节）。repo 已经点过 trust（12/6），allow 规则生效。开场可以先问一句"列出上下文里的 CLAUDE.md"确认一下。
 5. **kit 回答用的是中文**，因为 Frank 的全局 `~/.claude/CLAUDE.md` 要求中文回复。视频要英文的话，问题里加一句 "answer in English"。
 6. **会话里能看到 Frank 自己的 claude.ai connector**（Gmail、Google Calendar 等 56 个别的 MCP 工具）。hook 会拦，但工具名会出现在 Claude 的工具列表里。录屏时别展开 `/mcp` 的完整列表，或者先在 `/mcp` 里关掉这些 connector。
 7. **一次 kit 问答 20–65 秒**，`/plan-verify` 最长（65 s，因为要起 verifier 子代理）。录的时候可以剪掉等待，或者先录好。MCP 工具本身最慢的是 `company_timeline`（1.7–1.9 s），其余都在 1.5 s 以内。
@@ -173,21 +186,30 @@ hook 的 `$CLAUDE_PROJECT_DIR` 是 `mcp/kit/`，日志写在 kit 目录下，和
   - 写明问"MART 和 SEC 文件对不对得上"时，按 number-check 第 6 节的 SQL 每层取最新一批，不要取整张表的最新时间（E 的问题）。
 - `mcp/kit/.claude/skills/number-check/SKILL.md` 第 6 节：原来是"OPS 读不了，把 SQL 当文本交给 TRANSFORMER"，改成直接用 `run_readonly_sql` 读 `MART.RECON_CHECK_V`。给了按层汇总的 SQL（每层最新一批 2,679 项，超过 500 行上限，所以先按层数）和列 DIFF 行的写法。两条都用 AGENT 过了 guard：按层汇总 10 行，合计 2,679 / 2,624 / 55，和数据检查页一样；DIFF 行 55 行。还写明了要先取最新一批、再筛 DIFF：先筛 DIFF 再取最新会混进旧批次的行，试过是 63 行。
 - `mcp/kit/.claude/agents/verifier.md`：补了一句：check 表能通过 `MART.RECON_CHECK_V` 读。
-- `mcp/README.md`：kit 那一节补了一句：check 表可以通过 `MART.RECON_CHECK_V` 读，anchors 靠它更新。
+- `mcp/README.md`：kit 那一节补了两句：check 表可以通过 `MART.RECON_CHECK_V` 读，anchors 靠它更新；kit 要从 home 目录下的 checkout 开，`/tmp` 下的不加载 `CLAUDE.md`。
+- `mcp/demo_questions.md` 第 5 题：问法改成明确问"2025 年最后一周"（Frank 12/6 定），答案不变（第 4 节）。
 - `mcp/kit/prompts.md`：
-  - Log 里记了这次实测的 6 行；
+  - Log 里记了这次实测的 9 行；
   - "leash: role" 那行的预期改成"读 `MART.RECON_CHECK_V`"。
 
 **没改的**：
 
-- `mcp/demo_questions.md` 第 5 题的说法（第 4 节），由 Frank 定。
-- `app/db.py` 本地不关 secondary roles（第 2 节）：这是行为改动，离录像只有两天，没动。
+- `app/db.py` 本地不关 secondary roles（第 2 节）：Frank 12/6 定了先不修，作为已知局限，演示的"只读"用线上 app。
 
-## 8. 还没做完的：Frank 要在自己终端里做一次
+## 8. 复测：Frank 点了 trust 以后（12/6 21:34–21:39 UTC）
 
-kit 的 `CLAUDE.md` 要等 repo 点过 trust 才会加载。trust 只能在交互式的 `claude` 里点，headless 点不了。步骤见 Linear CLO-128 的评论。点完以后，再用 headless 跑一次第 5 节的 E 和 D，确认两件事：
+Frank 在 `/private/tmp/.../wt-smoke/mcp/kit` 交互式开过一次 `claude`，点了 trust。对话框写的是"信任整个 repository"，记在 repo 主工作区目录上。`/mcp` 显示 `insiders-snowflake` ✔ 3 tools。之后 Claude 用 headless 复测，记在 `mcp/kit/prompts.md` 第 7–9 行。
 
-- 会话里有 `mcp/kit/CLAUDE.md`；
-- E 列出第 5、6 层。
+| 项 | 改前（第一轮） | 改后 |
+|---|---|---|
+| "not trusted"提示 | 每次都有 | 没了 |
+| 上下文里的 `CLAUDE.md`（`/private/tmp` 下的 worktree） | 只有全局那份 | **还是只有全局那份**。清掉父进程的环境变量再跑一次，结果一样；在 `/private/tmp` 下新建一个只放 `CLAUDE.md` 的文件夹，也不加载 |
+| 上下文里的 `CLAUDE.md`（同一个 commit，checkout 在 home 目录下） | - | 全局的、repo 根目录的、`mcp/kit/CLAUDE.md`，三份都在 |
+| E（在 home 目录那份里跑了 2 次） | 3 次都取整张表最新那一批，漏了第 5、6 层 | 2 次都照 number-check 第 6 节的 SQL 按层取：10 组，第 5、6 层是 11/30 22:53 UTC 那一批；合计 2,679 / 2,624 / 55，和数据检查页一样。没有再去试 OPS |
+| D（同上，英文） | 101 · 101，MATCH | 101 · 101，MATCH；四组 324 / 641 / 2,643，和 `demo_questions.md` 一样 |
 
-确认后把结果补到这里。
+结论：
+
+- 第一轮 kit 的 `CLAUDE.md` 不加载，是因为 checkout 在 `/private/tmp` 下。是不是 Claude Code 对临时目录有专门的处理，没查文档，只是实测结果。
+- trust 管的是 `permissions.allow`。
+- home 目录那份 checkout 是临时建的，复测完已经删了。
