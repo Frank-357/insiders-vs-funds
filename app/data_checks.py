@@ -5,12 +5,14 @@ Two parts:
 * The reconciliation checks of OPS.RECON_CHECK, the P8 check table (snowflake/07_recon_checks.sql,
   CLO-66), read through MART.RECON_CHECK_V (snowflake/17_recon_check_view.sql), because the AGENT
   role reads only MART (Frank, Linear CLO-84, 12/4). One row per check per run,
-  check_name = '<layer> | <what is compared>'. Each check's newest row is taken (PR #76 review,
-  item 2): 07 and CLO-68's ingestion/recon/form4_three_way.py write their layers in separate runs,
-  and form4_three_way.py writes only the quarters of its --zip, so a whole-table or a per-layer
-  newest batch would drop checks that are still the latest word on their quarter. A check that no
-  run writes any more (renamed, or a source not loaded again) keeps its last row, so the page shows
-  each layer's oldest and newest check time.
+  check_name = '<layer> | <what is compared>'. The page counts only the checks still written
+  (CLO-84 follow-up, 12/6): in a layer that 07 writes, the checks of that layer's newest batch,
+  since every 07 run writes all of its checks; a check 07 no longer writes (renamed, e.g. layer 2's
+  'cloudsql/live/<table> -> (none)' of 12/2, or a period no longer passed in) is "retired" and shown
+  apart, not counted. Layers 5 and 6 (PER_QUARTER_LAYERS) are written by CLO-68's
+  ingestion/recon/form4_three_way.py, which writes only the quarters of its --zip, so a per-layer
+  newest batch would drop quarters that are still the latest word on themselves (PR #76 review,
+  item 2): there each check's newest row counts.
 * The id_map coverage of one quarter, from MART. The CUSIPs counted are the ones held in the
   quarter's 13F (MART.FACT_FUND_HOLDING), each with the DIM_SECURITY version its holdings point to
   (security_sk: valid on the quarter end), not every DIM_SECURITY version valid at the quarter end,
@@ -18,9 +20,9 @@ Two parts:
   (PR #76 review, item 3).
 
 The Check SQL is written apart from the page's SQL, so that a wrong filter on the page does not
-show up on both sides: each check's newest row is found with a GROUP BY join instead of a window
-function, MATCH / DIFF are recounted from the two values instead of read from `result`, holdings
-are tied to id_map by CUSIP and date instead of security_sk, and the quarter's dates come from the
+show up on both sides: the checks still written are found with a GROUP BY join instead of window
+functions (and the layer number is read with LEFT instead of SPLIT_PART), MATCH / DIFF are
+recounted from the two values instead of read from `result`, holdings are tied to id_map by CUSIP and date instead of security_sk, and the quarter's dates come from the
 quarter string instead of DIM_DATE. The quarter is written in as a literal after a format check, as
 on the other pages. Every number the page shows comes out of SQL as 0, not NULL, when there are no rows
 (SUM and, in Snowflake, COUNT_IF give NULL then; PR #76 review, item 4).
@@ -38,69 +40,113 @@ FUND_HOLDING_TABLE = "INSIDERS.MART.FACT_FUND_HOLDING"
 INSIDER_TXN_TABLE = "INSIDERS.MART.FACT_INSIDER_TXN"
 
 
+# Layers written by ingestion/recon/form4_three_way.py, one quarter at a time (its --zip): each check's
+# newest row counts there. Every other layer is written by snowflake/07_recon_checks.sql, all of its checks
+# in every run, so only the layer's newest batch counts. app/tests/test_data_checks.py reads both writers.
+PER_QUARTER_LAYERS = ("5", "6")
+
+
 def _layer(check_name: str) -> str:
     """The layer of a check: the part of check_name before ' | ' (07_recon_checks.sql)."""
     return f"SPLIT_PART({check_name}, ' | ', 1)"
 
 
-_NEWEST_PER_CHECK = f"""WITH latest AS (   -- each check's newest row
+def _in_list(values) -> str:
+    return ", ".join(f"'{v}'" for v in values)
+
+
+_CHECKS = f"""WITH newest AS (   -- each check's newest row
   SELECT {_layer('check_name')} AS layer, check_name, source_value, warehouse_value, result, checked_at_utc
   FROM {RECON_TABLE}
   QUALIFY checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY check_name)
+), checks AS (   -- still_written: in its layer's newest batch, or in a layer written per quarter (5, 6)
+  SELECT newest.*,
+         SPLIT_PART(layer, ' ', 1) IN ({_in_list(PER_QUARTER_LAYERS)})
+           OR checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY layer) AS still_written
+  FROM newest
 )"""
 
 
 def recon_layers_sql() -> str:
-    """One row per layer: how many checks it has, how many are MATCH / DIFF, and the oldest and newest check time."""
-    return f"""{_NEWEST_PER_CHECK}
+    """One row per layer, checks still written only: how many, how many MATCH / DIFF, oldest and newest check time."""
+    return f"""{_CHECKS}
 SELECT layer,
        COUNT(*) AS n_checks,
        COUNT_IF(result = 'MATCH') AS n_match,
        COUNT_IF(result = 'DIFF') AS n_diff,
        MIN(checked_at_utc) AS oldest_at_utc,
        MAX(checked_at_utc) AS newest_at_utc
-FROM latest
+FROM checks
+WHERE still_written
 GROUP BY layer
 ORDER BY layer"""
 
 
 def recon_diffs_sql() -> str:
-    """One row per check whose newest row is DIFF, with the time of that row."""
-    return f"""{_NEWEST_PER_CHECK}
+    """One row per check still written whose newest row is DIFF, with the time of that row."""
+    return f"""{_CHECKS}
 SELECT layer,
        check_name,
        source_value,
        warehouse_value,
        warehouse_value - source_value AS difference,
        checked_at_utc
-FROM latest
-WHERE result = 'DIFF'
+FROM checks
+WHERE still_written AND result = 'DIFF'
 ORDER BY check_name"""
 
 
-def _recon_recount_sql(count: str, alias: str) -> str:
-    return f"""SELECT {count} AS {alias}
-FROM {RECON_TABLE} c
-JOIN (SELECT check_name, MAX(checked_at_utc) AS last_at
+def recon_retired_sql() -> str:
+    """One row per retired check (no longer written; see the module docstring), with its last row."""
+    return f"""{_CHECKS}
+SELECT layer,
+       check_name,
+       result,
+       source_value,
+       warehouse_value,
+       checked_at_utc
+FROM checks
+WHERE NOT still_written
+ORDER BY check_name"""
+
+
+# The checks still written, found apart from _CHECKS: a GROUP BY join, keyed by the check name in a layer
+# written per quarter and by the layer elsewhere.
+_PER_QUARTER = " OR ".join(f"LEFT({{col}}, {len(n) + 1}) = '{n} '" for n in PER_QUARTER_LAYERS)
+_KEY = f"IFF({_PER_QUARTER}, {{col}}, SPLIT_PART({{col}}, ' | ', 1))"
+_STILL_WRITTEN = f"""FROM {RECON_TABLE} c
+JOIN (SELECT {_KEY.format(col='check_name')} AS k, MAX(checked_at_utc) AS last_at
       FROM {RECON_TABLE}
-      GROUP BY check_name) b
-  ON b.check_name = c.check_name AND b.last_at = c.checked_at_utc"""
+      GROUP BY k) b
+  ON b.k = {_KEY.format(col='c.check_name')} AND b.last_at = c.checked_at_utc"""
+
+
+def _recon_recount_sql(count: str, alias: str) -> str:
+    return f"SELECT {count} AS {alias}\n{_STILL_WRITTEN}"
 
 
 def recon_check_count_sql() -> str:
-    """Checks (each one's newest row), counted in SQL."""
+    """Checks still written, counted in SQL."""
     return _recon_recount_sql("COUNT(*)", "n_checks")
 
 
 def recon_equal_count_sql() -> str:
-    """Checks whose two numbers are equal, recounted from the values (07 and CLO-68 write MATCH then)."""
+    """Checks still written whose two numbers are equal, recounted from the values (07 and CLO-68 write MATCH then)."""
     return _recon_recount_sql("COALESCE(COUNT_IF(c.source_value = c.warehouse_value), 0)", "n_equal")
 
 
 def recon_unequal_count_sql() -> str:
-    """Checks whose numbers differ or have a NULL side, recounted from the values (written as DIFF)."""
+    """Checks still written whose numbers differ or have a NULL side, recounted from the values (written as DIFF)."""
     return _recon_recount_sql("COALESCE(COUNT_IF(NOT IFNULL(c.source_value = c.warehouse_value, FALSE)), 0)",
                               "n_unequal")
+
+
+def recon_retired_count_sql() -> str:
+    """Retired checks: check names in the table that are not among the checks still written."""
+    return f"""SELECT COUNT(DISTINCT check_name) AS n_retired
+FROM {RECON_TABLE}
+WHERE check_name NOT IN (SELECT c.check_name
+{_STILL_WRITTEN})"""
 
 
 # ---------------------------------------------------------------------------------------------

@@ -1,10 +1,12 @@
 import re
+from pathlib import Path
 
 import pytest
 
 from data_checks import (
     COVERAGE_MEASURES,
     NO_ID_MAP,
+    PER_QUARTER_LAYERS,
     _quarter_end_literal,
     coverage_check_sqls,
     id_map_categories_sql,
@@ -13,42 +15,69 @@ from data_checks import (
     recon_diffs_sql,
     recon_equal_count_sql,
     recon_layers_sql,
+    recon_retired_count_sql,
+    recon_retired_sql,
     recon_unequal_count_sql,
 )
 
-RECOUNTS = (recon_check_count_sql, recon_equal_count_sql, recon_unequal_count_sql)
+ROOT = Path(__file__).resolve().parents[2]
+RECOUNTS = (recon_check_count_sql, recon_equal_count_sql, recon_unequal_count_sql, recon_retired_count_sql)
+PAGE_SQLS = (recon_layers_sql, recon_diffs_sql, recon_retired_sql)
 
 
 def test_page_reads_the_p8_check_table_through_the_mart_view():
     # CLO-84's done criterion, and Frank's B (Linear CLO-84, 12/4): AGENT reads only MART.
-    for build in (recon_layers_sql, recon_diffs_sql, *RECOUNTS):
+    for build in (*PAGE_SQLS, *RECOUNTS):
         sql = build()
         assert "FROM INSIDERS.MART.RECON_CHECK_V" in sql
         assert "OPS." not in sql
 
 
-def test_newest_row_is_taken_per_check():
-    # PR #76 review item 2: form4_three_way.py writes only the quarters of its --zip, so a per-layer
-    # newest batch would hide an earlier quarter's DIFF.
-    for build in (recon_layers_sql, recon_diffs_sql):
+def test_only_checks_still_written_count():
+    # 12/6: the page showed 7 DIFFs of layer 2 check names that 07 renamed after 12/2 and no longer writes.
+    # In a layer of 07 only the layer's newest batch counts; in layers 5 and 6 (form4_three_way.py writes
+    # only the quarters of its --zip; PR #76 review item 2) each check's newest row still counts.
+    for build in PAGE_SQLS:
         sql = build()
         assert "SPLIT_PART(check_name, ' | ', 1) AS layer" in sql
         assert "QUALIFY checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY check_name)" in sql
-        assert "PARTITION BY layer" not in sql
+        assert ("SPLIT_PART(layer, ' ', 1) IN ('5', '6')\n"
+                "           OR checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY layer) AS still_written") in sql
     layers = recon_layers_sql()
+    assert "FROM checks\nWHERE still_written\nGROUP BY layer" in layers
     assert "MIN(checked_at_utc) AS oldest_at_utc" in layers and "MAX(checked_at_utc) AS newest_at_utc" in layers
-    diffs = recon_diffs_sql()
-    assert "WHERE result = 'DIFF'" in diffs and "checked_at_utc\nFROM latest" in diffs
+    assert "WHERE still_written AND result = 'DIFF'" in recon_diffs_sql()
+    retired = recon_retired_sql()
+    assert "WHERE NOT still_written" in retired and "result,\n" in retired
+
+
+def _layer_numbers_written_by(path: str, pattern: str) -> set[str]:
+    return set(re.findall(pattern, (ROOT / path).read_text(encoding="utf-8")))
+
+
+def test_per_quarter_layers_are_the_layers_form4_three_way_writes():
+    # PER_QUARTER_LAYERS must be exactly the layers of ingestion/recon/form4_three_way.py, and 07 must not
+    # write any of them (else a check 07 renamed in that layer would still count).
+    three_way = _layer_numbers_written_by("ingestion/recon/form4_three_way.py", r'rows\.append\(\(f"(\d) ')
+    seven = _layer_numbers_written_by("snowflake/07_recon_checks.sql", r"SELECT '(\d) [^'|]+ \| ")
+    assert three_way == set(PER_QUARTER_LAYERS)
+    assert seven == {"1", "2", "3", "4", "7", "8"}
+    assert not seven & three_way
 
 
 def test_recounts_do_not_share_the_page_sql():
-    # The Check side finds each check's newest row with a GROUP BY join and recounts MATCH / DIFF from the values.
+    # The Check side finds the checks still written with a GROUP BY join, keyed by the check name in layers 5
+    # and 6 and by the layer elsewhere, reads the layer number with LEFT, and recounts MATCH / DIFF from the values.
+    key = "IFF(LEFT({c}, 2) = '5 ' OR LEFT({c}, 2) = '6 ', {c}, SPLIT_PART({c}, ' | ', 1))"
     for build in RECOUNTS:
         sql = build()
-        assert "OVER (" not in sql and "QUALIFY" not in sql
-        assert "GROUP BY check_name) b" in sql
-        assert "ON b.check_name = c.check_name AND b.last_at = c.checked_at_utc" in sql
+        assert "OVER (" not in sql and "QUALIFY" not in sql and "still_written" not in sql
+        assert f"SELECT {key.format(c='check_name')} AS k, MAX(checked_at_utc) AS last_at" in sql
+        assert "GROUP BY k) b" in sql
+        assert f"ON b.k = {key.format(c='c.check_name')} AND b.last_at = c.checked_at_utc" in sql
         assert "result" not in sql
+    assert "SELECT COUNT(DISTINCT check_name) AS n_retired" in recon_retired_count_sql()
+    assert "WHERE check_name NOT IN (SELECT c.check_name" in recon_retired_count_sql()
     assert "COALESCE(COUNT_IF(c.source_value = c.warehouse_value), 0)" in recon_equal_count_sql()
     # A NULL side is DIFF (07_recon_checks.sql), so it must count as unequal.
     assert "COALESCE(COUNT_IF(NOT IFNULL(c.source_value = c.warehouse_value, FALSE)), 0)" in recon_unequal_count_sql()
