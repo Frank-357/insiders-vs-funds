@@ -148,7 +148,7 @@ def _sales():
         "value_usd": [22000.0, 11000.0, 2200.0, None],   # price only in a footnote on the last line
         "is_10b5_1": [True, True, False, False],
         "accession": ["a1", "a1", "a2", "a3"],
-        "corrected_later": [True, False, None, False],   # None: a live 4/A without filing_date yet
+        "corrected_later": [True, False, None, False],   # None: no filing_date and no accepted_at_utc (CLO-47)
     })
 
 

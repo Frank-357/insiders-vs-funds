@@ -42,6 +42,7 @@ def test_versions_joins_and_chain_use_the_public_date():
     fact = _body("FACT_INSIDER_TXN_NEW")
     assert "p.public_date >= c.valid_from AND p.public_date < c.valid_to" in fact
     assert "COALESCE(rp.public_date, p.public_date) AS root_filing_date" in fact
+    assert "LEFT JOIN FILING_PUBLIC_DATE rp ON rp.accession = ch.root_accession" in fact
     assert "ch.next_public_date AS superseded_filing_date" in fact
     assert "IFF(f.document_type LIKE '%/A', f.date_of_original_submission, p.public_date)" in fact
     bridge = _body("BRIDGE_FILING_OWNER_NEW")
@@ -54,3 +55,15 @@ def test_fact_filing_date_is_the_public_date():
     fact = _body("FACT_INSIDER_TXN_NEW")
     assert re.search(r"t\.transaction_date, p\.public_date AS filing_date, f\.accepted_at_utc,", fact)
     assert not re.search(r"\bf\.filing_date\b", fact)
+
+
+def test_windows_order_by_the_public_date():
+    # Frank, PR #75 reviews (12/3, 12/4): the checks above still pass when one window of the 4/A chain,
+    # or a dimension's LAG / LEAD, stops ordering by the public date. These pin the ORDER BY.
+    chain = re.search(r"\bchain AS \((.*?)\n\), fn AS", _body("FACT_INSIDER_TXN_NEW"), re.S).group(1)
+    assert re.findall(r"OVER \(([^)]*)\)", chain) == ["PARTITION BY family ORDER BY is_amend, public_date, accession"] * 4
+    for dim, key in [("DIM_COMPANY", "cik"), ("DIM_INSIDER", "owner_cik")]:
+        body = _body(f"{dim}_NEW")
+        assert len(re.findall(r"\b(?:LAG|LEAD)\(", body)) == 2, dim
+        # windows partitioned by the key alone: the LAG that starts a version and the LEAD that ends it
+        assert re.findall(rf"OVER \(PARTITION BY {key} ([^)]*)\)", body) == ["ORDER BY public_date"] * 2, dim
