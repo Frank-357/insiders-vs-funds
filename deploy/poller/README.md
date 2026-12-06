@@ -27,7 +27,8 @@ bash deploy/poller/deploy.sh
 
 注意：`deploy.sh` 一次部署全部三个 job 和两个定时触发器。只是为了写历史跑它，`form4-poll` 每 5 分钟一次的定时也会建起来，并且马上跑第一次。
 
-- **service account** `form4-poller`，没有 key 文件。权限只有三项：Cloud SQL Client、`cloudsql-app-pw` 这一个 secret 的 Secret Accessor、两个 job 的 Run Invoker（Cloud Scheduler 用它启动 job）。
+- **service account** `form4-poller`，没有 key 文件。权限：Cloud SQL Client；`cloudsql-app-pw` 这一个 secret 的 Secret Accessor；三个 job 各自的 Run Invoker（Cloud Scheduler 用它启动 job）；填了 `GCS_BUCKET` 时，再加这一个 bucket 的 Storage Object Viewer（`form4-load-dataset` 读 zip 用）。给 job 加 Run Invoker 要 `run.jobs.setIamPolicy`，Editor 没有，所以 `deploy.sh` 要由 project Owner 跑（12/1 Tianrun 用 Editor 跑到这一步被拒，Linear CLO-47）。
+- **内存**：`form4-poll`、`form4-backfill` 用 512Mi（一次处理一份申报，不读 zip，不用 pandas）；只有 `form4-load-dataset` 用 `LOAD_MEMORY`（默认 2Gi）。
 - **密码**由 Secret Manager 注入成 `CLOUDSQL_PASSWORD`，固定用最新的 ENABLED 版本，不用 `latest`（原因见 `cloudsql/setup_instance.sh`）。改了密码要重跑一次 `deploy.sh`。
 - **连接**走 Cloud Run 自带的 Cloud SQL 连接（`/cloudsql/<connection name>` unix socket），不开公网 IP 白名单。
 
@@ -98,7 +99,7 @@ bash deploy/poller/deploy.sh
 - 每次运行最后打一行 JSON：`poll pass done`，带 `listed` / `already_loaded` / `inserted` / `failed` / `overflow` / `lag_seconds_newest`。位置是 Logging，`resource.type="cloud_run_job"`。
 - 某一份申报出错时，记一行 `severity=ERROR` 的 `filing failed`（带 accession），其他申报照常写。这次运行最后会以 exit 1 结束，在 Cloud Run 里显示为 failed。
 - `alert_policy.json` 设了两种提醒：任何一次执行失败；30 分钟内没有一次成功的 `form4-poll`。
-- 出现 `overflow`，说明这一页 feed 里没有一份是库里已经有的，中间可能漏了。第二天早上的 backfill 会补上；急的话手动跑 `gcloud run jobs execute form4-backfill --args=--backfill,YYYYMMDD`。
+- 出现 `overflow`，说明这一页 feed 里没有一份是库里已经有的，中间可能漏了。第二天早上的 backfill 会补上；急的话手动跑 `gcloud run jobs execute form4-backfill --region=$GCP_REGION --args=-m,ingestion.form4.poll,--backfill,YYYYMMDD`（镜像的 ENTRYPOINT 是 `python`，所以 `--args` 要从 `-m` 写起）。
 
 ## 本地验证（11/16，本地 MySQL 8 的临时库，不是 `ops`）
 

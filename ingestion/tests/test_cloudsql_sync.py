@@ -135,3 +135,178 @@ def test_no_ddl_inside_the_snowflake_transaction(monkeypatch):
     begin, commit = seen.index("BEGIN"), seen.index("COMMIT")
     assert any(s.startswith("CREATE") and "TMP_ACCESSIONS" in s for s in seen[:begin])
     assert not [s for s in seen[begin:commit] if s.split()[0] in ("CREATE", "DROP", "ALTER", "TRUNCATE")]
+
+
+# ---------------------------------------------------------------- upload retry, failed run rows, connection
+# (#48 review follow-ups: Tianrun's 11/30 upload failures in Linear CLO-47; "one row per run" in 09)
+
+class _Cur:
+    def __init__(self, seen, fail_on=None):
+        self.seen, self.fail_on = seen, fail_on
+
+    def execute(self, sql, args=None):
+        s = " ".join(sql.split())
+        self.seen.append(s)
+        if self.fail_on and self.fail_on in s:
+            raise RuntimeError(f"boom on {self.fail_on}")
+
+    def fetchone(self):
+        return (None,)
+
+
+class _SF:
+    def __init__(self, fail_on=None):
+        self.seen, self.fail_on = [], fail_on
+
+    def cursor(self):
+        return _Cur(self.seen, self.fail_on)
+
+
+def _offline_sync(monkeypatch, **overrides):
+    batch = {t: [] for t in S.TABLES}
+    batch["filing"] = [{"accession": "0000000000-26-000001", "source": "dataset"}]
+    monkeypatch.setattr(S, "last_watermark", lambda sf: datetime(2026, 12, 1, 12, 0))
+    monkeypatch.setattr(S, "target_types", lambda sf: {v[0]: {} for v in S.TABLES.values()})
+    monkeypatch.setattr(S, "extract", lambda mysql, since, page: iter([(batch, datetime(2026, 12, 2))]))
+    monkeypatch.setattr(S, "upload", lambda sf, tmp, rows, cols: None)
+    monkeypatch.setattr(S, "merge_sql", lambda *a, **k: "MERGE INTO t")
+    monkeypatch.setattr(S, "replace_sql", lambda *a, **k: ["DELETE FROM t"])
+    for name, fn in overrides.items():
+        monkeypatch.setattr(S, name, fn)
+
+
+def _failed_rows(seen):
+    return [s for s in seen if s.startswith("INSERT INTO INSIDERS.OPS.CLOUDSQL_SYNC_RUN") and "'failed'" in s]
+
+
+def _upload_sf_and_rows():
+    sf = _SF()
+    return sf, [{"accession": "a1", "n": 1}], ["accession", "n"]
+
+
+def test_upload_retries_only_failed_uploads_then_succeeds(monkeypatch):
+    pytest.importorskip("pandas")
+    calls, waits = [], []
+
+    def flaky(sf, df, table):
+        calls.append(table)
+        if len(calls) <= 2:
+            raise Exception("250003: Failed to upload files. Connection refused (os error 61)")
+        return (True, 1, 1, None)
+
+    monkeypatch.setattr(S, "_write_pandas", flaky)
+    sf, rows, cols = _upload_sf_and_rows()
+    S.upload(sf, "TMP_FILING", rows, cols, sleep=waits.append)
+    assert calls == ["TMP_FILING"] * 3
+    assert waits == list(S.UPLOAD_RETRY_SECONDS[:2])
+    assert sf.seen[0].startswith("CREATE TEMPORARY TABLE IF NOT EXISTS TMP_FILING")
+
+
+def test_upload_does_not_retry_other_errors(monkeypatch):
+    pytest.importorskip("pandas")
+    waits = []
+
+    def broken(sf, df, table):
+        raise ValueError("Numeric value 'x' is not recognized")
+
+    monkeypatch.setattr(S, "_write_pandas", broken)
+    sf, rows, cols = _upload_sf_and_rows()
+    with pytest.raises(ValueError):
+        S.upload(sf, "TMP_FILING", rows, cols, sleep=waits.append)
+    assert waits == []
+
+
+def test_upload_gives_up_after_the_last_wait(monkeypatch):
+    pytest.importorskip("pandas")
+    calls, waits = [], []
+
+    def always(sf, df, table):
+        calls.append(1)
+        raise Exception("Failed to upload files. Connection refused")
+
+    monkeypatch.setattr(S, "_write_pandas", always)
+    sf, rows, cols = _upload_sf_and_rows()
+    with pytest.raises(Exception, match="Failed to upload files"):
+        S.upload(sf, "TMP_FILING", rows, cols, sleep=waits.append)
+    assert len(calls) == len(S.UPLOAD_RETRY_SECONDS) + 1
+    assert waits == list(S.UPLOAD_RETRY_SECONDS)
+
+
+def test_empty_table_is_created_but_not_uploaded(monkeypatch):
+    pytest.importorskip("pandas")
+    monkeypatch.setattr(S, "_write_pandas", lambda *a: pytest.fail("nothing to upload"))
+    sf = _SF()
+    S.upload(sf, "TMP_FOOTNOTE", [], ["accession"])
+    assert sf.seen == ["CREATE TEMPORARY TABLE IF NOT EXISTS TMP_FOOTNOTE (accession VARCHAR)"]
+
+
+def test_failure_before_begin_still_writes_a_failed_run_row(monkeypatch):
+    def upload_fails(sf, tmp, rows, cols):
+        raise RuntimeError("Failed to upload files. Connection refused")
+
+    _offline_sync(monkeypatch, upload=upload_fails)
+    sf = _SF()
+    with pytest.raises(RuntimeError, match="Failed to upload"):
+        S.sync(None, sf)
+    assert "BEGIN" not in sf.seen and "ROLLBACK" not in sf.seen
+    assert len(_failed_rows(sf.seen)) == 1
+    assert not [s for s in sf.seen if "'ok'" in s]
+
+
+def test_missing_09_tables_writes_a_failed_run_row_and_exits(monkeypatch):
+    def no_tables(sf):
+        raise SystemExit("run snowflake/09_cloudsql_sync.sql first: missing RAW.['CLOUDSQL_FILING']")
+
+    _offline_sync(monkeypatch, target_types=no_tables)
+    sf = _SF()
+    with pytest.raises(SystemExit):
+        S.sync(None, sf)
+    assert len(_failed_rows(sf.seen)) == 1
+
+
+def test_failure_inside_the_transaction_rolls_back_then_writes_the_failed_row(monkeypatch):
+    _offline_sync(monkeypatch)
+    sf = _SF(fail_on="MERGE INTO t")
+    with pytest.raises(RuntimeError, match="boom"):
+        S.sync(None, sf)
+    rollback = sf.seen.index("ROLLBACK")
+    failed = sf.seen.index(_failed_rows(sf.seen)[0])
+    assert sf.seen.index("BEGIN") < rollback < failed
+    assert "COMMIT" not in sf.seen
+
+
+def test_unreachable_snowflake_raises_the_original_error(monkeypatch, capsys):
+    """If even the failed-row INSERT fails, the run still ends with the first error, and the log says so."""
+    def watermark_fails(sf):
+        raise RuntimeError("could not connect")
+
+    _offline_sync(monkeypatch, last_watermark=watermark_fails)
+    sf = _SF(fail_on="INSERT INTO INSIDERS.OPS.CLOUDSQL_SYNC_RUN")
+    with pytest.raises(RuntimeError, match="could not connect"):
+        S.sync(None, sf)
+    assert "could not write the failed run row" in capsys.readouterr().out
+
+
+def test_successful_run_writes_one_ok_row_and_no_failed_row(monkeypatch):
+    _offline_sync(monkeypatch)
+    sf = _SF()
+    stats = S.sync(None, sf)
+    assert [s for s in sf.seen if "'ok'" in s] and not _failed_rows(sf.seen)
+    assert stats["watermark_from"] == datetime(2026, 12, 1, 12, 0) - S.OVERLAP
+    assert stats["watermark_to"] == datetime(2026, 12, 2)
+
+
+def test_snowflake_connect_kwargs():
+    assert S.snowflake_connect_kwargs("team6", {}) == {"connection_name": "team6"}
+    env = {"SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/snowflake/rsa_key.p8", "SNOWFLAKE_ACCOUNT": "acct",
+           "SNOWFLAKE_USER": "SYNC_SVC", "SNOWFLAKE_ROLE": "CLOUDSQL_SYNC"}
+    kw = S.snowflake_connect_kwargs(None, env)
+    assert kw == {"account": "acct", "user": "SYNC_SVC", "authenticator": "SNOWFLAKE_JWT",
+                  "private_key_file": "/secrets/snowflake/rsa_key.p8", "role": "CLOUDSQL_SYNC",
+                  "warehouse": "TEAM6_WH", "database": "INSIDERS"}
+    assert "password" not in kw
+    assert S.snowflake_connect_kwargs("team6", env) == {"connection_name": "team6"}   # the named entry wins
+    with pytest.raises(SystemExit, match="SNOWFLAKE_USER"):
+        S.snowflake_connect_kwargs(None, {"SNOWFLAKE_PRIVATE_KEY_FILE": "/k", "SNOWFLAKE_ACCOUNT": "a"})
+    with pytest.raises(SystemExit, match="--connection"):
+        S.snowflake_connect_kwargs(None, {})

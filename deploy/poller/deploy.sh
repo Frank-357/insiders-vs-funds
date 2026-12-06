@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CLO-43 · P3-4: deploy the live Form 4 poller as two Cloud Run Jobs + two Cloud Scheduler triggers.
+# CLO-43 · P3-4: deploy the live Form 4 poller as three Cloud Run Jobs + two Cloud Scheduler triggers.
 # Re-runnable: creates what is missing, updates the rest (a new image every run).
 #
 #   bash deploy/poller/deploy.sh            # from the repo root; values come from the environment / .env
@@ -16,10 +16,16 @@
 # LOAD_TASK_TIMEOUT (default 3h: a task loads every LOAD_TASKS-th quarter of its range one after another).
 # It gets GCS_BUCKET from .env, the bucket that holds raw/form345/ (also granted objectViewer below).
 #
-# Runs as service account form4-poller (no key file): Cloud SQL Client, Secret Accessor on cloudsql-app-pw
-# only, Run Invoker on the two jobs only (Cloud Scheduler uses it to start them). The DB password reaches the
-# job as env var CLOUDSQL_PASSWORD from Secret Manager, pinned to the newest ENABLED version (setup_instance.sh
-# disables a version that never reached the database, so the `latest` alias could point at a disabled one).
+# form4-poll and form4-backfill run with 512Mi (one filing at a time; no pandas, no zip); only
+# form4-load-dataset needs LOAD_MEMORY.
+#
+# Runs as service account form4-poller (no key file): Cloud SQL Client; Secret Accessor on cloudsql-app-pw
+# only; Run Invoker on each of the three jobs only (Cloud Scheduler uses it to start them); and, when
+# GCS_BUCKET is set, Storage Object Viewer on that one bucket (form4-load-dataset reads the zips). Adding Run
+# Invoker on a job needs run.jobs.setIamPolicy, which Editor does not have: run this script as a project Owner.
+# The DB password reaches the job as env var CLOUDSQL_PASSWORD from Secret Manager, pinned to the newest
+# ENABLED version (setup_instance.sh disables a version that never reached the database, so the `latest`
+# alias could point at a disabled one).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -71,7 +77,7 @@ echo "== build $IMAGE"
 gcloud builds submit --region="$REGION" --config deploy/poller/cloudbuild.yaml --substitutions=_IMAGE="$IMAGE" "${P[@]}" .
 
 job() {  # name, task timeout, args (comma separated, may be empty), [tasks], [memory], [extra env vars]
-  local name=$1 timeout=$2 args=$3 tasks=${4:-1} memory=${5:-2Gi} extra_env=${6:-} verb=create
+  local name=$1 timeout=$2 args=$3 tasks=${4:-1} memory=${5:-512Mi} extra_env=${6:-} verb=create
   gcloud run jobs describe "$name" --region="$REGION" "${P[@]}" >/dev/null 2>&1 && verb=update
   gcloud run jobs "$verb" "$name" --region="$REGION" "${P[@]}" --image="$IMAGE" \
     --service-account="$SA" --set-cloudsql-instances="$CLOUDSQL_INSTANCE" \

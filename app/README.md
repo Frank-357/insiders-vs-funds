@@ -26,7 +26,7 @@ Two pages:
 |---|---|
 | `streamlit_app.py` | The flagged-companies page with the quarter picker and the 2×2 (the app's entry point) |
 | `pages/1_Company_timeline.py` | The company timeline page |
-| `db.py` | The only place that talks to Snowflake: `run_query(sql)` over `st.connection("snowflake")` |
+| `db.py` | The only place that talks to Snowflake: `run_query(sql)` over `st.connection(...)` (local secrets, or the Cloud Run key pair) |
 | `queries.py` | The SQL; no Streamlit import, tested without a connection |
 | `timeline.py` | The timeline's data shaping and its Altair chart; no Streamlit import |
 | `check.py` | The Check expander: every number on the page next to the SQL that computes it |
@@ -59,10 +59,11 @@ catches up within that time.
 
 ## Where it runs
 
-Streamlit in Snowflake or Cloud Run is not decided yet (Linear CLO-80). `st.connection("snowflake")`
-works in both: in Streamlit in Snowflake it uses the app's own session, on Cloud Run it reads
-`[connections.snowflake]` from the secrets. The pages should not need to change; anything about the
-connection stays in `db.py` and the secrets.
+Final: Cloud Run (Frank, 11/14 in Linear CLO-80). How to deploy: `deploy/app/README.md`. On Cloud Run
+`db.py` logs in with a key pair as the read-only service user (role `AGENT`), from environment variables
+and a private key mounted from Secret Manager; with no `SNOWFLAKE_PRIVATE_KEY_FILE` in the environment it
+uses `st.connection("snowflake")` as before, so local runs do not change. The pages do not know the
+difference; anything about the connection stays in `db.py`.
 
 ## Data checks page (CLO-84)
 

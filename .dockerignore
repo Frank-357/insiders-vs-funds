@@ -1,4 +1,4 @@
-# Keep secrets and data out of the build context (CLO-43, deploy/poller/).
+# Keep secrets and data out of the build context (CLO-43; deploy/poller/, deploy/sync/, deploy/app/).
 .env
 .env.*
 !.env.example
@@ -9,3 +9,12 @@ data/
 **/*.pyc
 .streamlit/secrets.toml
 *.json.key
+# Same secret patterns as .gitignore, so a later `COPY . .` cannot pull a key into an image
+*.pem
+*.p8
+*.key
+service-account*.json
+*-credentials.json
+gcp-key*.json
+snowflake_config.toml
+connections.toml
