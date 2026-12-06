@@ -29,7 +29,8 @@ MCP 演示（Linear CLO-17）用的 5 个问题。每个问题写了：问题原
 | 问题 | 对这几题的影响 |
 |---|---|
 | CLO-118：部分 2025 年 13F 的 `value_usd` 小了 1000 倍 | 第 4 题的 Berkshire 不受影响：GOOGL 持仓的 `value_usd / shares` = 243.10 美元，价格表 2025-09-30 的 `close_raw_usd` 是 242.51 美元，量级一致。别的机构的金额没核对，演示时不要拿金额排名 |
-| CLO-119：0 股的占位申报 | Berkshire 两季 0 股的行都是 0 |
+| CLO-119：0 股的占位申报 | Berkshire 两季 0 股的行都是 0。第 4 题比持仓的 SQL 两季都只取 `shares > 0` 的行（和 signals.yaml v5 数持有机构的口径一样），换成会报占位申报的机构，也不会凭空多出"新买""清仓" |
+| CLO-117（#80）：05 按多季 id_map 重跑以后，只有最新一季 id_map 里的 CUSIP 有 `is_current` 的版本 | 第 4 题不再用 `is_current` 接 `DIM_SECURITY`：持仓行有 `security_sk` 就接它指向的版本（这一季该用的那一版），没有的（id_map 没加载那一季，现在 2025Q2 的 41 行都是这样）接这只 CUSIP 最新的版本 |
 | CLO-69：201 行交易日期是错的 | 201 行里，第 5 题那一周申报的有 0 行，HOOD 和 GETY 的也是 0 行（`clo69` 那条 SQL，06:59:39 UTC） |
 
 ```sql
@@ -273,13 +274,14 @@ ORDER BY f.fund_cik
 
 ```sql
 WITH q3 AS (
-  SELECT cusip, shares, value_usd FROM INSIDERS.MART.FACT_FUND_HOLDING
-  WHERE fund_cik = '0001067983' AND quarter = '2025Q3'
+  SELECT cusip, security_sk, shares, value_usd FROM INSIDERS.MART.FACT_FUND_HOLDING
+  WHERE fund_cik = '0001067983' AND quarter = '2025Q3' AND shares > 0
 ), q2 AS (
-  SELECT cusip, shares, value_usd FROM INSIDERS.MART.FACT_FUND_HOLDING
-  WHERE fund_cik = '0001067983' AND quarter = '2025Q2'
+  SELECT cusip, security_sk, shares, value_usd FROM INSIDERS.MART.FACT_FUND_HOLDING
+  WHERE fund_cik = '0001067983' AND quarter = '2025Q2' AND shares > 0
 ), c AS (
   SELECT COALESCE(q3.cusip, q2.cusip) AS cusip,
+         COALESCE(q3.security_sk, q2.security_sk) AS security_sk,
          CASE WHEN q2.cusip IS NULL THEN 'new'
               WHEN q3.cusip IS NULL THEN 'exited'
               WHEN q3.shares > q2.shares THEN 'added'
@@ -288,27 +290,36 @@ WITH q3 AS (
          q2.shares AS shares_2025q2, q3.shares AS shares_2025q3,
          q2.value_usd AS value_usd_2025q2, q3.value_usd AS value_usd_2025q3
   FROM q3 FULL OUTER JOIN q2 ON q2.cusip = q3.cusip
+), named AS (
+  -- the version the holding row points to (security_sk); a row from a quarter id_map has no version
+  -- for (security_sk is NULL) gets the CUSIP's latest version instead
+  SELECT c.*, s.ticker, s.name_13f, s.title_13f
+  FROM c
+  LEFT JOIN INSIDERS.MART.DIM_SECURITY s ON s.cusip = c.cusip
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY c.cusip
+                             ORDER BY IFF(s.security_sk = c.security_sk, 0, 1), s.valid_from DESC) = 1
 )
-SELECT c.change, c.cusip, s.ticker, s.name_13f, s.title_13f,
-       c.shares_2025q2, c.shares_2025q3, c.value_usd_2025q2, c.value_usd_2025q3,
-       COUNT(*) OVER (PARTITION BY c.change) AS n_in_group
-FROM c
-LEFT JOIN INSIDERS.MART.DIM_SECURITY s ON s.cusip = c.cusip AND s.is_current
-ORDER BY c.change, c.cusip
+SELECT change, cusip, ticker, name_13f, title_13f,
+       shares_2025q2, shares_2025q3, value_usd_2025q2, value_usd_2025q3,
+       COUNT(*) OVER (PARTITION BY change) AS n_in_group
+FROM named
+ORDER BY change, cusip
 ```
+
+为什么不用 `DIM_SECURITY.is_current` 接名字：CLO-117（#80）以后，只有最新一季 id_map 里的 CUSIP 有当前版本；不在最新一季 id_map 里的 CUSIP（没人持有了，或者持有的机构不到 2 家）一个当前版本都没有，`is_current` 一接，`ticker`、`name_13f` 就成了 NULL。持仓行的 `security_sk` 指向这一季该用的那一版；id_map 没加载的季度（现在的 2025Q2）`security_sk` 是 NULL，就退回这只 CUSIP 最新的版本。两季都只取 `shares > 0` 的行：0 股的占位行不算持有（CLO-119，signals.yaml v5）。
 
 **核对 SQL**：用 `EXCEPT` 比两个季度的 CUSIP 集合，再核对两季的合计，并用隐含价格检查金额单位（CLO-118）：
 
 ```sql
 SELECT 'new' AS change, cusip FROM (
-  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q3'
+  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q3' AND shares > 0
   EXCEPT
-  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q2')
+  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q2' AND shares > 0)
 UNION ALL
 SELECT 'exited', cusip FROM (
-  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q2'
+  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q2' AND shares > 0
   EXCEPT
-  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q3')
+  SELECT cusip FROM INSIDERS.MART.FACT_FUND_HOLDING WHERE fund_cik = '0001067983' AND quarter = '2025Q3' AND shares > 0)
 ORDER BY 1, 2
 ```
 
@@ -326,7 +337,7 @@ ORDER BY h.quarter
 SELECT h.cusip, h.shares, h.value_usd, h.value_usd / h.shares AS implied_price_usd,
        p.close_raw_usd AS close_raw_usd_on_period_end, h.period_end_date
 FROM INSIDERS.MART.FACT_FUND_HOLDING h
-JOIN INSIDERS.MART.DIM_SECURITY s ON s.cusip = h.cusip AND s.is_current
+JOIN INSIDERS.MART.DIM_SECURITY s ON s.security_sk = h.security_sk
 LEFT JOIN INSIDERS.MART.FACT_DAILY_PRICE p ON p.ticker = s.price_ticker AND p.date = h.period_end_date
 WHERE h.fund_cik = '0001067983' AND h.quarter = '2025Q3' AND h.cusip = '02079K305'
 ```
@@ -346,8 +357,9 @@ WHERE h.fund_cik = '0001067983' AND h.quarter = '2025Q3' AND h.cusip = '02079K30
 | 2025Q2 | 41 | 1 | 2025-08-14 | 无 | 0 | 257,521,776,925 |
 | 2025Q3 | 41 | 1 | 2025-11-14 | 无 | 0 | 267,334,501,955 |
 
-  工具那 42 行按季度加起来，行数和金额与这张表一样。
+  工具那 42 行按季度加起来，行数和金额与这张表一样。这两个合计假设 Berkshire 每一行的金额单位都一样，只用 GOOGL 一行验过单位（下一条）；CLO-118 写明 2025 年部分 13F 的 `value_usd` 小了 1000 倍，`value_usd` 不能当准确金额用（`docs/gold_13f_fund_buying.md`），演示时金额只说量级。
 - 隐含价格的 SQL 返回 1 行：GOOGL 持仓 4,338,397,121 / 17,846,142 = 243.10 美元。价格表 2025-09-30 的 `close_raw_usd` 是 242.51 美元，所以金额单位是美元，不是千美元。
+- 12/6 00:07–00:10 UTC（TRANSFORMER，MART 还没按 #80 重跑 05）按改过的 SQL 重跑：比持仓的 SQL 42 行，和改之前的写法逐行一样；`EXCEPT`、合计、隐含价格三条的结果也和上面一样。另外在查询里把 GOOGL、DHI 两只 CUSIP 改成"没有当前版本"（模拟 #80 之后它们不在最新一季 id_map 里）：旧写法这两行的 `ticker`、`name_13f` 都是 NULL，隐含价格那条返回 0 行；新写法照样是 GOOGL / ALPHABET INC、DHI / D R HORTON INC，隐含价格返回 1 行。
 
 **注意点**：
 
@@ -449,16 +461,33 @@ SELECT COUNT(*) n_filings_in_week, COUNT_IF(EXISTS (SELECT 1 FROM INSIDERS.STAGI
 FROM (SELECT DISTINCT accession FROM INSIDERS.MART.FACT_INSIDER_TXN WHERE issuer_cik='0001898496' AND filing_date BETWEEN '2025-12-29' AND '2025-12-31' AND table_kind='N' AND transaction_code='S') a
 ```
 
-- 同样的情况也进了信号：GETY 2025Q3 算进高管信号的 13 份申报（不是 10b5-1 的 S），13 份的脚注都有 "sales to cover"（07:00:44 UTC，1 行）。spec 3.1 规定 2023-04 以后只看勾选框，所以按规则这些都算"高管在卖"。要不要排除这种卖股交税，是信号定义（CLO-24）的问题，这里只记下来：
+- 同样的情况也进了信号：下面这条 SQL 按 06 第 3 节的条件数 GETY 2025Q3 算进高管信号的申报（Form 4 / 4/A、Table I、代码 S、不是 10b5-1、交易日在这一季；officer 或 director，一份申报算 `owner_cik` 最小的那个人；事件日 2025-11-14 当时有效的版本：申报日和原件申报日都不晚于事件日，事件日以前没有被 4/A 取代）。结果是 13 份申报、12 个人（有一个人 9/12、9/26 各交了一份），12 就是 `SIGNAL_COMPANY_QUARTER.n_insider_sellers`；13 份的脚注都有 "sales to cover"（12/6 00:10:05 UTC，TRANSFORMER，1 行）。不加 06 那几个条件的话，也是 13 份：13 份都是原件、都由 officer 或 director 申报、都在 9/12 或 9/26 交的、没有被取代。spec 3.1 规定 2023-04 以后只看勾选框，所以按规则这些都算"高管在卖"。要不要排除这种卖股交税，是信号定义（CLO-24）的问题，这里只记下来：
 
 ```sql
-WITH a AS (
-  SELECT DISTINCT t.accession FROM INSIDERS.MART.FACT_INSIDER_TXN t
-  WHERE t.issuer_cik='0001898496' AND t.quarter='2025Q3' AND t.document_type IN ('4','4/A') AND t.table_kind='N' AND t.transaction_code='S' AND NOT t.is_10b5_1
+WITH sq AS (
+  SELECT issuer_cik, quarter, event_date, n_insider_sellers FROM INSIDERS.MART.SIGNAL_COMPANY_QUARTER
+  WHERE issuer_cik = '0001898496' AND quarter = '2025Q3'
+), lines AS (   -- 06 section 3: Form 4 / 4/A, Table I, code S, not 10b5-1, transaction date in the quarter
+  SELECT DISTINCT t.accession, t.root_filing_date, t.filing_date, t.superseded_filing_date
+  FROM INSIDERS.MART.FACT_INSIDER_TXN t JOIN sq ON sq.issuer_cik = t.issuer_cik AND sq.quarter = t.quarter
+  WHERE t.document_type IN ('4', '4/A') AND t.table_kind = 'N' AND t.transaction_code = 'S' AND NOT t.is_10b5_1
+), f AS (       -- officer or director, smallest owner CIK; the version counted on the event date (D4)
+  SELECT l.accession, MIN(b.owner_cik) AS person_cik
+  FROM lines l CROSS JOIN sq
+  JOIN INSIDERS.MART.BRIDGE_FILING_OWNER b ON b.accession = l.accession AND (b.is_officer OR b.is_director)
+  WHERE l.filing_date <= sq.event_date AND l.root_filing_date <= sq.event_date
+    AND (l.superseded_filing_date IS NULL OR l.superseded_filing_date > sq.event_date)
+  GROUP BY l.accession
 )
-SELECT COUNT(*) n_filings, COUNT_IF(EXISTS (SELECT 1 FROM INSIDERS.STAGING.FOOTNOTE f WHERE f.accession=a.accession AND f.footnote_text ILIKE '%sales to cover%')) n_sell_to_cover
-FROM a
+SELECT (SELECT COUNT(*) FROM lines) AS n_filings_before_06_filters,
+       COUNT(*) AS n_filings, COUNT(DISTINCT f.person_cik) AS n_people,
+       (SELECT n_insider_sellers FROM sq) AS n_insider_sellers,
+       COUNT_IF(EXISTS (SELECT 1 FROM INSIDERS.STAGING.FOOTNOTE x
+                        WHERE x.accession = f.accession AND x.footnote_text ILIKE '%sales to cover%')) AS n_sell_to_cover
+FROM f
 ```
+
+  返回 1 行：`n_filings_before_06_filters` 13，`n_filings` 13，`n_people` 12，`n_insider_sellers` 12，`n_sell_to_cover` 13。
 
 - 第 5 名是 4 人，不止一家公司是 4 人，`LIMIT 5` 按 `issuer_cik` 取了 Jack in the Box。演示时只讲第 1 名。
 - 这一周按申报日划。交易日在 12 月最后几天、2026 年 1 月才申报的那些，不在 MART 里。
