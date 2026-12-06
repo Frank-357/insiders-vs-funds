@@ -488,6 +488,9 @@ def test_return_is_chain_linked_across_a_ticker_change():
     assert "(gz.growth - 1) - (bx.bench_exit_usd / be.close_adj_usd - 1) AS excess_return" in code
     assert "LEFT JOIN BT_GROWTH gz ON gz.quarter = e.quarter AND gz.cusip = e.price_cusip AND gz.date = e.eff_exit_date" in code
     assert "/ e.entry_price_usd" not in code   # no ratio of two closes that may come from two tickers
+    # both LAGs run over the whole series: partitioning by ticker would turn the switch step back into a ratio
+    assert "LAG(price_ticker) OVER (PARTITION BY quarter, cusip ORDER BY date) AS prev_ticker" in growth
+    assert "LAG(close_adj_usd) OVER (PARTITION BY quarter, cusip ORDER BY date) AS prev_close" in growth
 
 
 def test_series_stays_on_the_entry_ticker_until_its_last_close():
@@ -517,6 +520,8 @@ def test_series_ends_at_a_gap_longer_than_the_exit_lookback():
     series = _statement("BT_SERIES")
     gap = "SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))"
     assert series.count(gap) == 2   # the entry ticker's run, then the whole series
+    # the count runs from the first row: a gap ends the series, not just the row after it
+    assert series.count("OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps") == 2
     assert "COALESCE(LAG(f.trading_day_seq) OVER (PARTITION BY f.quarter, f.cusip ORDER BY f.date), f.entry_seq) AS prev_seq" in series
     assert "COALESCE(LAG(a.trading_day_seq) OVER (PARTITION BY a.quarter, a.cusip ORDER BY a.date), q.entry_seq) AS prev_seq" in series
     assert series.count("WHERE gaps = 0") == 2

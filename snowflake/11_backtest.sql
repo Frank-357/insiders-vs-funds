@@ -790,7 +790,8 @@ CREATE OR REPLACE TABLE EVENT_RETURN (
   bench_entry_usd       FLOAT,
   bench_exit_usd        FLOAT,
   bench_exit_date       DATE,
-  stock_return          FLOAT,                   -- P_exit / P_entry - 1
+  stock_return          FLOAT,                   -- chain-linked daily from the entry close; a ticker change step counts 0
+                                                 -- (section 6). = P_exit / P_entry - 1 when the ticker never changes
   spy_return            FLOAT,                   -- benchmark.ticker over the same days
   excess_return         FLOAT,                   -- stock_return - spy_return; NULL unless ok or truncated
   config_version        NUMBER(10,0) NOT NULL,
