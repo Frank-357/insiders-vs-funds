@@ -60,15 +60,26 @@ dimension joined without pinning its version; a different quarter or event date;
 
 ## 6. "Does MART match the SEC files?"
 
-That is `OPS.RECON_CHECK`, not something to recompute here. The AGENT role reads MART only, so OPS is
-refused by Snowflake; do not try. Quote the anchors in `CLAUDE.md` with their batch time and give this
-query as text for someone with the TRANSFORMER role. It takes the newest batch of each layer: layers 1-4,
-7 and 8 come from `07_recon_checks.sql`, layers 5-6 (Form 4 through Cloud SQL, CLO-68) are written as a
-batch of their own.
+That is `OPS.RECON_CHECK`, not something to recompute here. The AGENT role cannot read OPS (Snowflake
+refuses it; do not try), but the same table is the MART view `INSIDERS.MART.RECON_CHECK_V`
+(`../../snowflake/17_recon_check_view.sql`, Linear CLO-84), so read it with `run_readonly_sql`. Take the
+newest batch of each layer: layers 1-4, 7 and 8 come from `07_recon_checks.sql`, layers 5-6 (Form 4
+through Cloud SQL, CLO-68) are written as a batch of their own. The newest batches together are more than
+the 500-row cap, so count per layer first, then list the DIFF rows:
 
 ```sql
-SELECT check_name, source_value, warehouse_value, result, checked_at_utc
-FROM INSIDERS.OPS.RECON_CHECK
-QUALIFY checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY SPLIT_PART(check_name, ' | ', 1))
-ORDER BY check_name;
+WITH latest AS (
+  SELECT * FROM INSIDERS.MART.RECON_CHECK_V
+  QUALIFY checked_at_utc = MAX(checked_at_utc) OVER (PARTITION BY SPLIT_PART(check_name, ' | ', 1))
+)
+SELECT SPLIT_PART(check_name, ' | ', 1) AS layer, MAX(checked_at_utc) AS batch_utc, COUNT(*) AS n_checks,
+       COUNT_IF(result = 'MATCH') AS n_match, COUNT_IF(result <> 'MATCH') AS n_diff
+FROM latest
+GROUP BY 1
+ORDER BY 1;
 ```
+
+For the DIFF rows, keep the same `latest` and end with
+`SELECT check_name, source_value, warehouse_value, result, checked_at_utc FROM latest WHERE result <> 'MATCH' ORDER BY check_name`.
+Filter after the newest batch is taken, not before (a `WHERE` inside `latest` would pick an older batch's
+DIFF rows). Quote each layer with its batch time; the anchors in `CLAUDE.md` are layer 3 of one batch.

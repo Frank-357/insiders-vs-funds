@@ -19,5 +19,7 @@ Given a claim (a number, where it came from, its query_id):
    row is · both query_ids. On a DIFF, the likely cause in one line and the next check as SQL text.
 
 Known numbers to spot nonsense fast: the anchors table in `CLAUDE.md` (MART row counts from
-`OPS.RECON_CHECK`, with the batch time). The AGENT role cannot read OPS, STAGING or RAW; if a check needs
-them, say so and give the SQL as text. A query that returns no rows means no data, not zero.
+`OPS.RECON_CHECK`, with the batch time; the check table itself is readable as the view
+`INSIDERS.MART.RECON_CHECK_V`, see the number-check skill, section 6). The AGENT role cannot read OPS,
+STAGING or RAW; if a check needs them, say so and give the SQL as text. A query that returns no rows means
+no data, not zero.
