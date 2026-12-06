@@ -22,6 +22,15 @@ BUILDERS = [ROOT / "snowflake" / "05_mart.sql", ROOT / "snowflake" / "06_signal_
 
 KINDS = {"pk", "not_null", "fk", "scd2"}
 SCD2_COLUMNS = ["valid_from", "valid_to", "is_current", "hash_diff"]
+# How many current versions a key has. dim_security (CLO-117, PR #80): a version ends one loaded quarter
+# after its CUSIP leaves id_map, so only CUSIPs in the latest STAGING.ID_MAP quarter have one.
+CURRENT_RULE = {
+    "DIM_COMPANY": "exactly one current version per cik",
+    "DIM_INSIDER": "exactly one current version per owner_cik",
+    "DIM_SECURITY": "exactly one current version per cusip in the latest id_map quarter, none for the others",
+}
+LATEST_ID_MAP_CUSIPS = ("(SELECT DISTINCT cusip FROM INSIDERS.STAGING.ID_MAP "
+                        "WHERE quarter = (SELECT MAX(quarter) FROM INSIDERS.STAGING.ID_MAP)) l ON l.cusip = d.cusip")
 
 
 def _code(sql: str) -> str:
@@ -115,7 +124,7 @@ def test_every_scd2_dimension_has_the_scd2_rules():
         for col in SCD2_COLUMNS:
             assert ("not_null", table, col) in LABELS, f"no not_null test on {table}.{col}"
         for rule in ("valid_from < valid_to", f"no overlap with the next version of the same {nk}",
-                     f"exactly one current version per {nk}", "is_current = (valid_to = 9999-12-31)"):
+                     CURRENT_RULE[table], "is_current = (valid_to = 9999-12-31)"):
             assert ("scd2", table, rule) in LABELS, f"no scd2 test {rule!r} on {table}"
 
 
@@ -160,8 +169,37 @@ def test_labels_say_what_the_sql_does():
             nk = MODEL[table][1]
             if test.startswith("no overlap"):
                 assert f"PARTITION BY {nk} ORDER BY valid_from" in body, (table, test)
-            if test.startswith("exactly one current"):
+            if test == CURRENT_RULE[table] and table == "DIM_SECURITY":
+                assert f"FROM DIM_SECURITY d FULL OUTER JOIN {LATEST_ID_MAP_CUSIPS}" in body, (table, test)
+                assert ("GROUP BY COALESCE(d.cusip, l.cusip) "
+                        "HAVING COUNT_IF(d.is_current) <> IFF(MAX(l.cusip) IS NULL, 0, 1)") in body, (table, test)
+            elif test.startswith("exactly one current"):
                 assert f"GROUP BY {nk} HAVING COUNT_IF(is_current) <> 1" in body, (table, test)
+
+
+def _bad_cusips(current: dict, latest: set) -> set:
+    """The dim_security rule of 15 in Python: {cusip: number of current versions}, the latest quarter's CUSIPs."""
+    return {c for c in set(current) | latest if current.get(c, 0) != (1 if c in latest else 0)}
+
+
+def test_dim_security_current_versions_follow_clo117():
+    # Since #80, a CUSIP that left id_map has no current version, so "exactly one per cusip" fails on a
+    # correct MART once id_map has more than one quarter (Frank, CLO-117, 12/5).
+    labels = {x for k, t, x, _ in TESTS if (k, t) == ("scd2", "DIM_SECURITY")}
+    assert "exactly one current version per cusip" not in labels
+    body = next(b for k, t, x, b in TESTS if (k, t, x) == ("scd2", "DIM_SECURITY", CURRENT_RULE["DIM_SECURITY"]))
+    assert "HAVING COUNT_IF(is_current) <> 1" not in body
+    # 15 takes the latest quarter the way 05's check in section 9 does, so the two cannot drift apart.
+    checks = " ".join(_code((ROOT / "snowflake" / "05_mart.sql").read_text(encoding="utf-8")).split())
+    assert f"LEFT JOIN {LATEST_ID_MAP_CUSIPS}" in checks
+    # The rule on made-up CUSIPs: in the latest quarter with one current version, or gone with none: fine.
+    latest = {"STAYS0000", "BACK00000", "NOVERSION"}
+    current = {"STAYS0000": 1, "BACK00000": 1, "LEFT00000": 0, "GONE00000": 0,
+               "STILLCUR0": 1, "TWOCUR000": 2}
+    assert _bad_cusips(current, latest) == {"NOVERSION", "STILLCUR0", "TWOCUR000"}
+    assert _bad_cusips({"STAYS0000": 1, "LEFT00000": 0}, {"STAYS0000"}) == set()
+    # The old rule (exactly one per CUSIP in DIM_SECURITY) calls the CUSIP that left id_map bad.
+    assert {c for c, n in current.items() if n != 1} >= {"LEFT00000", "GONE00000"}
 
 
 def test_changes_nothing_and_fails_on_bad_rows():
