@@ -286,7 +286,7 @@ erDiagram
 - **在哪**：Snowflake `INSIDERS.MART.BACKTEST_EVENT`（`snowflake/11_backtest.sql` 第 5 节建）
 - **grain**：**一家候选公司 × 一个信号季度**，2018Q1–2025Q3（`backtest.first_quarter` → `last_quarter`）。候选公司 = 这个季度或上一季在 Gold 里有持有记录的发行公司 CIK；上季有人持有、这季没人持有的公司也在，持有数记 0（不然基金卖光的股票会从"基金不买"里消失，spec 第 2 节）。universe 外的公司也在，带 `exclude_reason`
 - **主键**：`(issuer_cik, quarter)`（Snowflake 不强制；不重复靠 Gold 的粒度，`10_gold_publish.sql` 第 4 节查）
-- **列**（26 列，和 `11_backtest.sql` 的 `CREATE TABLE BACKTEST_EVENT` 一致，顺序也一样）：
+- **列**（27 列，和 `11_backtest.sql` 的 `CREATE TABLE BACKTEST_EVENT` 一致，顺序也一样）：
 
 | 列 | 类型 | 意思 |
 | -- | -- | -- |
@@ -313,7 +313,8 @@ erDiagram
 | `price_candidate_rank` | NUMBER(5,0) | 1 = 上季持有最多的那只；> 1 = 排在前面的入场日没价 |
 | `n_price_candidates` | NUMBER(5,0) | 规则 B 的候选只数（> 1 = 多类股公司） |
 | `entry_price_usd` | FLOAT | 入场日复权收盘价 |
-| `gold_holder_growth` | FLOAT | Gold 自己算的 `holder_growth`，留着对账（11 第 7b 节） |
+| `gold_holder_growth` | FLOAT | Gold 自己算的 `holder_growth`，留着对账（11 第 7b 节）；基金一侧读 `fact_fund_holding` 时为空 |
+| `fund_source` | VARCHAR(20) | 基金一侧从哪来：`gold`（默认，读 Gold）或 `fact_fund_holding`（备选 (c)，P9-6：会话变量 `BT_FUND_SOURCE`，按 `fact_fund_holding` 自己数持有机构） |
 | `config_version` | NUMBER(10,0) | 用的 `OPS.signal_config` 版本 |
 | `built_at_utc` | TIMESTAMP_NTZ | 这次建表的时间 |
 

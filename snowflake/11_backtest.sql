@@ -36,6 +36,19 @@
 --     column, so this file cannot check that they match universe.security_categories and
 --     universe.require_cusip_check_digit. Holders are trusted on that point; the universe itself is
 --     re-applied here from the config (above).
+--   * Fallback (c) (P9-6, decided at the Gold cut-off, 12/8): the fund side from MART.FACT_FUND_HOLDING
+--     instead of Gold. Chosen by one session variable, BT_FUND_SOURCE; not set = 'gold' (above):
+--       SET BT_FUND_SOURCE = 'fact_fund_holding';   -- in the same session, before this file
+--     Then holders are counted here, as data_model.md (fact_fund_holding) says: each holding row is
+--     mapped to its company by the DIM_SECURITY version valid on that quarter's period end (the
+--     quarter's own id_map, so last quarter's holdings use last quarter's map; spec 2), only rows with
+--     shares > 0 count (fund_buying.require_positive_shares, v5), distinct fund CIKs over all of the
+--     company's eligible common CUSIPs (D10 v4 rule A). Eligible = the same rules as for Gold below:
+--     category from the config, Gold's token rule on the 13F class title, check digit from id_map.
+--     FACT_FUND_HOLDING is already point-in-time (filings up to the quarter's event date, amendments
+--     by spec 3.2; 05_mart.sql section 5). Gold's tables are not read at all in this mode, and the
+--     Gold-only checks (-20104, -20106) are skipped; -20105, -20107 and -20108 still run and pass on
+--     the values this mode writes (holders_rule, require_positive_shares, one run_id).
 --   * Insider side as in 06_signal_quarter.sql section 3, for every quarter at once.
 --   * Price security (D10 rule B): last quarter's eligible common CUSIPs of the company that have an
 --     id_map ticker, most held first, ties by last quarter's value_usd, then CUSIP; the first with an
@@ -54,7 +67,8 @@
 -- are checked against it first, so a config with a different rule stops the run instead of being
 -- silently ignored. The same goes for Gold: a GOLD_13F_FUND_BUYING without holders_rule or
 -- require_positive_shares, with a value other than the config's, or from another Gold run than
--- GOLD_13F_HOLDERS_BY_CUSIP, stops the run (sections 0 and 2).
+-- GOLD_13F_HOLDERS_BY_CUSIP, stops the run (sections 0 and 2). A BT_FUND_SOURCE other than 'gold' or
+-- 'fact_fund_holding' stops it too (-20113, section 0).
 --
 -- Inputs that must be complete before this is meaningful (Linear CLO-72):
 --   Gold 13F for 2017Q4-2025Q3 (CLO-54 v4 / CLO-56), MART Form 4 history from 2017Q2 (CLO-114 /
@@ -69,6 +83,10 @@
 -- Run after 05_mart.sql and 10_gold_publish.sql (TRANSFORMER):
 --   snow sql -c <connection_name> -f snowflake/11_backtest.sql
 -- No parameters: the quarter range is backtest.first_quarter .. backtest.last_quarter.
+-- Fallback (c), fund side from FACT_FUND_HOLDING (10_gold_publish.sql not needed; 05_mart.sql must have
+-- run with HOLDING_QUARTERS covering 2017Q4-2025Q3 and STAGING.ID_MAP must hold the same quarters):
+--   { echo "SET BT_FUND_SOURCE = 'fact_fund_holding';"; cat snowflake/11_backtest.sql; } \
+--     | snow sql -c <connection_name> --stdin
 
 USE ROLE TRANSFORMER;
 USE WAREHOUSE TEAM6_WH;
@@ -83,8 +101,14 @@ SELECT version AS config_version, config AS c
 FROM INSIDERS.OPS.SIGNAL_CONFIG
 QUALIFY ROW_NUMBER() OVER (ORDER BY version DESC) = 1;
 
+-- Fund-side source (fallback (c), P9-6): the session variable BT_FUND_SOURCE, 'gold' when it is not
+-- set. GETVARIABLE gives NULL for a variable that was never SET (an unset $BT_FUND_SOURCE would be an
+-- error); SET without quotes stores the name in upper case, as read here. Checked below (-20113).
+CREATE OR REPLACE TEMPORARY TABLE BT_SRC AS
+SELECT COALESCE(GETVARIABLE('BT_FUND_SOURCE'), 'gold')::VARCHAR AS fund_source;
+
 CREATE OR REPLACE TEMPORARY TABLE BT_P AS
-SELECT config_version,
+SELECT config_version, (SELECT fund_source FROM BT_SRC) AS fund_source,
        c:backtest:first_quarter::VARCHAR                    AS first_quarter,
        c:backtest:last_quarter::VARCHAR                     AS last_quarter,
        c:fund_buying:disclosure_lag_days::INT               AS disclosure_lag_days,
@@ -151,17 +175,38 @@ BEGIN
 END;
 $$;
 
+-- The fund-side source is one of the two this file implements. A typo stops here, before anything is
+-- read, instead of silently falling back to Gold.
+EXECUTE IMMEDIATE $$
+DECLARE
+  src VARCHAR;
+  other_fund_source EXCEPTION (-20113, 'BT_FUND_SOURCE must be gold (not set = gold) or fact_fund_holding (fallback (c), P9-6). SET BT_FUND_SOURCE = ''fact_fund_holding''; before this file, or UNSET BT_FUND_SOURCE; for Gold.');
+BEGIN
+  IF (NOT EXISTS (SELECT 1 FROM BT_P WHERE fund_source IN ('gold', 'fact_fund_holding'))) THEN
+    RAISE other_fund_source;
+  END IF;
+  src := (SELECT fund_source FROM BT_P);
+  RETURN 'fund side from ' || src;
+END;
+$$;
+
 -- Gold must say how it counted holders. holders_rule (CLO-54 / PR #52, carried by CLO-56) is the
 -- universe.multi_class.holders value Gold implements. Without it a v3 Gold (one primary CUSIP per
 -- company) would be read as v4 with no error. require_positive_shares (CLO-119 / PR #88) is the
 -- fund_buying.require_positive_shares value Gold counted with: without it a Gold that still counts
 -- 0-share rows would be read as v5. Here: the table and both columns exist (a missing table also
--- gives -20104). Section 2: every row the backtest reads has the config's values.
+-- gives -20104). Section 2: every row the backtest reads has the config's values. Gold mode only: with
+-- fact_fund_holding Gold is not read.
 EXECUTE IMMEDIATE $$
 DECLARE
+  src VARCHAR;
   no_holders_rule EXCEPTION (-20104, 'STAGING.GOLD_13F_FUND_BUYING does not exist or has no holders_rule column, so nothing shows that its holders follow universe.multi_class.holders. Expected holders_rule = combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: no such table or column. Gold must write it (CLO-54, PR #52) and 10_gold_publish.sql must carry it (CLO-56).');
   no_positive_shares EXCEPTION (-20106, 'STAGING.GOLD_13F_FUND_BUYING has no require_positive_shares column, so nothing shows that its holders leave out 0-share 13F rows. Expected require_positive_shares = true (OPS.SIGNAL_CONFIG fund_buying.require_positive_shares, v5); seen: no such column. Gold must write it (CLO-119, PR #88) and 10_gold_publish.sql must add it (ALTER TABLE ... ADD COLUMN IF NOT EXISTS REQUIRE_POSITIVE_SHARES) before publishing again (CLO-56).');
 BEGIN
+  src := (SELECT fund_source FROM BT_P);
+  IF (src <> 'gold') THEN
+    RETURN 'fund side from fact_fund_holding: Gold not read';
+  END IF;
   IF (NOT EXISTS (SELECT 1 FROM INSIDERS.INFORMATION_SCHEMA.COLUMNS
                   WHERE table_schema = 'STAGING' AND table_name = 'GOLD_13F_FUND_BUYING'
                     AND column_name = 'HOLDERS_RULE')) THEN
@@ -263,30 +308,100 @@ $$;
 
 
 -- =====================================================================
--- 2. Fund side: the Gold tables, for every backtest quarter and the quarter before it.
+-- 2. Fund side, for every backtest quarter and the quarter before it: the Gold tables, or (fallback
+--    (c), BT_FUND_SOURCE = 'fact_fund_holding') the same two tables counted from FACT_FUND_HOLDING.
+--    Either way: BT_FUND_CO   one row per (quarter, issuer CIK): holders (D10 v4 rule A), holders_prev,
+--                             holders_rule, require_positive_shares, run_id;
+--                BT_FUND_SEC  one row per (quarter, CUSIP) with an issuer CIK: holders, value_usd,
+--                             category_ok, check_digit_ok, run_id (picks the price security, section 4).
+--    One block, so the source not chosen is never read: Gold's tables need not exist in fallback mode.
 -- =====================================================================
-CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_CO AS
-SELECT g.quarter, g.cik AS issuer_cik, g.holders::INT AS holders, g.holders_prev::INT AS holders_prev,
-       g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth, g.holders_rule::VARCHAR AS holders_rule,
-       g.require_positive_shares AS require_positive_shares, g._run_id::VARCHAR AS run_id
-FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING g
-WHERE g.cik IS NOT NULL
-  AND g.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
-
 -- Eligible security (spec 2, from the config, not Gold's in_universe_lakehouse): a category in
 -- universe.security_categories, or 'unknown' mapped to a CIK whose 13F class title does not look like a
 -- preferred, debt, warrant, unit or fund (Gold's title_looks_non_common, token rule); a good check digit
 -- when universe.require_cusip_check_digit (D9).
-CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_SEC AS
-SELECT h.quarter, h.cusip, h.cik AS issuer_cik, h.ticker, h.category, h.holders::INT AS holders, h.value_usd,
-       COALESCE(ARRAY_CONTAINS(h.category::VARIANT, p.security_categories), FALSE)
-         OR (p.include_unknown_if_mapped AND h.category = 'unknown' AND NOT COALESCE(h.title_looks_non_common, FALSE))
-         AS category_ok,
-       NOT (p.require_cusip_check_digit AND COALESCE(h.cusip_check_digit_ok, TRUE) = FALSE) AS check_digit_ok,
-       h._run_id::VARCHAR AS run_id
-FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP h CROSS JOIN BT_P p
-WHERE h.cik IS NOT NULL
-  AND h.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
+-- fact_fund_holding mode:
+--   BT_FFH_MAP  each quarter's securities: the DIM_SECURITY version valid on the quarter's period end
+--               (data_model.md, fact_fund_holding: join by CUSIP to the version valid that quarter), so
+--               last quarter's holdings are mapped with last quarter's id_map (spec 2). Class title rule:
+--               the regex of spark/jobs/gold_13f.py non_common_title_regex() (token rule, so UNITED
+--               STATES STL stays common; a test pins the two equal), on the id_map's 13F title. Check
+--               digit: DIM_SECURITY.check_digit_ok, which 05 leaves NULL so far, else the id_map's
+--               own check_digit_ok (CLO-49) for the same CUSIP and id_map quarter.
+--   Holders: shares > 0 only (fund_buying.require_positive_shares, v5: -20102 lets only true through,
+--   so the condition is written as is, and require_positive_shares is written TRUE for -20107),
+--   COUNT(DISTINCT fund_cik): per CUSIP for BT_FUND_SEC, per company over the eligible CUSIPs for
+--   BT_FUND_CO. holders_prev is left NULL: BT_CO takes last quarter's own row (spec 3.2, by CIK).
+--   run_id is the constant 'fact_fund_holding' in both tables (-20108 then sees one run).
+EXECUTE IMMEDIATE $$
+DECLARE
+  src VARCHAR;
+BEGIN
+  src := (SELECT fund_source FROM BT_P);
+  IF (src = 'gold') THEN
+    CREATE OR REPLACE TEMPORARY TABLE BT_FUND_CO AS
+    SELECT g.quarter, g.cik AS issuer_cik, g.holders::INT AS holders, g.holders_prev::INT AS holders_prev,
+           g.prev_quarter, g.holder_growth::FLOAT AS gold_holder_growth, g.holders_rule::VARCHAR AS holders_rule,
+           g.require_positive_shares AS require_positive_shares, g._run_id::VARCHAR AS run_id
+    FROM INSIDERS.STAGING.GOLD_13F_FUND_BUYING g
+    WHERE g.cik IS NOT NULL
+      AND g.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
+
+    CREATE OR REPLACE TEMPORARY TABLE BT_FUND_SEC AS
+    SELECT h.quarter, h.cusip, h.cik AS issuer_cik, h.ticker, h.category, h.holders::INT AS holders, h.value_usd,
+           COALESCE(ARRAY_CONTAINS(h.category::VARIANT, p.security_categories), FALSE)
+             OR (p.include_unknown_if_mapped AND h.category = 'unknown' AND NOT COALESCE(h.title_looks_non_common, FALSE))
+             AS category_ok,
+           NOT (p.require_cusip_check_digit AND COALESCE(h.cusip_check_digit_ok, TRUE) = FALSE) AS check_digit_ok,
+           h._run_id::VARCHAR AS run_id
+    FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP h CROSS JOIN BT_P p
+    WHERE h.cik IS NOT NULL
+      AND h.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER);
+    RETURN 'fund side from Gold';
+  END IF;
+
+  CREATE OR REPLACE TEMPORARY TABLE BT_FFH_MAP AS
+  WITH qs AS (
+    SELECT d.quarter, MAX(d.date) AS period_end
+    FROM DIM_DATE d
+    WHERE d.quarter IN (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER)
+    GROUP BY d.quarter
+  )
+  SELECT qs.quarter, s.cusip, s.issuer_cik, s.ticker, s.category, s.id_map_quarter,
+         COALESCE(ARRAY_CONTAINS(s.category::VARIANT, p.security_categories), FALSE)
+           OR (p.include_unknown_if_mapped AND s.category = 'unknown'
+               AND NOT COALESCE(REGEXP_INSTR(UPPER(s.title_13f), '(^|[^A-Z0-9])((PFD|PREF|NOTE|BOND|DEBT|WARRANT|RIGHT|ETF)[A-Z0-9]*|(WT|UNIT|FUND)S?)($|[^A-Z0-9])') > 0, FALSE))
+           AS category_ok,
+         NOT (p.require_cusip_check_digit AND COALESCE(s.check_digit_ok, m.check_digit_ok, TRUE) = FALSE) AS check_digit_ok
+  FROM qs
+  JOIN DIM_SECURITY s ON qs.period_end >= s.valid_from AND qs.period_end < s.valid_to
+  LEFT JOIN INSIDERS.STAGING.ID_MAP m ON m.quarter = s.id_map_quarter AND m.cusip = s.cusip
+  CROSS JOIN BT_P p
+  WHERE s.issuer_cik IS NOT NULL;
+
+  CREATE OR REPLACE TEMPORARY TABLE BT_FUND_SEC AS
+  SELECT m.quarter, m.cusip, m.issuer_cik, m.ticker, m.category,
+         COUNT(DISTINCT h.fund_cik)::INT AS holders, SUM(h.value_usd) AS value_usd,
+         m.category_ok, m.check_digit_ok, 'fact_fund_holding'::VARCHAR AS run_id
+  FROM INSIDERS.MART.FACT_FUND_HOLDING h
+  JOIN BT_FFH_MAP m ON m.quarter = h.quarter AND m.cusip = h.cusip
+  WHERE h.shares > 0
+  GROUP BY m.quarter, m.cusip, m.issuer_cik, m.ticker, m.category, m.category_ok, m.check_digit_ok;
+
+  -- holders_rule / require_positive_shares: what this statement implements (rule A, shares > 0); -20102
+  -- already requires the config to say so.
+  CREATE OR REPLACE TEMPORARY TABLE BT_FUND_CO AS
+  SELECT m.quarter, m.issuer_cik, COUNT(DISTINCT h.fund_cik)::INT AS holders,
+         NULL::INT AS holders_prev, NULL::VARCHAR AS prev_quarter, NULL::FLOAT AS gold_holder_growth,
+         'combine_distinct_funds'::VARCHAR AS holders_rule, TRUE AS require_positive_shares,
+         'fact_fund_holding'::VARCHAR AS run_id
+  FROM INSIDERS.MART.FACT_FUND_HOLDING h
+  JOIN BT_FFH_MAP m ON m.quarter = h.quarter AND m.cusip = h.cusip
+  WHERE m.category_ok AND m.check_digit_ok AND h.shares > 0
+  GROUP BY m.quarter, m.issuer_cik;
+  RETURN 'fund side from MART.FACT_FUND_HOLDING';
+END;
+$$;
 
 -- Every backtest quarter must be in both Gold tables; the quarter before it must be in
 -- GOLD_13F_HOLDERS_BY_CUSIP (the price candidates and the prior-quarter eligibility are read there).
@@ -294,24 +409,38 @@ WHERE h.cik IS NOT NULL
 -- quarter only when it also has the quarter before it (spark/03_gold_13f.py NO_PREVIOUS,
 -- docs/gold_13f_fund_buying.md section 5), so with id_map from 2017Q4 its first quarter is 2018Q1, and
 -- 2018Q1's holders_prev already holds 2017Q4's count. Listed first, then enforced.
-SELECT q.quarter,
+-- fact_fund_holding mode also needs the quarter's own id_map in STAGING.ID_MAP: without it DIM_SECURITY
+-- still maps the quarter with the version of the quarter before (05 keeps a version one quarter past its
+-- last id_map), which is not point-in-time; Gold would skip the quarter.
+SELECT q.quarter, p.fund_source,
        q.quarter IN (SELECT quarter FROM BT_QUARTER)                    AS is_backtest_quarter,
-       (SELECT COUNT(*) FROM BT_GOLD_CO g WHERE g.quarter = q.quarter)  AS gold_company_rows,
-       (SELECT COUNT(*) FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter) AS gold_cusip_rows
+       (SELECT COUNT(*) FROM BT_FUND_CO g WHERE g.quarter = q.quarter)  AS fund_company_rows,
+       (SELECT COUNT(*) FROM BT_FUND_SEC s WHERE s.quarter = q.quarter) AS fund_cusip_rows,
+       IFF(p.fund_source = 'gold', NULL,
+           (SELECT COUNT(*) FROM INSIDERS.STAGING.ID_MAP m WHERE m.quarter = q.quarter)) AS id_map_rows
 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
+CROSS JOIN BT_P p
 ORDER BY q.quarter;
 
 EXECUTE IMMEDIATE $$
 DECLARE
-  missing_gold EXCEPTION (-20103, 'A backtest quarter has no rows in STAGING.GOLD_13F_FUND_BUYING or STAGING.GOLD_13F_HOLDERS_BY_CUSIP, or the quarter before one has no rows in STAGING.GOLD_13F_HOLDERS_BY_CUSIP (see the query above). Publish Gold first (CLO-56).');
+  src VARCHAR;
+  missing_gold EXCEPTION (-20103, 'A backtest quarter has no rows in the fund-side company table or the fund-side CUSIP table, or the quarter before one has no rows in the fund-side CUSIP table (see the query above). Gold mode: STAGING.GOLD_13F_FUND_BUYING / STAGING.GOLD_13F_HOLDERS_BY_CUSIP; publish Gold first (CLO-56). fact_fund_holding mode: MART.FACT_FUND_HOLDING joined to DIM_SECURITY; run 05_mart.sql with HOLDING_QUARTERS covering the quarter.');
+  missing_id_map EXCEPTION (-20114, 'fact_fund_holding mode: a backtest quarter, or the quarter before it, has no rows in STAGING.ID_MAP (id_map_rows = 0 above), so its holdings would be mapped with an older id_map. Load that id_map quarter (01, 02, 05; CLO-49 / CLO-120).');
 BEGIN
   IF (EXISTS (SELECT 1 FROM BT_QUARTER q
-              WHERE NOT EXISTS (SELECT 1 FROM BT_GOLD_CO g WHERE g.quarter = q.quarter))
+              WHERE NOT EXISTS (SELECT 1 FROM BT_FUND_CO g WHERE g.quarter = q.quarter))
       OR EXISTS (SELECT 1 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
-                 WHERE NOT EXISTS (SELECT 1 FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter))) THEN
+                 WHERE NOT EXISTS (SELECT 1 FROM BT_FUND_SEC s WHERE s.quarter = q.quarter))) THEN
     RAISE missing_gold;
   END IF;
-  RETURN 'Gold covers every quarter';
+  src := (SELECT fund_source FROM BT_P);
+  IF (src = 'fact_fund_holding'
+      AND EXISTS (SELECT 1 FROM (SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER) q
+                  WHERE NOT EXISTS (SELECT 1 FROM INSIDERS.STAGING.ID_MAP m WHERE m.quarter = q.quarter))) THEN
+    RAISE missing_id_map;
+  END IF;
+  RETURN 'fund side covers every quarter';
 END;
 $$;
 
@@ -323,7 +452,7 @@ SELECT g.holders_rule AS gold_holders_rule, p.multi_class_holders AS config_hold
        g.require_positive_shares AS gold_require_positive_shares,
        p.require_positive_shares AS config_require_positive_shares,
        COUNT(*) AS gold_company_rows, MIN(g.quarter) AS min_quarter, MAX(g.quarter) AS max_quarter
-FROM BT_GOLD_CO g CROSS JOIN BT_P p
+FROM BT_FUND_CO g CROSS JOIN BT_P p
 GROUP BY g.holders_rule, p.multi_class_holders, g.require_positive_shares, p.require_positive_shares
 ORDER BY g.holders_rule, g.require_positive_shares;
 
@@ -332,11 +461,11 @@ DECLARE
   other_holders_rule EXCEPTION (-20105, 'STAGING.GOLD_13F_FUND_BUYING.holders_rule is not universe.multi_class.holders in every row of a backtest quarter or the quarter before it. Expected combine_distinct_funds (OPS.SIGNAL_CONFIG, D10 v4); seen: gold_holders_rule in the query above (NULL also fails). Gold counted holders another way, e.g. v3 one primary CUSIP per company. Rebuild Gold with the v4 rule (CLO-54, PR #52) and publish again (CLO-56).');
   other_positive_shares EXCEPTION (-20107, 'STAGING.GOLD_13F_FUND_BUYING.require_positive_shares is not fund_buying.require_positive_shares in every row of a backtest quarter or the quarter before it. Expected true (OPS.SIGNAL_CONFIG, v5); seen: gold_require_positive_shares in the query above (NULL also fails: published before the column). Gold counted 0-share 13F rows as holders. Rebuild Gold with the v5 rule (CLO-119, PR #88) and publish again (CLO-56).');
 BEGIN
-  IF (EXISTS (SELECT 1 FROM BT_GOLD_CO g CROSS JOIN BT_P p
+  IF (EXISTS (SELECT 1 FROM BT_FUND_CO g CROSS JOIN BT_P p
               WHERE g.holders_rule IS NULL OR g.holders_rule <> p.multi_class_holders)) THEN
     RAISE other_holders_rule;
   END IF;
-  IF (EXISTS (SELECT 1 FROM BT_GOLD_CO g CROSS JOIN BT_P p
+  IF (EXISTS (SELECT 1 FROM BT_FUND_CO g CROSS JOIN BT_P p
               WHERE g.require_positive_shares IS NULL OR p.require_positive_shares IS NULL
                  OR g.require_positive_shares <> p.require_positive_shares)) THEN
     RAISE other_positive_shares;
@@ -353,10 +482,10 @@ $$;
 -- same, non-NULL _RUN_ID (Tianrun's 12/2 suggestion 1). Listed first, then enforced.
 SELECT 'STAGING.GOLD_13F_FUND_BUYING' AS gold_table, COUNT(DISTINCT run_id) AS n_run_ids,
        MIN(run_id) AS min_run_id, MAX(run_id) AS max_run_id, COUNT_IF(run_id IS NULL) AS rows_without_run_id
-FROM BT_GOLD_CO
+FROM BT_FUND_CO
 UNION ALL
 SELECT 'STAGING.GOLD_13F_HOLDERS_BY_CUSIP', COUNT(DISTINCT run_id), MIN(run_id), MAX(run_id), COUNT_IF(run_id IS NULL)
-FROM BT_GOLD_SEC;
+FROM BT_FUND_SEC;
 
 EXECUTE IMMEDIATE $$
 DECLARE
@@ -364,7 +493,7 @@ DECLARE
 BEGIN
   IF (EXISTS (SELECT 1
               FROM (SELECT COUNT_IF(run_id IS NULL) AS rows_without_run_id, COUNT(DISTINCT run_id) AS n_run_ids
-                    FROM (SELECT run_id FROM BT_GOLD_CO UNION ALL SELECT run_id FROM BT_GOLD_SEC))
+                    FROM (SELECT run_id FROM BT_FUND_CO UNION ALL SELECT run_id FROM BT_FUND_SEC))
               WHERE rows_without_run_id > 0 OR n_run_ids <> 1)) THEN
     RAISE other_gold_run;
   END IF;
@@ -384,9 +513,9 @@ $$;
 -- holders now its growth is -100% whatever the number. Section 7b counts these rows.
 CREATE OR REPLACE TEMPORARY TABLE BT_CO AS
 WITH keys AS (
-  SELECT q.quarter, g.issuer_cik FROM BT_QUARTER q JOIN BT_GOLD_CO g ON g.quarter = q.quarter
+  SELECT q.quarter, g.issuer_cik FROM BT_QUARTER q JOIN BT_FUND_CO g ON g.quarter = q.quarter
   UNION
-  SELECT q.quarter, s.issuer_cik FROM BT_QUARTER q JOIN BT_GOLD_SEC s ON s.quarter IN (q.quarter, q.prev_quarter)
+  SELECT q.quarter, s.issuer_cik FROM BT_QUARTER q JOIN BT_FUND_SEC s ON s.quarter IN (q.quarter, q.prev_quarter)
 ), flags AS (
   SELECT q.quarter, s.issuer_cik,
          BOOLOR_AGG(s.category_ok)                                           AS any_category_ok,
@@ -395,10 +524,10 @@ WITH keys AS (
          BOOLOR_AGG(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok) AS prev_eligible,
          MAX(IFF(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok, s.holders, NULL))
                                                                              AS prev_max_cusip_holders
-  FROM BT_QUARTER q JOIN BT_GOLD_SEC s ON s.quarter IN (q.quarter, q.prev_quarter)
+  FROM BT_QUARTER q JOIN BT_FUND_SEC s ON s.quarter IN (q.quarter, q.prev_quarter)
   GROUP BY q.quarter, s.issuer_cik
 ), gold_quarters AS (
-  SELECT DISTINCT quarter FROM BT_GOLD_CO
+  SELECT DISTINCT quarter FROM BT_FUND_CO
 )
 SELECT k.quarter, k.issuer_cik,
        COALESCE(gc.holders, 0)                       AS n_holders,
@@ -416,8 +545,8 @@ SELECT k.quarter, k.issuer_cik,
        COALESCE(f.prev_eligible, FALSE)              AS prev_eligible
 FROM keys k
 JOIN BT_QUARTER q ON q.quarter = k.quarter
-LEFT JOIN BT_GOLD_CO gc ON gc.quarter = k.quarter AND gc.issuer_cik = k.issuer_cik
-LEFT JOIN BT_GOLD_CO gp ON gp.quarter = q.prev_quarter AND gp.issuer_cik = k.issuer_cik
+LEFT JOIN BT_FUND_CO gc ON gc.quarter = k.quarter AND gc.issuer_cik = k.issuer_cik
+LEFT JOIN BT_FUND_CO gp ON gp.quarter = q.prev_quarter AND gp.issuer_cik = k.issuer_cik
 LEFT JOIN gold_quarters gq ON gq.quarter = q.prev_quarter
 LEFT JOIN flags f ON f.quarter = k.quarter AND f.issuer_cik = k.issuer_cik;
 
@@ -481,7 +610,7 @@ SELECT q.quarter, s.issuer_cik, s.cusip, s.category, s.holders AS holders_prev_c
        ROW_NUMBER() OVER (PARTITION BY q.quarter, s.issuer_cik
                           ORDER BY s.holders DESC, s.value_usd DESC NULLS LAST, s.cusip) AS candidate_rank
 FROM BT_QUARTER q
-JOIN BT_GOLD_SEC s ON s.quarter = q.prev_quarter
+JOIN BT_FUND_SEC s ON s.quarter = q.prev_quarter
 WHERE s.category_ok AND s.check_digit_ok AND s.ticker IS NOT NULL;
 
 -- Every price-table ticker a candidate CUSIP had in DIM_SECURITY between the quarter start and the
@@ -549,7 +678,7 @@ SELECT c.issuer_cik, c.quarter, q.prev_quarter,
        q.event_date, q.entry_date,
        pp.price_cusip, pp.price_category, pp.entry_ticker AS price_ticker, pp.price_candidate_rank,
        COALESCE(pp.n_price_candidates, 0) AS n_price_candidates, pp.entry_price_usd,
-       p.config_version
+       p.fund_source, p.config_version
 FROM BT_CO c
 JOIN BT_QUARTER q ON q.quarter = c.quarter
 CROSS JOIN BT_P p
@@ -587,7 +716,7 @@ CREATE OR REPLACE TABLE BACKTEST_EVENT (
   n_insider_sellers     NUMBER(10,0) NOT NULL,
   insider_signal_date   DATE,                    -- filing date that brought in the min_distinct_people-th seller (reference only)
   is_insider_selling    BOOLEAN      NOT NULL,
-  n_holders             NUMBER(10,0) NOT NULL,   -- distinct 13F filers of any eligible common share of the company (D10 v4, Gold)
+  n_holders             NUMBER(10,0) NOT NULL,   -- distinct 13F filers of any eligible common share of the company (D10 v4; from fund_source)
   n_holders_prev        NUMBER(10,0) NOT NULL,   -- the same, previous quarter
   holder_growth_pct     FLOAT,                   -- decimal: 0.15 = +15%
   holder_growth_pctile  FLOAT,                   -- PERCENT_RANK within the quarter's universe (reference only)
@@ -602,7 +731,8 @@ CREATE OR REPLACE TABLE BACKTEST_EVENT (
   price_candidate_rank  NUMBER(5,0),             -- 1 = most held last quarter; > 1 = earlier candidates had no entry price
   n_price_candidates    NUMBER(5,0)  NOT NULL,
   entry_price_usd       FLOAT,
-  gold_holder_growth    FLOAT,                   -- Gold's holder_growth, kept to reconcile (section 6)
+  gold_holder_growth    FLOAT,                   -- Gold's holder_growth, kept to reconcile (section 7b); NULL with fact_fund_holding
+  fund_source           VARCHAR(20)  NOT NULL,   -- gold | fact_fund_holding (BT_FUND_SOURCE, fallback (c), P9-6)
   config_version        NUMBER(10,0) NOT NULL,
   built_at_utc          TIMESTAMP_NTZ NOT NULL,
   PRIMARY KEY (issuer_cik, quarter)
@@ -623,7 +753,7 @@ SELECT r.issuer_cik, r.quarter, r.prev_quarter,
            NULL),
        r.event_date, r.entry_date,
        r.price_cusip, r.price_category, r.price_ticker, r.price_candidate_rank, r.n_price_candidates, r.entry_price_usd,
-       r.gold_holder_growth, r.config_version,
+       r.gold_holder_growth, r.fund_source, r.config_version,
        CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
 FROM BT_ROWS r
 LEFT JOIN BT_CUTOFF k ON k.quarter = r.quarter;
@@ -852,7 +982,7 @@ FROM BT_ROWS WHERE gold_holders_prev IS NOT NULL AND gold_prev_quarter_holders I
                AND gold_holders_prev <> gold_prev_quarter_holders
 UNION ALL SELECT 'Gold holder_growth differs from holders / holders_prev - 1 by > 1e-9', COUNT(*)
 FROM BT_ROWS WHERE gold_holder_growth IS NOT NULL AND ABS(gold_holder_growth - holder_growth_pct) > 1e-9
-UNION ALL SELECT 'in universe with no Gold row this quarter (0 holders now; expected, not 0)', COUNT(*)
+UNION ALL SELECT 'in universe with no fund-side row this quarter (0 holders now; expected, not 0)', COUNT(*)
 FROM BT_ROWS WHERE exclude_reason IS NULL AND NOT in_gold_quarter
 UNION ALL SELECT 'first quarter, no Gold row now: n_holders_prev from HOLDERS_BY_CUSIP (expected, not 0)', COUNT(*)
 FROM BT_ROWS WHERE prev_holders_from_cusip_table

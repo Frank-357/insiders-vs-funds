@@ -6,7 +6,8 @@ threshold is written into the SQL, the Gold columns it reads are the documented 
 holders_rule and require_positive_shares are checked against the config before Gold is used, both Gold
 tables come from one run, the other inputs (id_map, DIM_SECURITY, prices) cover every quarter,
 fund_buying.require_positive_shares must be the boolean true (v5, CLO-119), every error code is used
-once, and the report file writes no MART table.
+once, the report file writes no MART table, and the fallback (c) fund side (BT_FUND_SOURCE =
+'fact_fund_holding', P9-6) counts holders the way Gold does while Gold stays the default.
 """
 import re
 from pathlib import Path
@@ -299,7 +300,7 @@ def _positive_shares_gate() -> str:
     """The WHERE of -20107: a Gold row stops the run when this is TRUE."""
     block = _block(_code(BACKTEST), "other_positive_shares")
     start = block.index("RAISE other_holders_rule; END IF;")
-    head = "FROM BT_GOLD_CO g CROSS JOIN BT_P p WHERE "
+    head = "FROM BT_FUND_CO g CROSS JOIN BT_P p WHERE "
     where = block.index(head, start) + len(head)
     return block[where:block.index(")) THEN RAISE other_positive_shares", where)]
 
@@ -329,13 +330,13 @@ def test_both_gold_tables_must_come_from_one_run():
     code = _code(BACKTEST)
     assert "g._run_id::VARCHAR AS run_id" in code and "h._run_id::VARCHAR AS run_id" in code
     block = _block(code, "other_gold_run")
-    assert "SELECT run_id FROM BT_GOLD_CO UNION ALL SELECT run_id FROM BT_GOLD_SEC" in block
+    assert "SELECT run_id FROM BT_FUND_CO UNION ALL SELECT run_id FROM BT_FUND_SEC" in block
     assert "COUNT_IF(run_id IS NULL) AS rows_without_run_id" in block
     assert "COUNT(DISTINCT run_id) AS n_run_ids" in block
     assert "WHERE rows_without_run_id > 0 OR n_run_ids <> 1" in block
     gate = code.index("RAISE other_gold_run")
-    built = max(code.index("CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_CO"),
-                code.index("CREATE OR REPLACE TEMPORARY TABLE BT_GOLD_SEC"))
+    built = max(code.index("CREATE OR REPLACE TEMPORARY TABLE BT_FUND_CO"),
+                code.index("CREATE OR REPLACE TEMPORARY TABLE BT_FUND_SEC"))
     listed = code.index("'STAGING.GOLD_13F_HOLDERS_BY_CUSIP', COUNT(DISTINCT run_id)")
     assert built < listed < gate < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
 
@@ -374,7 +375,7 @@ def test_every_error_code_is_declared_once():
     ours = _declared_codes(BACKTEST) + _declared_codes(REPORT)
     assert len(ours) == len(set(ours)), sorted(ours)
     assert all(-20199 <= c <= -20100 for c in ours), ours
-    assert {-20101, -20102, -20103, -20104, -20105, -20106, -20107, -20108, -20109, -20110} == set(_declared_codes(BACKTEST))
+    assert {-20101, -20102, -20103, -20104, -20105, -20106, -20107, -20108, -20109, -20110, -20113, -20114} == set(_declared_codes(BACKTEST))
     for path in (ROOT / "snowflake").glob("*.sql"):
         if path.name in ("11_backtest.sql", "12_backtest_report.sql"):
             continue
@@ -437,13 +438,13 @@ def test_gold_coverage_asks_fund_buying_only_for_backtest_quarters():
     assert "NO_PREVIOUS = gold.missing_previous_quarters(" in GOLD_NOTEBOOK   # the Gold rule the check follows
     block = _block(_code(BACKTEST), "missing_gold")
     both = "(SELECT quarter FROM BT_QUARTER UNION SELECT prev_quarter FROM BT_QUARTER)"
-    company = block.index("NOT EXISTS (SELECT 1 FROM BT_GOLD_CO g WHERE g.quarter = q.quarter)")
-    cusip = block.index("NOT EXISTS (SELECT 1 FROM BT_GOLD_SEC s WHERE s.quarter = q.quarter)")
+    company = block.index("NOT EXISTS (SELECT 1 FROM BT_FUND_CO g WHERE g.quarter = q.quarter)")
+    cusip = block.index("NOT EXISTS (SELECT 1 FROM BT_FUND_SEC s WHERE s.quarter = q.quarter)")
     # FUND_BUYING: backtest quarters only; HOLDERS_BY_CUSIP: backtest quarters and the quarter before
     assert block.rindex("FROM BT_QUARTER q", 0, company) > block.rfind(both, 0, company)
     assert block.rindex(both, 0, cusip) > block.rindex("FROM BT_QUARTER q", 0, cusip)
     assert company < cusip
-    assert "or the quarter before one has no rows in STAGING.GOLD_13F_HOLDERS_BY_CUSIP" in _message("missing_gold")
+    assert "or the quarter before one has no rows in the fund-side CUSIP table" in _message("missing_gold")
 
 
 def _bt_co() -> str:
@@ -458,7 +459,7 @@ def test_first_quarter_holders_prev_falls_back_to_the_cusip_table():
     assert ("COALESCE(gc.holders_prev, gp.holders, IFF(gq.quarter IS NULL, f.prev_max_cusip_holders, NULL), 0) "
             "AS n_holders_prev") in co
     # only for a quarter whose previous quarter is not in GOLD_13F_FUND_BUYING at all
-    assert "gold_quarters AS ( SELECT DISTINCT quarter FROM BT_GOLD_CO )" in co
+    assert "gold_quarters AS ( SELECT DISTINCT quarter FROM BT_FUND_CO )" in co
     assert "LEFT JOIN gold_quarters gq ON gq.quarter = q.prev_quarter" in co
     # last quarter's eligible CUSIPs only (the same eligibility as prev_eligible)
     assert ("MAX(IFF(s.quarter = q.prev_quarter AND s.category_ok AND s.check_digit_ok, s.holders, NULL)) "
@@ -522,3 +523,195 @@ def test_series_ends_at_a_gap_longer_than_the_exit_lookback():
     assert series.count("WHERE gaps = 0") == 2
     # the switch to another ticker starts after the entry ticker's last close before its first gap
     assert series.index("first_ticker AS (") < series.index("first_end AS (") < series.index("later AS (")
+
+
+# ---------------------------------------------------------------------------------------------
+# Fallback (c) (P9-6): the fund side from MART.FACT_FUND_HOLDING instead of Gold, chosen by the
+# session variable BT_FUND_SOURCE (not set = gold). Gold stays the default, so switching on 12/8 is
+# one SET; a typo stops the run; the fallback counts holders the way Gold does (D10 v4 rule A,
+# shares > 0, each quarter mapped with its own id_map); both sources fill the same two tables, so
+# everything after section 2 is the same SQL.
+# ---------------------------------------------------------------------------------------------
+
+def _split_top(text: str):
+    """Split on commas that are not inside parentheses or string literals."""
+    parts, depth, quote, cur = [], 0, False, []
+    for ch in text:
+        if ch == "'":
+            quote = not quote
+        elif not quote and ch == "(":
+            depth += 1
+        elif not quote and ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0 and not quote:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur).strip())
+    return parts
+
+
+def _top_level_from(text: str) -> int:
+    """Index of the first FROM of the SELECT itself, not of a subquery."""
+    depth = 0
+    for m in re.finditer(r"\(|\)|\bFROM\b", text):
+        tok = m.group(0)
+        if tok == "(":
+            depth += 1
+        elif tok == ")":
+            depth -= 1
+        elif depth == 0:
+            return m.start()
+    raise AssertionError("no top-level FROM")
+
+
+def _select_items(stmt: str):
+    body = stmt[stmt.index("SELECT") + len("SELECT"):]
+    return _split_top(body[:_top_level_from(body)])
+
+
+def _alias(item: str) -> str:
+    m = re.search(r"\bAS\s+([a-z_0-9]+)\s*$", item, re.I)
+    if m:
+        return m.group(1).lower()
+    return re.split(r"[.\s]", item.strip())[-1].lower()
+
+
+def _fund_side_block() -> str:
+    code = _code(BACKTEST)
+    start = code.index("IF (src = 'gold') THEN")
+    return code[start:code.index("$$;", start)]
+
+
+def _branches():
+    block = _fund_side_block()
+    split = block.index("RETURN 'fund side from Gold'")
+    return block[:split], block[split:]
+
+
+def _create(branch: str, table: str) -> str:
+    stmts = [s for s in branch.split(";") if f"TEMPORARY TABLE {table} AS" in s]
+    assert len(stmts) == 1, f"expected one CREATE of {table}"
+    return stmts[0]
+
+
+def test_fund_source_switch_defaults_to_gold():
+    code = _code(BACKTEST)
+    # GETVARIABLE gives NULL for a variable never SET; $BT_FUND_SOURCE would be an error when unset.
+    assert "COALESCE(GETVARIABLE('BT_FUND_SOURCE'), 'gold')" in code
+    assert "$BT_FUND_SOURCE" not in code
+    # the one line to run on 12/8 is written in the header, and it names the accepted value
+    assert "SET BT_FUND_SOURCE = 'fact_fund_holding';" in BACKTEST
+
+
+def test_fund_source_must_be_one_of_the_two():
+    code = " ".join(_code(BACKTEST).split())
+    assert "WHERE fund_source IN ('gold', 'fact_fund_holding')" in code
+    message = re.search(r"other_fund_source\s+EXCEPTION \(-20113, '((?:[^']|'')*)'\)", BACKTEST).group(1)
+    assert "fact_fund_holding" in message and "P9-6" in message
+    # before anything is read for the fund side, and before any MART table is written
+    gate = code.index("RAISE other_fund_source")
+    assert gate < code.index("INFORMATION_SCHEMA.COLUMNS") < code.index("STAGING.GOLD_13F_FUND_BUYING g")
+    assert gate < code.index("MART.FACT_FUND_HOLDING h") < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+
+
+def test_gold_is_not_read_in_fallback_mode():
+    # Gold's tables need not exist with fact_fund_holding: -20104 returns before it looks for them,
+    # and both reads of Gold are inside the gold branch of section 2.
+    code = " ".join(_code(BACKTEST).split())
+    block = code[code.index("no_holders_rule EXCEPTION"):]
+    assert block.index("IF (src <> 'gold') THEN RETURN") < block.index("INFORMATION_SCHEMA.COLUMNS")
+    gold, ffh = _branches()
+    assert code.count("STAGING.GOLD_13F_FUND_BUYING g") == 1 and "STAGING.GOLD_13F_FUND_BUYING g" in gold
+    assert code.count("STAGING.GOLD_13F_HOLDERS_BY_CUSIP h") == 1 and "STAGING.GOLD_13F_HOLDERS_BY_CUSIP h" in gold
+    assert "GOLD_13F" not in ffh
+    assert "FACT_FUND_HOLDING" not in gold
+
+
+@pytest.mark.parametrize("table", ["BT_FUND_CO", "BT_FUND_SEC"])
+def test_both_sources_fill_the_same_columns(table):
+    gold, ffh = _branches()
+    cols_gold = [_alias(i) for i in _select_items(_create(gold, table))]
+    cols_ffh = [_alias(i) for i in _select_items(_create(ffh, table))]
+    assert cols_gold == cols_ffh
+
+
+def test_fallback_counts_holders_like_gold():
+    _, ffh = _branches()
+    sec, co = _create(ffh, "BT_FUND_SEC"), _create(ffh, "BT_FUND_CO")
+    for stmt in (sec, co):
+        # 13F rows with 0 shares are not holders (v5, CLO-119; -20102 lets only true through)
+        assert re.search(r"\bh\.shares > 0\b", stmt)
+        # distinct fund CIKs, not rows (one fund can report a CUSIP on several rows)
+        assert "COUNT(DISTINCT h.fund_cik)" in stmt
+    # D10 v4 rule A: per company over its eligible CUSIPs only, grouped by company, not by CUSIP
+    assert "m.category_ok AND m.check_digit_ok" in co
+    assert re.search(r"GROUP BY m\.quarter, m\.issuer_cik\s*$", co.strip())
+    # the rule it implements is the one the config names (and -20105 compares it again)
+    rule = re.search(r"'([a-z_]+)'::VARCHAR AS holders_rule", co).group(1)
+    assert rule == CONFIG["universe"]["multi_class"]["holders"]
+    # holders_prev comes from last quarter's own row (spec 3.2, linked by CIK), not a stored number
+    assert "NULL::INT AS holders_prev" in co
+
+
+def test_fallback_maps_each_quarter_with_its_own_id_map():
+    # spec 2 / D10: last quarter's holdings are mapped with last quarter's id_map. DIM_SECURITY's
+    # version valid on the quarter's period end, valid_to exclusive (05_mart.sql).
+    _, ffh = _branches()
+    m = " ".join(_create(ffh, "BT_FFH_MAP").split())
+    assert "MAX(d.date) AS period_end" in m
+    assert "qs.period_end >= s.valid_from AND qs.period_end < s.valid_to" in m
+    assert "WHERE s.issuer_cik IS NOT NULL" in m
+    # and the run stops when a quarter has no id_map of its own (-20114)
+    code = " ".join(_code(BACKTEST).split())
+    assert "RAISE missing_id_map" in code
+    check = code[code.index("missing_id_map EXCEPTION"):]
+    assert "src = 'fact_fund_holding'" in check and "INSIDERS.STAGING.ID_MAP m WHERE m.quarter = q.quarter" in check
+    assert code.index("RAISE missing_id_map") < code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT")
+
+
+def _gold_module():
+    import importlib.util
+    import sys
+
+    name = "gold_13f_for_backtest_test"
+    if name not in sys.modules:   # dataclasses look their module up in sys.modules
+        spec = importlib.util.spec_from_file_location(name, ROOT / "spark" / "jobs" / "gold_13f.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def test_fallback_title_rule_is_golds():
+    # 'unknown' securities: the same token rule as Gold's title_looks_non_common (UNITED STATES STL
+    # stays common), not 06's substring rule.
+    _, ffh = _branches()
+    m = _create(ffh, "BT_FFH_MAP")
+    regex = re.search(r"REGEXP_INSTR\(UPPER\(s\.title_13f\), '([^']*)'\)", m).group(1)
+    assert regex == _gold_module().non_common_title_regex()
+
+
+def test_fallback_eligibility_reads_the_config():
+    _, ffh = _branches()
+    m = _create(ffh, "BT_FFH_MAP")
+    assert "ARRAY_CONTAINS(s.category::VARIANT, p.security_categories)" in m
+    assert "p.include_unknown_if_mapped AND s.category = 'unknown'" in m
+    # D9: DIM_SECURITY.check_digit_ok is still NULL from 05, so the id_map's own flag is used
+    assert "p.require_cusip_check_digit AND COALESCE(s.check_digit_ok, m.check_digit_ok, TRUE) = FALSE" in m
+
+
+def test_backtest_event_records_the_fund_source():
+    code = _code(BACKTEST)
+    ddl = code[code.index("CREATE OR REPLACE TABLE BACKTEST_EVENT ("):]
+    ddl = ddl[ddl.index("(") + 1:ddl.index(") COMMENT")]
+    columns = [c.split()[0].lower() for c in _split_top(ddl) if not c.startswith("PRIMARY KEY")]
+    insert = code[code.index("INSERT INTO BACKTEST_EVENT"):]
+    insert = insert[:insert.index("FROM BT_ROWS r")]
+    items = _split_top(insert[insert.index("SELECT") + len("SELECT"):])
+    # INSERT ... SELECT is by position: same number, and fund_source in the same place
+    assert len(items) == len(columns)
+    assert items[columns.index("fund_source")] == "r.fund_source"
+    assert "LISTAGG(DISTINCT fund_source, ',') AS fund_source" in _code(REPORT)

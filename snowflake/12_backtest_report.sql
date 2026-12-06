@@ -46,8 +46,10 @@ END;
 $$;
 
 
--- Statement 1: universe and cells per quarter.
+-- Statement 1: universe and cells per quarter. fund_source: where 11 took the fund side from (gold, or
+-- fact_fund_holding = fallback (c), P9-6); say which in any table shown.
 SELECT quarter,
+       LISTAGG(DISTINCT fund_source, ',') AS fund_source,
        COUNT_IF(in_universe)            AS in_universe,
        COUNT_IF(cell = 'sell_buy')      AS a_sell_buy,
        COUNT_IF(cell = 'sell_nobuy')    AS b_sell_nobuy,
