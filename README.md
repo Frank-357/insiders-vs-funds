@@ -45,17 +45,17 @@ Snowflake Marketplace daily prices (share) ────────────�
 Snowflake RAW → STAGING → MART (star schema, SCD2, signals, reconciliation) ─► Streamlit app, Claude over MCP
 ```
 
-### What runs where (as of 2026-12-05)
+### What runs where (as of 2026-12-06)
 
 | Step | Runs on | Status |
 |---|---|---|
 | SEC bulk files → Cloud Storage `raw/` | `ingestion/sec_download.py`, `sec_stage.py` (Python CLIs, run from a team member's machine, writing straight to GCS) | Done for all sources (CLO-33 to CLO-37, CLO-111). The daily companyfacts / ticker snapshot is a launchd job on one laptop (CLO-36); moving it to Cloud Run (CLO-38) is not done |
 | Live Form 4 feed → Cloud SQL | Cloud Run Job `form4-poll`, started by Cloud Scheduler every 5 minutes ([`deploy/poller/`](deploy/poller/README.md)) | Ran on 2026-12-01 for about 5 h 20 min (21:50–03:10 UTC): 65 runs, all succeeded; from SEC acceptance to the row in Cloud SQL, median 177.6 s, p95 384.4 s (221 live filings). Paused since; the schedule is kept (CLO-43, CLO-47) |
 | Form 4 history → Cloud SQL | Cloud Run Job `form4-load-dataset`, 7 parallel tasks | Done: 2017Q1–2025Q4 (36 quarters), 1,812,771 filings; SEC file vs Cloud SQL vs Snowflake checks 648 / 648 MATCH (CLO-114, CLO-68) |
-| Cloud SQL → Snowflake `RAW.CLOUDSQL_*` | `ingestion/sync/cloudsql_to_snowflake.py` (incremental MERGE on a watermark) | Has run only from a team member's machine so far (full load 11/30, incremental 12/2: 66.5 s); a Cloud Run Job for it is being written (CLO-47) |
+| Cloud SQL → Snowflake `RAW.CLOUDSQL_*` | `ingestion/sync/cloudsql_to_snowflake.py` (incremental MERGE on a watermark) | Full load 11/30 and incremental 12/2 (66.5 s) from a team member's machine; since 2026-12-06 a Cloud Run Job `cloudsql-sync` ([`deploy/sync/`](deploy/sync/README.md)), signing in to Snowflake as a service user with a least-privilege role, run by hand with no schedule: first run 23.4 s, status ok (CLO-47) |
 | 13F cleaning and the three-way join | Databricks Free Edition notebooks `spark/01`–`04` ([`spark/README.md`](spark/README.md)) | Code for Bronze, Silver and Gold is on `main` (CLO-52 to CLO-54). Ran end to end once on 2026-12-05 in a team member's own Free Edition workspace and was published to Snowflake (RUN_ID `20261205T230645Z`): `STAGING.GOLD_13F_FUND_BUYING` 146,833 rows over 31 quarters, `STAGING.GOLD_13F_HOLDERS_BY_CUSIP` 585,197 rows over 32 quarters, both MATCH their manifest in `OPS.GOLD_PUBLISH_LOG`. That run is provisional: it used the code of PR #88 before it was merged and an id_map from before its last re-upload (CLO-120). The official run from `main` has not run yet (CLO-54, CLO-56) |
 | Warehouse | Snowflake SQL in `snowflake/`, run with the Snowflake CLI (`scripts/run_snowflake.sh`) | Star schema, SCD2 and checks built (CLO-59 to CLO-69) and rebuilt on 2026-12-05 for all 32 quarters (2017Q4–2025Q3): `FACT_FUND_HOLDING` 47,941,094 rows, `FACT_INSIDER_TXN` 3,801,266, `DIM_SECURITY` 65,458 versions of 31,768 CUSIPs, `FACT_DAILY_PRICE` 12,043,346 (snapshot 2026-12-06, from 2018-05-01). Signals have been computed only for the check-in quarter 2025Q3 so far; the full 31-quarter backtest is CLO-72 |
-| App | Streamlit (`app/`), read-only `AGENT` role | Runs locally against Snowflake |
+| App | Streamlit (`app/`), read-only `AGENT` role | On Cloud Run since 2026-12-06: service `insiders-app`, public URL <https://insiders-app-hp6h6fxxeq-uc.a.run.app>, signs in to Snowflake as a service user that has only the `AGENT` role ([`deploy/app/`](deploy/app/README.md)). It scales to zero, so the first visit after a quiet spell waits for a cold start; query results are cached for 10 minutes. Also runs locally (`make app`) |
 | Claude over MCP | `mcp/server.py`, a local stdio server started by Claude Code | Works locally; read-only (role, SQL guard, row cap) |
 
 ## Data sources
@@ -107,11 +107,11 @@ Seven of the course's tools, plus Databricks, each with one job.
 |---|---|---|---|---|
 | Cloud Storage | Raw landing: every SEC file as downloaded, plus a manifest (size, sha256) | Cheap, immutable copy that every later step can re-read; Snowflake reads it through an external stage | Download straight into each tool | One more hop; ~65 GB in `raw/` (12/5) |
 | Cloud SQL (MySQL) | Operational store for Form 4: one row per filing, owner and line; amendments chained; ID map | The live feed needs a place that rejects duplicates and bad rows as each filing arrives (keys, CHECKs); the warehouse is then built from a normalized source (OLTP → OLAP) | Load SEC's quarterly data set straight into Snowflake (still possible: `02_staging.sql` with `FORM345_SOURCE=dataset`) | An always-on instance and a sync job to keep Snowflake in step |
-| Cloud Run Jobs + Cloud Scheduler | Run the poller every 5 minutes and the parallel history load | No server to keep up; a job runs, writes, exits | A VM, or a laptop scheduler (what the daily snapshot still uses; it misses runs when the laptop is off) | Latency is minutes, not seconds: a filing waits for the next 5-minute run, and a run takes 22–130 s (median 78 s) |
-| Docker | The poller and loader image, built by Cloud Build from [`deploy/poller/Dockerfile`](deploy/poller/Dockerfile) | Same code and dependencies locally and on Cloud Run | Source deploys | An image to rebuild when the code changes |
+| Cloud Run Jobs + Cloud Scheduler | Run the poller every 5 minutes, the parallel history load, and the Cloud SQL → Snowflake sync | No server to keep up; a job runs, writes, exits | A VM, or a laptop scheduler (what the daily snapshot still uses; it misses runs when the laptop is off) | Latency is minutes, not seconds: a filing waits for the next 5-minute run, and a run takes 22–130 s (median 78 s) |
+| Docker | The poller and loader image, the sync image and the app image, each built by Cloud Build from its Dockerfile in `deploy/` (e.g. [`deploy/poller/Dockerfile`](deploy/poller/Dockerfile)) | Same code and dependencies locally and on Cloud Run | Source deploys | An image to rebuild when the code changes |
 | Databricks (Spark) | Clean 124M 13F rows and do the CIK–CUSIP–ticker join (Bronze → Silver → Gold) | Spark is built to process all 54 periods of 13F in one job (ran end to end once on 12/5, provisional; the official run from `main` is still to do, CLO-54); the instructor suggested it (CLO-20) | Clean 13F in Snowflake SQL (what the one-quarter check-in did) | Free Edition cannot reach Snowflake (CLO-51), so Gold goes to GCS as Parquet and Snowflake loads it (`10_gold_publish.sql`) |
 | Snowflake | Warehouse: star schema, SCD2, signals, backtest, reconciliation | The course warehouse; MERGE, window functions, and the Marketplace prices are already inside | — | The account is on AWS while GCS and Cloud SQL are on GCP, so loads cross clouds (small egress, CLO-65) |
-| Streamlit | The app: flagged companies per quarter, a company timeline, each number next to the SQL that computes it | Python, reads MART directly, quick to build | A BI tool | Runs locally today |
+| Streamlit | The app: flagged companies per quarter, a company timeline, each number next to the SQL that computes it | Python, reads MART directly, quick to build | A BI tool | A Cloud Run service that scales to zero: the first visit after a quiet spell waits for a cold start |
 | Claude + MCP server | Ask new questions of MART in plain English | Three read-only tools; every answer carries the SQL that ran | Snowsight by hand | Read-only has to be enforced three ways (role, SQL guard, row cap; [`mcp/README.md`](mcp/README.md)) |
 
 GitHub Actions runs lint, unit tests and a secret scan on every pull request (`.github/workflows/`).
@@ -150,7 +150,7 @@ make help      # all targets
 Each command's full options (all-history values, roles) are in the header of the file it runs.
 
 1. **Land the raw data** (GCS): `./.venv/bin/python ingestion/sec_download.py --source form345` (and `13f`, `fsn`, `daily`), then `./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3` for the tables Snowflake reads. Details: [`ingestion/README.md`](ingestion/README.md).
-2. **Cloud SQL and the poller** (GCP): `bash cloudsql/setup_instance.sh` creates the instance, database and user; apply [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql) to `ops` once through the Auth Proxy; `bash deploy/poller/deploy.sh` builds the image and deploys the three Cloud Run Jobs and their schedules; load history with `gcloud run jobs execute form4-load-dataset ...` ([`deploy/poller/README.md`](deploy/poller/README.md)).
+2. **Cloud SQL and the poller** (GCP): `bash cloudsql/setup_instance.sh` creates the instance, database and user; apply [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql) to `ops` once through the Auth Proxy; `bash deploy/poller/deploy.sh` builds the image and deploys the three Cloud Run Jobs and their schedules; load history with `gcloud run jobs execute form4-load-dataset ...` ([`deploy/poller/README.md`](deploy/poller/README.md)). The Cloud SQL → Snowflake sync can run on Cloud Run too: `bash deploy/sync/deploy.sh`, then `gcloud run jobs execute cloudsql-sync ...` ([`deploy/sync/README.md`](deploy/sync/README.md)).
 3. **ID map**: `python -m ingestion.id_map.fetch` / `build` per quarter, then `v2`, and upload to `staged/id_map/` ([`ingestion/id_map/README.md`](ingestion/id_map/README.md)).
 4. **Snowflake setup** (once, admin): `snowflake/00_setup.sql` (schemas, warehouse, roles, the GCS storage integration), the Marketplace listing ([`docs/data_sources.md`](docs/data_sources.md) section 5), and `snowflake/09_cloudsql_sync.sql`.
 5. **Load and model** (TRANSFORMER), e.g. for the check-in quarter:
@@ -171,7 +171,7 @@ Each command's full options (all-history values, roles) are in the header of the
 
 6. **13F through Databricks**: run `spark/01`–`04` in your workspace ([`spark/README.md`](spark/README.md)), then `scripts/run_snowflake.sh snowflake/10_gold_publish.sql -D "RUN_ID=<printed by the last cell>"`.
 7. **Check the numbers**: `make checks` (pass `FORM345_PERIODS=` / `FORM13F_PERIODS=` matching step 5).
-8. **Serve**: an admin grants you the read-only role once (`snowflake/14_agent_access.sql`), then `make app`, or start `claude` from the repo root for the MCP server.
+8. **Serve**: an admin grants you the read-only role once (`snowflake/14_agent_access.sql`), then `make app`, or start `claude` from the repo root for the MCP server. To put the app on Cloud Run: `bash deploy/app/deploy.sh` ([`deploy/app/README.md`](deploy/app/README.md)).
 
 The full backtest (`snowflake/11_backtest.sql`) arrives with CLO-72.
 
@@ -180,7 +180,7 @@ The full backtest (`snowflake/11_backtest.sql`) arrives with CLO-72.
 | Folder | What is in it |
 |---|---|
 | `ingestion/` | SEC downloads to GCS, staging, live Form 4 poller and parser, ID map, Cloud SQL → Snowflake sync, reconciliation scripts, EDA scripts |
-| `deploy/poller/` | Dockerfile, Cloud Build config and `deploy.sh` for the Cloud Run Jobs |
+| `deploy/` | `poller/`, `sync/`, `app/`: Dockerfile, Cloud Build config and `deploy.sh` for each Cloud Run job or service (the sync and app folders also hold the SQL that creates their Snowflake service users) |
 | `cloudsql/` | Cloud SQL schema, instance setup, connection check |
 | `spark/` | Databricks notebooks (`NN_*.py`) and the logic they call (`spark/jobs/`) |
 | `snowflake/` | Warehouse SQL, numbered in run order: load, staging, star schema, signals, checks |

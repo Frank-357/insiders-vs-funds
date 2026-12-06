@@ -41,7 +41,7 @@
 - **实时实测（12/1，出处：Linear CLO-47 Tianrun 12/2 的评论）**：
   - Scheduler 从 12/1 21:50 UTC 到 12/2 03:10 UTC（ET 16:50–22:10）触发 **65 次**，`form4-poll` **65 次全部成功**；每次轮询本身最多 19.8 秒。
   - Scheduler 开了以后受理的 live 申报 **221 份**（215 份 4、6 份 4/A）。SEC 受理 → 写进 Cloud SQL（`loaded_at_utc − accepted_at_utc`）：最小 27.2 秒、**中位数 177.6 秒**、p90 328.1 秒、**p95 384.4 秒**、最大 404.2 秒，没有超过 10 分钟的。延迟大部分是在等下一次轮询。
-  - 之后 Scheduler 暂停（PAUSED，没有删）。Cloud SQL → Snowflake 只有一次手动同步（66.5 秒），定时同步还没部署，所以这一段没有持续的延迟数据。
+  - 之后 Scheduler 暂停（PAUSED，没有删）。Cloud SQL → Snowflake 那时只有一次手动同步（66.5 秒）。12/6 同步已经部署成 Cloud Run Job `cloudsql-sync`（[`deploy/sync/README.md`](../deploy/sync/README.md)），手动触发，没有开定时，第一次跑 23.4 秒；poller 暂停期间没有新申报要同步，所以这一段仍然没有持续的延迟数据。
   - 只跑了约 5 小时 20 分钟；没有拿 daily index 核对这几个小时有没有漏（CLO-47 遗留第 3 条）。
 - **已知问题**（详见 [`docs/eda/form4/form4_eda.md`](eda/form4/form4_eda.md)，CLO-75）：
   - **申报有延迟**：S（公开市场卖出）行只有 92% 在法定的 2 个工作日内申报。季度仍按**交易日**划（spec 3.1），但只算**申报日 ≤ 事件日**的 Form 4（事件日 = 季度末 + 45 天，遇周末或假日顺延，见 [`docs/signal_spec.md`](signal_spec.md) D4）。不设这个截止，就会把事件日那天还没公开的卖出算进来（look-ahead）。
