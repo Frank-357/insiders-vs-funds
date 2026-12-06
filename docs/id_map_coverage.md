@@ -11,7 +11,7 @@ bound for `unknown` and exact for `common`.
 | year | stock CUSIPs (>= 10 holders) | with CIK | with CIK + ticker | holding rows with CIK | value with CIK | via `unknown` |
 |---|---|---|---|---|---|---|
 | 2017 | 4,255 | 93.2% | 85.5% | 95.8% | 98.1% | 799 |
-| 2018 | 17,420 | 92.9% | 84.7% | 95.8% | 98.5% | 2,934 |
+| 2018 | 17,420 | 92.9% | 84.8% | 95.8% | 98.5% | 2,934 |
 | 2019 | 17,621 | 93.0% | 85.2% | 96.0% | 98.1% | 2,300 |
 | 2020 | 17,896 | 94.2% | 86.2% | 96.8% | 98.5% | 2,527 |
 | 2021 | 21,539 | 95.3% | 81.0% | 97.3% | 98.8% | 5,041 |
@@ -28,7 +28,7 @@ bound for `unknown` and exact for `common`.
 | 2018Q1 | 4,280 | 93.2% | 85.0% | 95.9% | 98.2% | 769 |
 | 2018Q2 | 4,324 | 93.1% | 84.0% | 95.8% | 98.2% | 753 |
 | 2018Q3 | 4,422 | 92.6% | 84.4% | 95.7% | 98.9% | 747 |
-| 2018Q4 | 4,394 | 92.9% | 85.6% | 95.8% | 98.4% | 665 |
+| 2018Q4 | 4,394 | 92.9% | 85.7% | 95.8% | 98.4% | 665 |
 | 2019Q1 | 4,379 | 92.9% | 85.8% | 95.8% | 98.3% | 601 |
 | 2019Q2 | 4,411 | 92.7% | 84.3% | 95.8% | 97.4% | 558 |
 | 2019Q3 | 4,434 | 93.0% | 84.6% | 96.1% | 98.4% | 573 |
@@ -59,10 +59,10 @@ bound for `unknown` and exact for `common`.
 
 ## Validity ranges
 
-- `id_map_v2_ranges.csv`: 49,734 ranges for 31,768 CUSIPs. A range ends when the CIK or the
+- `id_map_v2_ranges.csv`: 49,735 ranges for 31,768 CUSIPs. A range ends when the CIK or the
   ticker changes or the CUSIP is missing from a quarter.
-- CUSIPs whose ticker changed at least once while the CIK stayed the same: 801.
-- CUSIPs that mapped to more than one CIK over time: 155 (review these first; the manual table is `ingestion/id_map/overrides.csv`).
+- CUSIPs whose ticker changed at least once while the CIK stayed the same: 802.
+- CUSIPs that mapped to more than one CIK over time: 154 (review these first; the manual table is `ingestion/id_map/overrides.csv`).
 
 ## Biggest unmapped stock CUSIPs (most holders)
 
