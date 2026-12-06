@@ -6,11 +6,14 @@
 
 ## 1. 给 slides 的一句话和一张表
 
-app 的公司时间线和 MCP server 都按 `issuer_cik` 查 `MART.FACT_INSIDER_TXN`。这张表现在没有按任何 key 排过，查一家公司要扫 12 个 micro-partition 里的 11 个。把表按 `issuer_cik` 排好以后，同一条查询只扫 8 个里的 1 个：读的数据从 54.3 MB 降到 2.0 MB（少 96%），execution time 的中位数从 65 ms 降到 25 ms（少 62%）。总耗时（elapsed）没有变短，两边都是 0.1–0.2 s：表只有 180 MB，大部分时间花在编译上。
+MCP server 按 `issuer_cik` 查 `MART.FACT_INSIDER_TXN`（app 的公司时间线也按这一列过滤，见下一段）。这张表现在没有按任何 key 排过，查一家公司要扫 12 个 micro-partition 里的 11 个。比较排序本身的效果，要拿同样由 CTAS 重写成 8 个 partition 的两份副本比：按 `quarter` 排的副本上，MCP 的公司查询扫 8/8、读 55.6 MB，execution time 中位数 54 ms；按 `issuer_cik` 排的副本上只扫 1/8、读 2.0 MB（少 96%），execution 中位数 25 ms（54 → 25 ms，少约 54%）。MART 原表（05 的 MERGE 写的，12 个 partition）上是 65 ms，所以 65 → 25 ms 里约 11 ms 来自"重写一遍"，不是排序（Jonathan 12/3 review 第 1 条）。总耗时（elapsed）没有变短：中位数在按 `quarter` 排的副本上是 112 ms，按 `issuer_cik` 排的是 172 ms，多出来的是编译时间（44 / 147 ms）；表只有 180 MB，大部分时间花在编译上。
+
+只测了 MCP 的查询（`txn_summary_sql`）。app 的公司时间线（`app/queries.py` 的 `insider_sales_sql`）也按 `issuer_cik` 过滤 `FACT_INSIDER_TXN`，但还要 join `BRIDGE_FILING_OWNER`：先按高管身份筛、按 `accession` 汇总，这一步不按 `issuer_cik` 过滤，桥表也没有排过。所以 app 这一页能快多少是推断，没有测（Jonathan 12/3 review 第 2 条）。
 
 | 查询（真实场景） | 表的排列 | 扫的 partitions | TableScan 读的 MB | execution 中位数 (ms) | elapsed 中位数 (ms) |
 |---|---|--:|--:|--:|--:|
-| 一家公司的 Form 4 行（app / MCP，`issuer_cik = AMZN`） | MART 原表（优化前） | 11 / 12 | 54.3 | 65 | 116 |
+| 一家公司的 Form 4 行（MCP 的 `txn_summary_sql`，`issuer_cik = AMZN`） | MART 原表（MERGE 写的，12 个 partition） | 11 / 12 | 54.3 | 65 | 116 |
+| 同上 | 按 `quarter` 排的副本（对照：同样重写成 8 个 partition） | 8 / 8 | 55.6 | 54 | 112 |
 | 同上 | 按 `issuer_cik` 排好的副本（优化后） | **1 / 8** | **2.0** | **25** | 172 |
 | 一个季度的高管卖出行（06，`quarter = 2025Q3`） | MART 原表 | 11 / 12 | 10.6 | 59 | 238 |
 | 同上 | 按 `quarter` 排好的副本 | **1 / 8** | **3.8** | 54 | 347 |
@@ -49,7 +52,7 @@ app 的公司时间线和 MCP server 都按 `issuer_cik` 查 `MART.FACT_INSIDER_
 
 1. 用 CTAS 造两份 TEMPORARY 副本：`PERF_TXN_BY_CIK`（`ORDER BY issuer_cik`）和 `PERF_TXN_BY_QUARTER`（`ORDER BY quarter`）。session 结束就没了。三份的行数和 `HASH_AGG(*)` 都一样（3,800,464 行，hash -2939132138087627322），内容相同。
 2. 两条查询都是真实场景里的原文，只换表名：
-   - **company**：MCP server 的 `txn_summary_sql`（PR #70 head `7b224b2`，`mcp/signal_tools.py`）。app 的公司时间线（PR #67 head `bc95163`，`app/queries.py` 的 `insider_sales_sql`）也是同一张表、同一个过滤列 `issuer_cik`。connector 用的是默认的 pyformat 参数，在客户端把 `%(cik)s` 填成字面量，所以 Snowflake 收到的就是 `issuer_cik = '0001018724'`。
+   - **company**：MCP server 的 `txn_summary_sql`（PR #70 head `7b224b2`，`mcp/signal_tools.py`）。app 的公司时间线（PR #67 head `bc95163`，`app/queries.py` 的 `insider_sales_sql`）也按同一张表的 `issuer_cik` 过滤，但还 join `BRIDGE_FILING_OWNER`（不按 `issuer_cik` 过滤），这条查询本实验没有测，app 受益多少是推断（第 1 节）。connector 用的是默认的 pyformat 参数，在客户端把 `%(cik)s` 填成字面量，所以 Snowflake 收到的就是 `issuer_cik = '0001018724'`。
    - **quarter**：`06_signal_quarter.sql` 第 3 节的 `lines` CTE，原样照抄，只把 `SQ_PARAMS` 换成同样一行的 `PERF_PARAMS`，结果数一下行数，不存表。季度是通过 `CROSS JOIN` 一张临时表传进去的，和 06 一样。
 3. 每条查询在三种排列上各跑 5 次。轮流跑（第 1 次 mart → by_cik → by_quarter，再第 2 次……），这样 warehouse 上别的负载对三种排列的影响差不多。跑之前 `ALTER SESSION SET USE_CACHED_RESULT = FALSE`。每次带 `QUERY_TAG = 'CLO-64|<query>|<layout>|<run>'`。
 4. 时间从 `INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION` 读，按 tag 分组取中位数。partitions 和 MB 从第 1 次运行的 query profile（`GET_QUERY_OPERATOR_STATS`，TableScan 那个 operator）读。
@@ -102,7 +105,7 @@ company 查询第 1 次运行的 operator 树，两边一样：Result ← Sort �
 ## 8. 建议的 clustering key（建议，Frank 定；本实验没有执行）
 
 1. **`MART.FACT_INSIDER_TXN`：key 建议用 `issuer_cik`。**
-   - 交互式的读者（app 的公司时间线、MCP 的 `company_timeline`）都按 `issuer_cik` 过滤，用户在等结果。
+   - 交互式的读者（app 的公司时间线、MCP 的 `company_timeline`）都按 `issuer_cik` 过滤，用户在等结果。实测的只有 MCP 的查询；app 的时间线还要 join 桥表，受益多少是推断（第 1 节）。
    - 06 按 `quarter` 过滤，但它一季度跑一次，而且在原表上本来就只读 10.6 MB（第 7 节第 5 条）。
    - PR #56 的回测一次读全部 31 个季度。表里 86% 的行（3,285,492 / 3,800,464，07:05 UTC）落在 2018Q1–2025Q3，所以用哪个 key 最多也只能跳过约 14%。
    - 这两种 key 互相冲突（第 1 节），所以只选一个。
