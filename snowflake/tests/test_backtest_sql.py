@@ -514,12 +514,14 @@ def test_a_zero_close_is_a_missing_close():
         assert "close_adj_usd > 0" in stmt and "close_adj_usd IS NOT NULL" not in stmt
 
 
-def test_series_ends_at_a_gap_longer_than_the_exit_lookback():
+def test_series_ends_at_a_gap_longer_than_the_config_gap():
     # GPOR 2020Q3: old shares stop 2020-11-25, the ticker returns 2021-05-17 for the post-bankruptcy
-    # shares (spec 5.4); read as +402x before. A gap uses the config's lookback, no new constant.
+    # shares (spec 5.4); read as +402x before. The gap length is read from the config, no constant:
+    # returns.security_gap_trading_days since signals.yaml v6 (12/6), the exit lookback before.
     series = _statement("BT_SERIES")
-    gap = "SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))"
+    gap = "SUM(IFF(g.trading_day_seq - g.prev_seq > p.security_gap_trading_days + 1, 1, 0))"
     assert series.count(gap) == 2   # the entry ticker's run, then the whole series
+    assert "exit_price_lookback_days" not in series
     # the count runs from the first row: a gap ends the series, not just the row after it
     assert series.count("OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps") == 2
     assert "COALESCE(LAG(f.trading_day_seq) OVER (PARTITION BY f.quarter, f.cusip ORDER BY f.date), f.entry_seq) AS prev_seq" in series
@@ -527,3 +529,19 @@ def test_series_ends_at_a_gap_longer_than_the_exit_lookback():
     assert series.count("WHERE gaps = 0") == 2
     # the switch to another ticker starts after the entry ticker's last close before its first gap
     assert series.index("first_ticker AS (") < series.index("first_end AS (") < series.index("later AS (")
+
+
+def test_gap_and_exit_lookback_are_two_config_values():
+    # signals.yaml v6 (Frank 12/6, Linear CLO-72 / CLO-24): a series ends only at a gap of more than
+    # returns.security_gap_trading_days trading days (20: shorter gaps were missing data of the same
+    # security); the exit day still looks back returns.exit_price_lookback_days (5, D5), as 08 does.
+    assert CONFIG["version"] >= 6
+    gap, lookback = CONFIG["returns"]["security_gap_trading_days"], CONFIG["returns"]["exit_price_lookback_days"]
+    assert all(isinstance(v, int) and not isinstance(v, bool) for v in (gap, lookback))
+    assert gap >= lookback
+    code = _code(BACKTEST)
+    assert re.search(r"c:returns:security_gap_trading_days::INT\s+AS security_gap_trading_days,", code)
+    assert "OR security_gap_trading_days IS NULL" in code      # -20101 stops on a config without it
+    exit_ = _statement("BT_EXIT")
+    assert "z.trading_day_seq >= s.exit_seq - p.exit_price_lookback_days" in exit_
+    assert "security_gap_trading_days" not in exit_

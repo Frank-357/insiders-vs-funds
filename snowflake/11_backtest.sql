@@ -11,7 +11,8 @@
 --
 -- Rules: docs/signal_spec.md (sections 2-6) with D10 as in signals.yaml v4 (Linear CLO-54, 11/23) and
 -- fund_buying.require_positive_shares = true from v5 (Linear CLO-119, 12/4: 13F rows with 0 shares
--- are not holders):
+-- are not holders), and returns.security_gap_trading_days from v6 (Linear CLO-72 / CLO-24, 12/6: how
+-- long a stretch without closes ends a price series, section 6; before v6 the exit lookback was used):
 --   * Fund side from the Databricks Gold tables (CLO-54, published by CLO-56; columns in
 --     docs/gold_13f_fund_buying.md):
 --       STAGING.GOLD_13F_FUND_BUYING      holders / holders_prev per (quarter, issuer CIK). v4: all of
@@ -104,6 +105,7 @@ SELECT config_version,
        c:universe:multi_class:holders::VARCHAR              AS multi_class_holders,
        c:returns:windows_trading_days                       AS windows_trading_days,
        c:returns:exit_price_lookback_days::INT              AS exit_price_lookback_days,
+       c:returns:security_gap_trading_days::INT             AS security_gap_trading_days,
        c:benchmark:ticker::VARCHAR                          AS benchmark_ticker
 FROM BT_CFG;
 
@@ -126,7 +128,8 @@ BEGIN
                  OR security_categories IS NULL OR include_unknown_if_mapped IS NULL
                  OR form345_lookback_quarters IS NULL OR require_cusip_check_digit IS NULL
                  OR require_entry_price IS NULL OR windows_trading_days IS NULL
-                 OR exit_price_lookback_days IS NULL OR benchmark_ticker IS NULL)) THEN
+                 OR exit_price_lookback_days IS NULL OR security_gap_trading_days IS NULL
+                 OR benchmark_ticker IS NULL)) THEN
     RAISE missing_value;
   END IF;
   IF (NOT EXISTS (SELECT 1 FROM BT_CFG
@@ -656,11 +659,17 @@ WHERE e.in_universe AND e.entry_price_usd IS NOT NULL;
 
 -- Closes after entry, up to the longest window, of the securities actually used: the entry ticker's
 -- closes up to its last one before a gap, then one other ticker of the CUSIP per day (valid that day
--- first, then the newest version, then by ticker). A gap = more than exit_price_lookback_days trading
--- days without a close, the same span after which an exit has no price (D5): the security stopped
--- trading there, and closes after it under the same ticker are another security's (spec 5.4: GPOR's
--- old shares stop 2020-11-25, the ticker comes back 2021-05-17 for the post-bankruptcy shares, read as
--- +402x in the first trial run). The series ends at the first gap of what is left.
+-- first, then the newest version, then by ticker). A gap = more than returns.security_gap_trading_days
+-- trading days without a close: the security stopped trading there, and closes after it under the
+-- same ticker are another security's (spec 5.4: GPOR's old shares stop 2020-11-25, the ticker comes
+-- back 2021-05-17 for the post-bankruptcy shares, read as +402x in the first trial run). The series
+-- ends at the first gap of what is left.
+-- signals.yaml v6 (12/6, Linear CLO-72 / CLO-24): until v5 a gap was more than exit_price_lookback_days
+-- (5) trading days. Decided after the trial run's results, for data quality: of the 434 180-day events
+-- cut at such a gap, 390 had gaps of 7-20 trading days with a median price change of 0.6% across the
+-- gap (missing data of one security); the 42 longer ones moved 15x (median), a new security on the old
+-- ticker. A shorter gap is now bridged: the exit still needs a close within exit_price_lookback_days
+-- before the exit day (BT_EXIT, D5), so an exit day inside such a gap is still truncated there.
 CREATE OR REPLACE TEMPORARY TABLE BT_SERIES AS
 WITH used AS (
   SELECT e.quarter, e.cusip, e.entry_ticker, q.entry_date, q.entry_seq, q.last_exit_date
@@ -678,7 +687,7 @@ WITH used AS (
 ), first_ticker AS (
   SELECT quarter, cusip, date, trading_day_seq, close_adj_usd, price_ticker
   FROM (SELECT g.*,
-               SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))
+               SUM(IFF(g.trading_day_seq - g.prev_seq > p.security_gap_trading_days + 1, 1, 0))
                  OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps
         FROM (SELECT f.*,
                      COALESCE(LAG(f.trading_day_seq) OVER (PARTITION BY f.quarter, f.cusip ORDER BY f.date), f.entry_seq) AS prev_seq
@@ -706,7 +715,7 @@ WITH used AS (
 )
 SELECT quarter, cusip, date, trading_day_seq, close_adj_usd, price_ticker
 FROM (SELECT g.*,
-             SUM(IFF(g.trading_day_seq - g.prev_seq > p.exit_price_lookback_days + 1, 1, 0))
+             SUM(IFF(g.trading_day_seq - g.prev_seq > p.security_gap_trading_days + 1, 1, 0))
                OVER (PARTITION BY g.quarter, g.cusip ORDER BY g.date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS gaps
       FROM (SELECT a.*,
                    COALESCE(LAG(a.trading_day_seq) OVER (PARTITION BY a.quarter, a.cusip ORDER BY a.date), q.entry_seq) AS prev_seq
