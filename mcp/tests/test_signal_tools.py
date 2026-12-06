@@ -80,6 +80,10 @@ def runner(answers):
     "SELECT table_name FROM INSIDERS.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'MART'",
     # strings may mention what the name check refuses
     "SELECT 'a@b.com' AS s, 'QUERY_HISTORY' AS q, $$RESULT_SCAN SYSTEM$X$$ AS r",
+    # table functions that take no name from a string stay allowed (Frank's review, 12/2)
+    "SELECT f.value FROM INSIDERS.MART.DIM_DATE d, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(1, 2))) f",
+    "SELECT SEQ4() AS n FROM TABLE(GENERATOR(ROWCOUNT => 3))",
+    "SELECT 1 FROM TABLE ( FLATTEN(INPUT => PARSE_JSON('[1]')) )",
 ])
 def test_guard_accepts_one_read_only_statement(sql):
     T.check_readonly(sql)
@@ -136,6 +140,15 @@ def test_guard_accepts_one_read_only_statement(sql):
     "SELECT $1 FROM @~",
     "SELECT $1 FROM @%fact_insider_txn",
     "SELECT $1 FROM @INSIDERS.RAW.SEC_STAGE (FILE_FORMAT => 'f')",
+    # Frank's review of PR #70 (12/2): IDENTIFIER and TABLE('...') take a name from a string
+    "SELECT IDENTIFIER('SYSTEM$TYPEOF')(1)",
+    "SELECT * FROM TABLE(IDENTIFIER('INFORMATION_SCHEMA.QUERY_HISTORY')())",
+    "SELECT * FROM TABLE(IDENTIFIER('RESULT_SCAN')('<id>'))",
+    "SELECT * FROM TABLE('SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY')",
+    "SELECT * FROM TABLE ( $$X$$ )",
+    "SELECT * FROM TABLE(/*c*/'X')",
+    "SELECT \"IDENTIFIER\"('X')",
+    "SELECT * FROM identifier($$INSIDERS.STAGING.FILING$$)",
     "SELECT 1 /* unterminated",
     "SELECT 'unterminated",
     'SELECT "unterminated',
@@ -168,6 +181,10 @@ def test_guard_error_names_the_keyword():
         T.check_readonly("SELECT * FROM TABLE(INSIDERS.INFORMATION_SCHEMA.QUERY_HISTORY())")
     with pytest.raises(ValueError, match="'@' is not allowed"):
         T.check_readonly("SELECT $1 FROM @~")
+    with pytest.raises(ValueError, match="'IDENTIFIER' is not allowed.*take a name from a string"):
+        T.check_readonly("SELECT IDENTIFIER('SYSTEM$TYPEOF')(1)")
+    with pytest.raises(ValueError, match=r"'TABLE\(''' is not allowed"):
+        T.check_readonly("SELECT * FROM TABLE('SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY')")
 
 
 def test_scan_keeps_quoted_names_only_for_the_name_check():

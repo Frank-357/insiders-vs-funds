@@ -242,13 +242,13 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            f"单行超过 ${SUSPECT_LINE_USD / 1e9:,.0f}B 的当作 typo，没有 ticker 的发行公司也不算（没有 ticker 就查不到价格）。",
            "- 延迟 = 申报日 − 交易日；**工作日**只扣周末，没有扣美国法定假日。", ""]
     last_full = full_years[-1]
-    md += ["## 1. 每年申报量", "",
+    md += ["## 1. 每年申报量", "", "![Form 4 filings per year](1_filings_per_year.png)", "",
            f"- 完整年份里 Form 4 最多 {int(fy.max()):,} 份（{int(fy.idxmax())}），最少 {int(fy.min()):,} 份（{int(fy.idxmin())}）；"
            f"{last_full} 年 {int(yr.loc[last_full, '4']):,} 份。{last_year} 年到 {latest_q} 是 {int(yr.loc[last_year, '4']):,} 份。",
            f"- 4/A（更正版）占 Form 4 份数的 {yr['4/A'].sum() / yr['4'].sum():.1%}，{last_full} 年是 "
            f"{yr.loc[last_full, '4/A'] / yr.loc[last_full, '4']:.1%}。",
            f"- {latest_q} 每个工作日申报份数的中位数：Form 4 + 4/A 共 {per_day_med:,.0f} 份（只算 Form 4 是 {per_day_med4:,.0f}）。"
-           f"`docs/data_sources.md` 写的是 464 份（2026Q3，来自 CLO-40 的 daily index，只算 Form 4）；"
+           f"CLO-40 用 daily index 数的是 464 份（2026Q3，只算 Form 4）；`docs/data_sources.md` 现在用这里的 474 份，并注明只算 Form 4 是 464；"
            f"只算 Form 4 时这里是 {per_day_med4:,.0f}，口径一致时两个数对得上。"
            f"这里的口径是 data set 里 `FILING_DATE` 落在这一天的 accession 数，只数有申报的工作日。", ""]
 
@@ -272,6 +272,7 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
     plt.close(fig)
     miss = codes.groupby("code")[["lines", "no_price", "no_price_but_footnote", "no_shares", "zero_price"]].sum()
     md += ["## 2. 交易代码和缺失值", "",
+           "![What Form 4 lines are: share of Table I lines by transaction code](2_transaction_codes.png)", "",
            "各代码占 Table I 行数的比例：" + "、".join(f"{k} {v:.1%}" for k, v in share.head(6).items()) + "。"
            "S = 公开市场卖出，A = 授予（grant / award），M = 行权，P = 公开市场买入，F = 交税扣股，G = 赠送。", "",
            "| code | lines | 没有价格 | 其中价格写在 footnote 里 | 真的缺价格 | 没有 shares | price = 0 |",
@@ -311,11 +312,13 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
     cal_all_latest = _within(al, "cal", 2)
     neg = int(d_bd[d_bd.index < 0].sum())
     md += ["## 3. 申报延迟（申报日 − 交易日），公开市场卖出（S）", "",
+           "![How fast insiders report a sale: business days from trade to filing](3_filing_delay.png)", "",
            f"- 法定期限是交易后 **2 个工作日**。S 行里按工作日算，{on_time:.1%} 在期限内（{ds_recent.year.min() if len(ds_recent) else 2023} "
            f"年起这个数是 {on_time_recent:.1%}），{sh['31+']:.1%} 晚了 30 个工作日以上；另有 {neg:,} 行申报日早于交易日。",
            f"- 按**日历日**算，S 行 {cal_s_all:.1%} 在 2 天内。这个数比较低，是因为周四交易、下周一申报是合规的（2 个工作日），"
            f"但日历日是 4 天。所以第一版图里 \"3-4 天\" 的 22% 大部分是周末，不是迟报，现在图和数字都改成工作日。",
-           f"- 和 `docs/data_sources.md` 的 69% 对比：同样用日历日 ≤ 2、{latest_q}、**全部交易代码**的行来算，"
+           f"- 和提案（10/26）估计的 69% 对比（原来写在 `docs/data_sources.md`，现在那里列了全部口径）："
+           f"同样用日历日 ≤ 2、{latest_q}、**全部交易代码**的行来算，"
            f"得到 {cal_all_latest:.1%}。{cal_s_all:.1%} 是另一个口径（只有 S 行、全部年份），两个数不能直接比。", ""]
 
     # 4. 10b5-1 box -------------------------------------------------------------------
@@ -336,7 +339,7 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
     ax.text(len(q) - 1, q.share.iloc[-1], f"  {q.share.iloc[-1]:.1%}", va="center", fontsize=9, color=INK)
     _save(fig, fig_dir / "4_10b5-1_share.png")
     plt.close(fig)
-    md += ["## 4. 10b5-1 勾选框", "",
+    md += ["## 4. 10b5-1 勾选框", "", "![Form 4 sales with the 10b5-1 box ticked, per quarter](4_10b5-1_share.png)", "",
            f"- 口径：分母只算 `AFF10B5ONE` 不为空、并且至少有一行 S 的 Form 4（没有这一栏的旧版申报不算\"没勾\"，"
            f"只有 A / M / F / G 的申报也不该勾，不算进分母）。",
            f"- 勾选占比从 {q.index[0]} 的 {q.share.iloc[0]:.1%} 变到 {q.index[-1]} 的 {q.share.iloc[-1]:.1%}"
@@ -398,9 +401,13 @@ def cmd_charts(agg_dir: Path, fig_dir: Path) -> None:
            f"根本看不到；用交易日算事件日会有 look-ahead。回测和信号一律用 filing date（或 `accepted_at_utc`）。",
            f"2. **只有 S 和 P 有可用的价格，信号只用 S / P。** S 行真的缺价格的只有 {no_price_s:.1%}；A（授予）{miss.loc['A', 'zero_price'] / miss.loc['A', 'lines']:.0%} 的价格是 0，"
            f"M（行权）{miss.loc['M', 'no_price'] / miss.loc['M', 'lines']:.0%} 没有价格，金额没有意义。",
-           "3. **staging 要做价格检查和去重。** data set 里有价格 typo（$525,600,000/股）、没有 ticker 的壳公司、"
-           "同一笔交易出现在多个 accession（联合申报、4/A + 原件）。所以 Cloud SQL → Snowflake 之间要加单行金额上限的检查，"
-           "并且按 (accession, table_kind, is_holding, line_no) 去重，4/A 只保留最新一份（CLO-42 的 `amends_accession`）。",
+           "3. **信号只数人头、不用金额；仓库要去重、连 4/A。** data set 里有价格 typo（$525,600,000/股）、没有 ticker 的壳公司、"
+           "同一笔交易出现在多个 accession（联合申报、4/A + 原件）。仓库里**没有**加单行金额上限的检查：信号只数不同的卖出人"
+           "（`config/signals.yaml` 的 `insider_selling.min_distinct_people: 3`），不用金额，金额 typo 进不了信号；"
+           f"要展示卖出金额的地方，按这里的做法先去掉单行超过 ${SUSPECT_LINE_USD / 1e9:,.0f}B 的行。"
+           "重复和更正版在仓库里处理：`FACT_INSIDER_TXN` 按 (accession, table_kind, is_holding, line_no) 唯一"
+           "（`snowflake/05_mart.sql` 第 9 节检查重复键），4/A 按申报家族连到原件（`amends_accession`，CLO-42 / CLO-47），"
+           "信号用事件日当时最新的那一版（`signals.yaml` 的 `amendments_as_of: event_date`）。",
            f"4. **10b5-1 勾选框只从 {BOX_START} 才有。** 更早的申报没有这一栏，只能靠 footnote 里的文字线索；"
            f"有这一栏的 S 申报里勾选占比大约 {q.share.min():.0%}–{q.share.max():.0%}，不能当作\"全部\"，也不能把 None 当成没勾。",
            f"5. **申报量在季度之间不均匀。** 完整年份里，Q1 / Q2 / Q3 / Q4 分别占全年 Form 4 的 "

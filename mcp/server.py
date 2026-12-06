@@ -51,7 +51,10 @@ def _connect():
     conn = snowflake.connector.connect(
         connection_name=name, role=ROLE, warehouse=WAREHOUSE, application=QUERY_TAG,
         session_parameters={"QUERY_TAG": QUERY_TAG,
-                            "STATEMENT_TIMEOUT_IN_SECONDS": T.STATEMENT_TIMEOUT_SECONDS})
+                            "STATEMENT_TIMEOUT_IN_SECONDS": T.STATEMENT_TIMEOUT_SECONDS,
+                            # one statement per call even if the account or user default changes
+                            # (Frank's review of PR #70, 12/1); the guard checks this too
+                            "MULTI_STATEMENT_COUNT": 1})
     cur = conn.cursor()
     try:
         cur.execute("USE SECONDARY ROLES NONE")
@@ -144,7 +147,8 @@ def run_readonly_sql(
     (INSERT, UPDATE, DELETE, MERGE, CREATE, DROP, GRANT, USE, SET, CALL, ...) is refused. Also refused,
     even as quoted names: SYSTEM$ functions, RESULT_SCAN, *_HISTORY (QUERY_HISTORY, LOGIN_HISTORY, ...)
     and stages (@). The session's role (AGENT) can SELECT only from MART, but query history, RESULT_SCAN
-    and stages follow the Snowflake user, not the role. INFORMATION_SCHEMA.COLUMNS and TABLES are allowed
+    and stages follow the Snowflake user, not the role. IDENTIFIER(...) and TABLE('...') are refused too:
+    they take a table or function name from a string. INFORMATION_SCHEMA.COLUMNS and TABLES are allowed
     (they show only what AGENT can see). Statements running longer than 60 seconds are cancelled.
     Prefer flagged_companies or company_timeline when they answer the question.
     The result includes the SQL that ran, row_count, truncated, elapsed_seconds and the Snowflake query_id.

@@ -291,7 +291,10 @@ _FORBIDDEN = re.compile(
 # RESULT_SCAN, the *_HISTORY functions and views (QUERY_HISTORY, LOGIN_HISTORY, COPY_HISTORY, ...)
 # and stages (@~, @%t, @s) follow the Snowflake user, not the role: an AGENT-only session can read
 # other roles' query text and results through them (Frank's review of PR #70, 12/1).
-_FORBIDDEN_NAME = re.compile(r"SYSTEM\$|RESULT_SCAN|\w*_HISTORY\w*|@", re.IGNORECASE)
+# IDENTIFIER('...') and TABLE('...') use a string as an object or function name, and `names` has the
+# strings blanked to '', so a name hidden in one would pass the check (Frank's review, 12/2).
+_FORBIDDEN_NAME = re.compile(r"SYSTEM\$|RESULT_SCAN|\w*_HISTORY\w*|@|\bIDENTIFIER\b|"
+                             r"\bTABLE\s*\(\s*''", re.IGNORECASE)
 
 
 def _ident_char(ch: str) -> bool:
@@ -366,9 +369,10 @@ def check_readonly(sql) -> str:
 
     Refused: more than one statement, anything not starting with SELECT or WITH, any DDL / DML /
     transaction / session keyword outside strings and quoted names, and, outside strings (quoted
-    names included), SYSTEM$ functions, RESULT_SCAN, *_HISTORY and stages (@). This guard is the
-    second line; the first is the AGENT role, which can only read MART. What follows the user rather
-    than the role (query history, RESULT_SCAN, stages) only this guard stops.
+    names included), SYSTEM$ functions, RESULT_SCAN, *_HISTORY, stages (@), IDENTIFIER and
+    TABLE('...') (a name in a string). This guard is the second line; the first is the AGENT role,
+    which can only read MART. What follows the user rather than the role (query history, RESULT_SCAN,
+    stages) only this guard stops.
     """
     if not isinstance(sql, str):
         raise ValueError("sql must be a string")
@@ -389,7 +393,8 @@ def check_readonly(sql) -> str:
     hit = _FORBIDDEN_NAME.search(names)
     if hit:
         raise ValueError(f"'{hit.group(0).upper()}' is not allowed: SYSTEM$ functions, RESULT_SCAN, "
-                         "*_HISTORY and stages (@) reach past the read-only AGENT role")
+                         "*_HISTORY and stages (@) reach past the read-only AGENT role, and IDENTIFIER "
+                         "and TABLE('...') take a name from a string, where the guard cannot check it")
     return clean
 
 

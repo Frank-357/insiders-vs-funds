@@ -126,11 +126,11 @@ erDiagram
   dim_fund ||--o{ fact_fund_holding : "fund_cik"
   dim_security ||--o{ fact_fund_holding : "cusip (当时的版本)"
   dim_date ||--o{ fact_fund_holding : "period_end_date"
-  dim_company ||--o{ dim_security : "issuer_cik"
+  dim_company |o--o{ dim_security : "issuer_cik（没交过 Form 3/4/5 的发行人没有）"
   dim_security }o..o{ fact_daily_price : "ticker, 限定在有效期内"
   dim_date ||--o{ fact_daily_price : "date"
   dim_company ||--o{ fact_fundamental_pit : "cik"
-  dim_company ||--o{ signal_company_quarter : "issuer_cik"
+  dim_company |o--o{ signal_company_quarter : "issuer_cik（universe 内的行必须有）"
   signal_company_quarter ||--|{ event_return : "issuer_cik, quarter"
 ```
 
@@ -139,9 +139,9 @@ erDiagram
 | schema | 放什么 | 谁写 |
 | -- | -- | -- |
 | `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60），Cloud SQL `ops` 的镜像 `RAW.CLOUDSQL_*`（CLO-47 同步，表结构在 `snowflake/09_cloudsql_sync.sql`） | LOADER；`RAW.CLOUDSQL_*` 和股价快照是 TRANSFORMER |
-| `STAGING` | 类型、格式统一过的明细：Form 3/4/5（Cloud SQL 的表名和列名：FILING、FILING_OWNER、TRANSACTION_LINE、FOOTNOTE）、13F（SUBMISSION、COVERPAGE、INFOTABLE，含迟交和更正版，不删）、id_map。Form 3/4/5 从哪来由 `02_staging.sql` 的 `FORM345_SOURCE` 定：`cloudsql` 读 `RAW.CLOUDSQL_*`（M2，每份申报的所有版本都要，不只是 `CLOUDSQL_FILING_CURRENT`），`dataset` 读 SEC 数据集的 `RAW.FORM345_*`（check-in，以及同步没进来之前）。两种来源建出来的表一样，MART 不用改（CLO-61） | TRANSFORMER |
+| `STAGING` | 类型、格式统一过的明细：Form 3/4/5（Cloud SQL 的表名和列名：FILING、FILING_OWNER、TRANSACTION_LINE、FOOTNOTE）、13F（SUBMISSION、COVERPAGE、INFOTABLE、SUMMARYPAGE，含迟交和更正版，不删）、id_map。Form 3/4/5 从哪来由 `02_staging.sql` 的 `FORM345_SOURCE` 定：`cloudsql` 读 `RAW.CLOUDSQL_*`（M2，每份申报的所有版本都要，不只是 `CLOUDSQL_FILING_CURRENT`），`dataset` 读 SEC 数据集的 `RAW.FORM345_*`（check-in，以及同步没进来之前）。两种来源建出来的表一样，MART 不用改（CLO-61） | TRANSFORMER |
 | `MART` | 下面的维度表、事实表、桥表和两张派生表。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
-| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`）、`load_log` | TRANSFORMER |
+| `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`；`recon_13f_summarypage` 是第 7 层的明细视图，一行 = 一份 13F 申报：SUMMARYPAGE 自报的条数、金额，这份申报在 `STAGING.FORM13F_INFOTABLE` 的行数、`SUM(VALUE)`，MATCH / DIFF，DIFF 的归类 `diff_kind`，CLO-67）、`load_log` | TRANSFORMER |
 
 ### 通用规则
 
@@ -168,7 +168,9 @@ erDiagram
 - **主键**：`company_sk`；自然键 `cik`
 - **主要列**：`name`、`ticker`（都是申报上写的）
 - **跟踪的列**：`name`、`ticker`。名字和 ticker 会变（FB → META），按时间点 join 要用当时的版本
-- **历史从哪来**【Q7】：Cloud SQL 的 `company` 只存当前值，所以历史从每份申报上写的 `issuer_name_as_filed`、`issuer_ticker_as_filed` 按申报日排出来。名字先规范化（大写、去标点），免得只是写法不同就多出一个版本
+- **历史从哪来**【Q7】：Cloud SQL 的 `company` 只存当前值，所以历史从每份申报上写的 `issuer_name_as_filed`、`issuer_ticker_as_filed` 按公开日排出来（有 `filing_date` 用它；live 申报还没有时，用受理时间 `accepted_at_utc` 的纽约日期，和 `load.py` 一样，CLO-47）。名字先规范化（大写、去标点），免得只是写法不同就多出一个版本
+- **ticker 先清理**（CLO-62）：去掉两边的括号和引号（`(SIRI)`），去掉前后的交易所标记（`NYSE: KRC`、`NTIP-NYSE`），`NONE`、`N/A` 这类占位写法变成空。其余照申报原样，多个股票类别写在一起的（`LEN, LEN.B`）也不拆。STAGING 里的 `issuer_ticker_as_filed` 不动
+- **例子**：Meta（CIK `0001326801`）在 2017–2025 的数据集里是 `Facebook Inc / FB` → 2021-10-28 起 `Meta Platforms, Inc. / FB`（改名）→ 2022-06-09 起 `Meta Platforms, Inc. / META`（换 ticker）
 - **谁产出**：CLO-60（check-in）· CLO-62（真正的 SCD2 历史，M2）· Tianrun
 - **谁在用**：所有信号、app、MCP
 
@@ -177,7 +179,7 @@ erDiagram
 - **grain**：一个申报人（owner CIK）的一个版本
 - **主键**：`insider_sk`；自然键 `owner_cik`
 - **跟踪的列**：只有 `name`
-- **职位不放这里**【Q6】：职位跟着每份申报存在桥表里。同一个人可能同时在两家公司任职，职位是"人 × 公司 × 申报"的属性，Cloud SQL 的 `filing_owner` 也是这么建的
+- **职位不放这里**【Q6】：职位跟着每份申报存在桥表里。同一个人可能同时在两家公司任职，职位是"人 × 公司 × 申报"的属性，Cloud SQL 的 `filing_owner` 也是这么建的。所以"从 VP 升成 CEO"看 `bridge_filing_owner.officer_title` 按申报日排，两段都在
 - **谁产出**：CLO-60 / CLO-62 · Tianrun
 - **谁在用**：桥表、公司时间线页面（CLO-82）、MCP
 
@@ -188,6 +190,7 @@ erDiagram
 - **主要列**：`cusip6`、`category`（`common` / `adr` / `etf_fund` / `debt` / `unknown` / …，来自 id_map 输出文件；Cloud SQL 里这一列在 `security` 表上）、`name_13f`、`title_13f`（13F 的 `TITLEOFCLASS`，spec 第 2 节判断 `unknown` 类证券要用）、`issuer_cik`、`ticker`（id_map 原样）、`price_ticker`（价格表的写法：id_map 写 `BF-B`，价格表写 `BF.B`；只转换普通股里"字母-单个字母"这种。**取股价用这一列**）、`composite_figi`、`id_map_method`、`needs_review`、`check_digit_ok`（模 10 校验位，由 id_map 产出，CLO-49 的 follow-up PR #17）、`id_map_quarter`（这个版本来自哪个季度的 id_map）
 - **跟踪的列**【Q5】：`ticker`、`issuer_cik`、`name_13f`。ticker 变的时候 CUSIP 往往不变（FB → META），取股价要用当时的 ticker
 - **历史从哪来**：id_map 每个季度一份，所以 `valid_from` 只精确到季度。check-in 只有 2025Q3 一份；M2 用 id_map v2（带有效期，CLO-50）。季度中间换 ticker 的，在算收益时接起来（spec 5.3）
+- **版本什么时候结束**（CLO-117）：CUSIP 不在下一季的 id_map 里（持有的机构少于 2 家，或者证券没了），版本照样有效到那一季结束，结束日是再下一季的第一天。"下一季"指 `STAGING.ID_MAP` 里下一个加载了的季度。这样 ticker 以后归了别的证券，股价不会接到旧 CUSIP 上（spec 5.4，BBBY）；信号之后那一季离开 13F 的公司，入场日也还有价格。只缺一季、回来时跟踪的列没变，算同一个版本；缺两季以上，版本结束，回来时开新版本。只有在最新一季 id_map 里的 CUSIP 有当前版本
 - **谁产出**：CLO-60 · Tianrun，数据来自 CLO-49 / CLO-50 · Jonathan（`staged/id_map/<季度>/`）
 - **谁在用**：13F → 公司、按日期限定的股价关联（spec 5.4）
 
@@ -205,10 +208,11 @@ erDiagram
 
 - **grain**：Form 4 / 5（含 4/A）里 Table I 或 Table II 的**一行交易**。持仓行（`is_holding`）不进，留在 STAGING
 - **主键**：`(accession, table_kind, is_holding, line_no)`，和 Cloud SQL 的 `transaction_line` 完全一样，方便对账；另有 `txn_sk`
-- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的申报日；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，没被替换就是空）、`source`
+- **主要列**：`issuer_cik`、`company_sk`、`quarter`（按 `transaction_date` 划）、`transaction_date`、`filing_date`（公开日，规则同 `dim_company`：SEC 给了申报日就用申报日；live 申报还没有 `filing_date` 时，用受理时间 `accepted_at_utc` 的纽约日期。STAGING 的原值在 `STAGING.FILING.filing_date`）、`accepted_at_utc`、`document_type`、`table_kind`、`transaction_code`、`acquired_disposed`、`shares`、`price_per_share_usd`、`value_usd`（= 股数 × 价格；价格为空时为空）、`shares_owned_after`、`direct_indirect`、`is_10b5_1`、`tenb5_1_source`（`checkbox` / `footnote` / `none`，2023-04 前后的规则见 spec 3.1）、`n_owners`、`amends_accession`、`root_accession`、`root_filing_date`（原始申报的公开日，规则同 `dim_company`；spec 3.1 判断申报截止用它，之后交的 4/A 不能把信号成立的时间往前挪）、`is_current_version`、`superseded_filing_date`（被下一版更正替换的那天，是下一版的公开日；没被替换就是空）、`source`
 - **4/A**【Q2】：所有版本都进，不覆盖。`root_accession` 顺着 `amends_accession` 找到最早的原始申报；同一条链上最晚的那份 `is_current_version = true`，其余是 false（和 Cloud SQL 的 `filing_current` 一样）。对账用全部版本，和 SEC 的行数比
   - **算信号要用"事件日当时"的版本，不能用 `is_current_version`**：`is_current_version` 是到现在为止最新的，会用到事件日以后才交的 4/A（spec 3.1）。条件是 `filing_date <= event_date AND (superseded_filing_date IS NULL OR superseded_filing_date > event_date)`。app 展示"现在知道的情况"时才用 `is_current_version`
   - **check-in 先用简化版的 4/A 处理**：check-in 的 Form 4 直接来自 SEC 数据集，不经过 Cloud SQL。高管信号数的是"不同的人"，原始申报和它的 4/A 是同一个人，不会多算人头。但 4/A 可能改了交易代码或补上 10b5-1，所以：同一发行公司 + 同一申报人 + 同一个原始申报日（SEC 数据集里的原始申报日字段）有一份**事件日之前**交的 4/A 时，用 4/A 的交易行，丢掉原始那份的；其余的 `root_accession = accession`。报告这样处理影响了多少个卖出者。M2 改从 Cloud SQL 同步（CLO-47）时用完整的链条。CLO-61 换了来源，链条的规则没换：`05_mart.sql` 还是按上面的族规则连，`STAGING.FILING.amends_accession`（Cloud SQL 的链）有值了但还没用
+- **交易日期照申报原样**：`transaction_date` 不纠正。不在 `dim_date` 范围里的行（12/2：201 行、110 份申报，例如交易日写成 `0025-07-25` 的），`quarter` 也落在 `dim_date` 的季度之外；06 和 11 都按 `dim_date` 的季度取行，不算它们。`15_data_tests.sql` 的报告行会打印这个数（Frank，12/2，PR #74）
 - **谁产出**：CLO-60 · Tianrun。来源 check-in 是 GCS 上的 SEC 数据集（CLO-37 / CLO-59）；M2 是 Cloud SQL 同步（CLO-47 · Jonathan），全部历史 MERGE（CLO-61）。Cloud SQL 里有 2017Q1–2025Q4 的 36 个数据集（CLO-114）
 - **谁在用**：高管信号（CLO-71 / 72）、公司时间线（CLO-82）、实时名单（CLO-81）、MCP（CLO-85）
 - **怎么对账**：每个季度、每个 `transaction_code` 的行数和股数，和 SEC 数据集的 NONDERIV_TRANS / DERIV_TRANS 比（CLO-68）
@@ -217,7 +221,7 @@ erDiagram
 
 - **grain**：一份申报 × 一个申报人，对应 Cloud SQL 的 `filing_owner`
 - **主键**：`(accession, owner_cik)`
-- **主要列**：`insider_sk`（按申报日对上当时的版本）、`is_director`、`is_officer`、`is_ten_percent_owner`、`is_other`、`officer_title`、`owner_name_as_filed`、`n_owners`
+- **主要列**：`insider_sk`（按公开日对上当时的版本）、`is_director`、`is_officer`、`is_ten_percent_owner`、`is_other`、`officer_title`、`owner_name_as_filed`、`n_owners`
 - **身份是申报当时写的**，天然就是按时间点的。"officer 或 director"在这里判断：只是 10% 股东的不算，同时是 director 的照样算（spec 3.1）
 - **联合申报**【Q3】：事实表一行就是一笔交易，申报人放这张表。**数人头走这张表，但一份联合申报最多算 1 个人**（spec 3.1）：取符合身份条件的申报人里 `owner_cik` 最小的那个代表这份申报。股数和金额只从事实表加，不经过这张表
 - **谁产出 / 谁在用**：同 `fact_insider_txn`
@@ -230,12 +234,12 @@ erDiagram
 - **按 spec 3.2 建**：
   - 只用 `13F-HR`（含 combination report），不用 `13F-NT`；只算 `SSHPRNAMTTYPE = 'SH'`、`PUTCALL` 为空的行
   - 只算申报日 ≤ 事件日（顺延后）的申报；SEC 的截止日也是这样顺延的。截止日前交的更正版：`RESTATEMENT` 替换原来那份，`NEW HOLDINGS` 和原来那份合起来；比最晚那份 RESTATEMENT 早交的 `NEW HOLDINGS` 不算，同一天交的按 accession number 分先后；只有 `NEW HOLDINGS`、没有原件和 RESTATEMENT 时，最早那份当 base；`13F-HR/A` 或 `ISAMENDMENT = Y` 都算更正版（spec 3.2）
-  - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表按公司数 `DISTINCT fund_cik`：这家公司所有合格普通股的 CUSIP 合起来，按 `fund_cik` 去重（spec 第 2 节 D10 v4 规则 A）
-  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一
+  - 迟交的和截止日以后的更正版**不进这张表**，留在 STAGING（EDA 可以看）。所以"持有机构数" = 这张表先按 `cusip` join `dim_security`（取那个季度有效的版本）拿 `issuer_cik`，再按公司数 `DISTINCT fund_cik`（这张表自己没有 `issuer_cik`）：这家公司所有合格普通股的 CUSIP 合起来，按 `fund_cik` 去重（spec 第 2 节 D10 v4 规则 A）
+  - `value_usd` 统一成美元：**按申报日**分，2023-01-03 起交的按美元报，之前交的是千美元（不是按期末年份分：2022Q4 的报告大多已经是美元）。M2 由 CLO-53 统一。**已知问题**：有的申报没照规定的单位填，按申报日换算以后仍差 1000 倍（两个方向都有），所以 `value_usd` 不能当准确金额用，见 [`docs/data_sources.md`](data_sources.md) 第 2 节的已知问题（CLO-118）
   - 这张表是"持有机构数"的**唯一来源**。id_map 文件里的 `holders` 列数的是申报份数、含 PRN、没有截止日，不能拿来算信号
 - **谁产出**：check-in 是 CLO-60 · Tianrun（GCS 上 2025-06-30、2025-09-30 两期，`01jun2025-31aug2025`、`01sep2025-30nov2025` 两个文件）；M2 来自 Databricks Gold（CLO-54 / CLO-56 · Xinran）
 - **谁在用**：基金信号（CLO-71 / 72）、13F 对账（CLO-67）、EDA（CLO-76）
-- **怎么对账**：每份申报的合计和 SUMMARYPAGE 的自报合计比（CLO-67；在去掉期权之前对）
+- **怎么对账**：每份申报 SUMMARYPAGE 自报的条数（`TABLEENTRYTOTAL`）和金额（`TABLEVALUETOTAL`），和这份申报在 `STAGING.FORM13F_INFOTABLE` 的全部行比（含期权和 PRN，更正版按它自己那份算；两边都是申报原样的单位）。比的是进这张表之前的明细，结果在 `07_recon_checks.sql` 第 7 层和 `OPS.recon_13f_summarypage`（CLO-67）
 
 #### `MART.fact_daily_price`
 
@@ -268,7 +272,7 @@ erDiagram
 - **主要列**：
   - 股票范围：`primary_cusip`（回测取价用的那只：上季度合格普通股里能对上 ticker、上季持有机构最多的那只，规则 B，spec 第 2 节 D10 v4；持有数不按它数）、`ticker`、`in_universe`、`exclude_reason`（不在范围里的原因，比如 `adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`、`bad_check_digit`（D9 v4：校验位不对只排除那只 CUSIP，公司本身不排除；只有上季度去掉这些 CUSIP 后没有合格普通股剩下，公司才带这个原因）、`no_entry_price`）
   - 高管：`n_insider_sellers`、`insider_signal_date`（凑满第 3 个人的那份申报日，只作参考）、`is_insider_selling`
-  - 基金：`n_holders`、`n_holders_prev`（都从 `fact_fund_holding` 数：这家公司所有合格普通股合起来，按 `fund_cik` 去重，D10 v4 规则 A；每个季度用那个季度有效的 id_map 归到发行公司 CIK，再按 CIK 配对）、`holder_growth_pct`（小数，0.15 = +15%）、`holder_growth_pctile`、`is_fund_buying`（增长率严格大于本季度 universe 的 `PERCENTILE_CONT(0.80)`）
+  - 基金：`n_holders`、`n_holders_prev`（都从 `fact_fund_holding` 数：这家公司所有合格普通股合起来，按 `fund_cik` 去重，D10 v4 规则 A；每个季度用那个季度有效的 id_map 归到发行公司 CIK，再按 CIK 配对；06 还没做到这一条，改写前的对账口径见 spec 第 2 节 D10 那行的过渡说明）、`holder_growth_pct`（小数，0.15 = +15%）、`holder_growth_pctile`、`is_fund_buying`（增长率严格大于本季度 universe 的 `PERCENTILE_CONT(0.80)`）
   - `event_date`（= 季度末 + 45 天，非交易日顺延，所有股票一样）、`cell`（`sell_buy` / `sell_nobuy` / `nosell_buy` / `nosell_nobuy`）、`config_version`、`passes_health_screen`（M2，可以为空）
 - **规则**：全部按 spec 第 2–4 节，门槛从 `OPS.signal_config` 取
 - **谁产出**：CLO-60 · Tianrun（"一个季度的信号查询能跑出来"）
@@ -321,8 +325,7 @@ SELECT c.name, i.name AS insider, b.officer_title, t.transaction_date, t.shares,
 FROM mart.fact_insider_txn t
 JOIN mart.bridge_filing_owner b USING (accession)
 JOIN mart.dim_insider i ON i.insider_sk = b.insider_sk
-JOIN mart.dim_company c ON c.cik = t.issuer_cik
-     AND t.filing_date >= c.valid_from AND t.filing_date < c.valid_to
+JOIN mart.dim_company c ON c.company_sk = t.company_sk
 WHERE t.issuer_cik = '0000320193' AND t.quarter = '2025Q3'
   AND t.transaction_code = 'S' AND t.is_current_version;
 ```
@@ -332,7 +335,7 @@ WHERE t.issuer_cik = '0000320193' AND t.quarter = '2025Q3'
 | 表 | check-in（11/14 前，只有 2025Q3） | M2（全部历史） |
 | -- | -- | -- |
 | `dim_date`、`dim_fund` | ✅ | 不变 |
-| `dim_company`、`dim_insider`、`dim_security` | ✅ 有 SCD2 的列，但只有一个季度，基本每个只有一个版本 | 真正的历史版本（CLO-62，FB → META 能看到两个版本）；`dim_security` 换成 id_map v2（CLO-50） |
+| `dim_company`、`dim_insider`、`dim_security` | ✅ 有 SCD2 的列，但只有一个季度，基本每个只有一个版本 | 真正的历史版本（CLO-62：每次从全部历史重算版本，按代理键 MERGE，信息变了就多一行、上一行收尾；FB → META 能看到两个版本）；`dim_security` 换成 id_map v2（CLO-50） |
 | `fact_insider_txn` + 桥表 | ✅ 交易日在 2025Q3，来自 GCS 上的 SEC 数据集；4/A 用简化版处理（见上） | 2018Q1 → 2025Q3 全部，来源换成 Cloud SQL 同步（CLO-47），MERGE（CLO-61） |
 | `fact_fund_holding` | ✅ 2025-06-30、2025-09-30 两期，GCS 直接进 Snowflake | 2017Q4 起全部（2018Q1 要和上季度比），来自 Databricks Gold |
 | `fact_daily_price` | ✅ universe 里的 ticker + SPY，2025-07-01 → 2026-08-07 | 2018-05-01 起全部 |
