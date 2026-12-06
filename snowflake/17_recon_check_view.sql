@@ -6,8 +6,8 @@
 -- reads MART.SIGNAL_EVENT_V, so check 2a of 14_agent_access.sql stays as it is.
 --
 -- Same columns and same rows as OPS.RECON_CHECK, no filter. OPS.RECON_CHECK is written by
--- 07_recon_checks.sql (layers 1-4 and 7) and by ingestion/recon/form4_three_way.py (layers 5 and 6);
--- which rows count as the newest is up to the reader (app/data_checks.py takes each check's newest row).
+-- 07_recon_checks.sql and by ingestion/recon/form4_three_way.py (layers 5 and 6); which rows count as
+-- the newest is up to the reader (app/data_checks.py takes each check's newest row).
 --
 -- Run after 07_recon_checks.sql has created OPS.RECON_CHECK (TRANSFORMER):
 --   snow sql -c <connection_name> -f snowflake/17_recon_check_view.sql
@@ -16,8 +16,8 @@
 -- applies again. The view reads OPS.RECON_CHECK at query time, so new batches show up without
 -- re-running this file.
 --
--- Run order: the number is after 16 because 13-15 are files on main and 09-12 and 16 are taken by
--- open PRs; the view only needs 07.
+-- Run order: the number is after 16 because 09, 10 and 13-15 are files on main and 11, 12 (PR #93)
+-- and 16 (PR #78) are taken by open PRs; the view only needs 07.
 
 USE ROLE TRANSFORMER;
 USE WAREHOUSE TEAM6_WH;

@@ -79,6 +79,16 @@ def test_coverage_counts_the_cusips_of_the_quarters_13f():
     assert f"IFF(security_sk IS NULL, '{NO_ID_MAP}', category) AS category" in categories
 
 
+def test_coverage_never_reads_is_current():
+    # PR #80 (CLO-117, main 48672dd): DIM_SECURITY.is_current is TRUE only for the CUSIPs of the latest
+    # id_map quarter, so it says nothing about an earlier quarter's 13F. The page takes the version each
+    # holding points to (security_sk, set by 05 on the quarter end); the Check joins the version valid on
+    # the quarter end by its dates.
+    sqls = [id_map_coverage_sql("2025Q3"), id_map_categories_sql("2025Q3"),
+            *(s for pair in coverage_check_sqls("2025Q3").values() for s in pair)]
+    for sql in sqls:
+        assert "is_current" not in sql.lower(), sql
+
 def test_an_empty_quarter_gives_zero_not_null():
     # PR #76 review item 4: SUM over no rows is NULL, and int(None) stopped the page. In Snowflake
     # COUNT_IF over no rows is NULL too (checked on 2019Q1, which has no 13F rows in MART, 12/4).
