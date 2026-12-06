@@ -169,6 +169,8 @@ def test_mart_new_tables_read_the_new_versions():
 
 
 @pytest.mark.parametrize("name, variables", [
+    ("01_raw_copy.sql", {"STAGED", "FORM345_PERIODS", "FORM13F_PERIODS", "ID_MAP_QUARTERS",
+                         "ID_MAP_EXPECTED"}),
     ("02_staging.sql", {"FORM345_SOURCE"}),
     ("05_mart.sql", {"HOLDING_QUARTERS"}),
     ("07_recon_checks.sql", {"FORM345_PERIODS", "FORM13F_PERIODS"}),
@@ -180,6 +182,20 @@ def test_run_command_in_the_header_names_every_variable(name, variables):
     header = text.split("\nUSE ROLE", 1)[0]
     for v in variables:
         assert f'-D "{v}=' in header, v
+
+
+@pytest.mark.parametrize("name", sorted(SQL))
+def test_the_run_command_in_the_header_can_be_copied_into_a_shell(name):
+    """A comment line that continues the command must end in "\\", not in "-- " + another flag.
+
+    Frank, #83 review: `-D "A=1" --     -D "B=2"` on one line makes the shell read `--` as
+    end-of-options and snow sql fails with "Got unexpected extra arguments".
+    """
+    header = SQL[name].split("\nUSE ROLE", 1)[0]
+    for line in header.splitlines():
+        body = line[2:] if line.startswith("--") else line
+        assert "--     -D" not in body, f"{name}: a line break is missing before -D in: {line}"
+        assert not re.search(r'-D "\w+=[^"]*" +--', body), f"{name}: stray -- before -D in: {line}"
 
 
 def test_header_check_accepts_the_13_column_submission():

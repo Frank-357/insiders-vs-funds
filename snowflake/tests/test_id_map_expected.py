@@ -1,4 +1,4 @@
-"""CLO-120: 01_raw_copy.sql must stop when fewer id_map quarters are staged than the run expects."""
+"""CLO-120: 01_raw_copy.sql must stop unless exactly ID_MAP_EXPECTED id_map quarters are staged."""
 import re
 from pathlib import Path
 
@@ -8,8 +8,11 @@ SQL = (Path(__file__).resolve().parents[1] / "01_raw_copy.sql").read_text(encodi
 def test_header_check_block_stops_on_missing_id_map_quarters():
     block = SQL[SQL.index("EXECUTE IMMEDIATE $$"):]
     block = block[:block.index("$$;", 10)]
-    assert "n_id_map := (SELECT COUNT(*) FROM HEADER_CHECK WHERE raw_table = 'ID_MAP_V1')" in block
-    assert re.search(r"IF \(n_id_map < <% ID_MAP_EXPECTED %>\) THEN\s+RAISE id_map_missing;", block)
+    # Quarters, not files: a wider ID_MAP_QUARTERS would otherwise let extra files hide a gap.
+    assert re.search(r"n_id_map := \(SELECT COUNT\(DISTINCT REGEXP_SUBSTR\(file_name,\s*"
+                     r"'id_map/\(\[0-9\]\{4\}Q\[1-4\]\)/', 1, 1, 'e'\)\)\s+"
+                     r"FROM HEADER_CHECK WHERE raw_table = 'ID_MAP_V1'\);", block)
+    assert re.search(r"IF \(n_id_map <> <% ID_MAP_EXPECTED %>\) THEN\s+RAISE id_map_missing;", block)
     assert "id_map_missing EXCEPTION (-20002," in block
 
 
