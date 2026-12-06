@@ -1,0 +1,339 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif">
+<defs>
+<radialGradient id="bg" cx="50%" cy="48%" r="75%">
+  <stop offset="0" stop-color="#1c2252"/><stop offset="1" stop-color="#0c0f2a"/></radialGradient>
+<pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+  <circle cx="2" cy="2" r="1.1" fill="#3a4378" opacity="0.55"/></pattern>
+<linearGradient id="maroon" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#a8345c"/><stop offset="1" stop-color="#5e1a33"/></linearGradient>
+<radialGradient id="spot" cx="50%" cy="50%" r="50%">
+  <stop offset="0" stop-color="#3a5bd0" stop-opacity="0.35"/><stop offset="1" stop-color="#3a5bd0" stop-opacity="0"/></radialGradient>
+<radialGradient id="spotPink" cx="50%" cy="50%" r="50%">
+  <stop offset="0" stop-color="#ff4f7e" stop-opacity="0.30"/><stop offset="1" stop-color="#ff4f7e" stop-opacity="0"/></radialGradient>
+<filter id="blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5"/></filter>
+<filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="7" result="b"/>
+  <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="arr_cloud" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3ecf8e"/></marker>
+<marker id="arr_paused" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2b33d"/></marker>
+<marker id="arr_local" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7fa6ff"/></marker>
+<marker id="arr_wip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9aa3b8"/></marker>
+</defs>
+<rect width="1920" height="1080" fill="url(#bg)"/>
+<rect width="1920" height="1080" fill="url(#dots)"/>
+<text x="60.0" y="78.0" font-size="36" font-weight="700" fill="#ffffff" text-anchor="start" >Insiders Sell, Funds Buy · Pipeline</text>
+<text x="60.0" y="114.0" font-size="17.5" font-weight="400" fill="#9aa4c0" text-anchor="start" >Status on Dec 6: sync and app on Cloud Run; 13F Gold official run from main; backtest ran on it; live poller paused.</text>
+<line x1="1330" y1="58" x2="1372" y2="58" stroke="#3ecf8e" stroke-width="3.2" stroke-linecap="round"/>
+<rect x="1384.0" y="46" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1451.4" y="62.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<line x1="1600" y1="58" x2="1642" y2="58" stroke="#f2b33d" stroke-width="3.2" stroke-dasharray="16 6" stroke-linecap="round"/>
+<rect x="1654.0" y="46" width="134.8" height="24" rx="12" fill="#3a2d12" stroke="#f2b33d" stroke-width="1.5"/>
+<text x="1721.4" y="62.5" font-size="12.5" font-weight="700" fill="#f2b33d" text-anchor="middle" letter-spacing="1">RAN · PAUSED</text>
+<line x1="1330" y1="96" x2="1372" y2="96" stroke="#7fa6ff" stroke-width="3.2" stroke-dasharray="2 7" stroke-linecap="round"/>
+<rect x="1384.0" y="84" width="116.0" height="24" rx="12" fill="#1c2752" stroke="#7fa6ff" stroke-width="1.5"/>
+<text x="1442.0" y="100.5" font-size="12.5" font-weight="700" fill="#7fa6ff" text-anchor="middle" letter-spacing="1">LOCAL ONLY</text>
+<line x1="1600" y1="96" x2="1642" y2="96" stroke="#9aa3b8" stroke-width="3.2" stroke-dasharray="10 8" stroke-linecap="round"/>
+<rect x="1654.0" y="84" width="125.4" height="24" rx="12" fill="#232a44" stroke="#9aa3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="1716.7" y="100.5" font-size="12.5" font-weight="700" fill="#9aa3b8" text-anchor="middle" letter-spacing="1">IN PROGRESS</text>
+<rect x="350" y="170" width="750" height="670" rx="24" fill="#c0567a" fill-opacity="0.035" stroke="#c0567a" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="725.0" y="177.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">Google Cloud · us-central1</text>
+<rect x="1135" y="170" width="465" height="830" rx="24" fill="#5aa9e6" fill-opacity="0.035" stroke="#5aa9e6" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="1367.5" y="177.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">Snowflake on AWS · us-east-2</text>
+<ellipse cx="1367" cy="590" rx="230" ry="230" fill="url(#spot)"/>
+<ellipse cx="545" cy="625" rx="150" ry="110" fill="url(#spotPink)"/>
+<path d="M262,590 L450,590" fill="none" stroke="#7fa6ff" stroke-width="3.4" stroke-dasharray="2 7" stroke-linecap="round" marker-end="url(#arr_local)"/>
+<path d="M206,806 C300,790 400,700 458,630" fill="none" stroke="#7fa6ff" stroke-width="3.4" stroke-dasharray="2 7" stroke-linecap="round" marker-end="url(#arr_local)"/>
+<path d="M205,470 C215,385 330,392 486,394" fill="none" stroke="#f2b33d" stroke-width="3.2" stroke-dasharray="16 6" stroke-linecap="round" marker-end="url(#arr_paused)"/>
+<path d="M592,540 L566,466" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M602,398 L864,398" fill="none" stroke="#3ecf8e" stroke-width="11" opacity="0.22" stroke-linecap="round" filter="url(#blur)"/>
+<path d="M602,398 L864,398" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M994,398 C1090,398 1130,640 1214,690" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M638,620 L1060,620 C1130,620 1160,695 1214,700" fill="none" stroke="#3ecf8e" stroke-width="11" opacity="0.22" stroke-linecap="round" filter="url(#blur)"/>
+<path d="M638,620 L1060,620 C1130,620 1160,695 1214,700" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M1555,272 L1578,300 L1578,680 L1512,698" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M626,640 C760,690 990,740 1012,846" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M962,866 C900,790 760,750 634,676" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M634,656 L1040,656 C1110,656 1150,712 1214,712" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M1322,404 L1262,306" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M1510,450 C1590,446 1640,405 1706,392" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" marker-end="url(#arr_cloud)"/>
+<path d="M1505,466 C1600,490 1640,740 1708,758" fill="none" stroke="#7fa6ff" stroke-width="3.4" stroke-dasharray="2 7" stroke-linecap="round" marker-end="url(#arr_local)"/>
+<g transform="rotate(-14 71.0 184.0)" opacity="0.45">
+<path d="M60,170 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M76,170 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(9 123.0 219.0)" opacity="0.35">
+<path d="M112,205 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M128,205 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-4 183.0 174.0)" opacity="0.55">
+<path d="M172,160 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M188,160 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(16 243.0 204.0)" opacity="0.4">
+<path d="M232,190 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M248,190 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(6 93.0 269.0)" opacity="0.5">
+<path d="M82,255 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M98,255 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-18 161.0 254.0)" opacity="0.4">
+<path d="M150,240 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M166,240 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(4 223.0 276.0)" opacity="0.3">
+<path d="M212,262 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M228,262 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-8 69.0 336.0)" opacity="0.35">
+<path d="M58,322 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M74,322 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(14 135.0 314.0)" opacity="0.45">
+<path d="M124,300 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M140,300 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-3 51.0 399.0)" opacity="0.3">
+<path d="M40,385 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M56,385 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(10 111.0 386.0)" opacity="0.4">
+<path d="M100,372 h16 l6,6 v22 h-22 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M116,372 v6 h6" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(-10 147.0 525.0)" opacity="1.0">
+<path d="M110,478 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M167.72,478 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(3 177.0 539.0)" opacity="1.0">
+<path d="M140,492 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M197.72,492 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+</g>
+<g transform="rotate(12 207.0 553.0)" opacity="1.0">
+<path d="M170,506 h57.72 l16.28,16.28 v77.72 h-74 z" fill="#7d2440" stroke="#e07592" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M227.72,506 v16.28 h16.28" fill="none" stroke="#e07592" stroke-width="1.5"/>
+<line x1="181.1" y1="529.5" x2="214.4" y2="529.5" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<line x1="181.1" y1="538.9" x2="214.4" y2="538.9" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<line x1="181.1" y1="548.3" x2="214.4" y2="548.3" stroke="#e07592" stroke-width="1.5" opacity="0.6"/>
+<text x="207.0" y="583.1" font-size="17" font-weight="700" fill="#ffd7e1" text-anchor="middle" >SEC</text>
+</g>
+<text x="170.0" y="645.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >SEC EDGAR</text>
+<text x="170.0" y="671.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Form 3/4/5 · 13F · FSN</text>
+<text x="170.0" y="693.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >bulk zips + live Form 4 feed</text>
+<text x="170.0" y="715.0" font-size="15" font-weight="400" fill="#7f89a8" text-anchor="middle" >public · free</text>
+<circle cx="170" cy="820" r="34" fill="#2a2f66" stroke="#7fa6ff" stroke-width="2"/>
+<text x="170.0" y="827.0" font-size="20" font-weight="800" fill="#d6e2ff" text-anchor="middle" >ID</text>
+<text x="170.0" y="882.0" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle" >id_map</text>
+<text x="170.0" y="905.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >CUSIP → CIK → ticker</text>
+<text x="170.0" y="925.0" font-size="13.5" font-weight="400" fill="#7f89a8" text-anchor="middle" >OpenFIGI + SEC filings</text>
+<rect x="45.8" y="942" width="116.0" height="24" rx="12" fill="#1c2752" stroke="#7fa6ff" stroke-width="1.5"/>
+<text x="103.8" y="958.5" font-size="12.5" font-weight="700" fill="#7fa6ff" text-anchor="middle" letter-spacing="1">LOCAL ONLY</text>
+<text x="171.8" y="959.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >built on a laptop</text>
+<path d="M450,560 L470,676 Q545,704 620,676 L640,560 Z" fill="url(#maroon)" stroke="#e07592" stroke-width="2"/>
+<ellipse cx="545" cy="560" rx="95" ry="24" fill="#2b1430" stroke="#e07592" stroke-width="2"/>
+<g fill="#d7e6ff" filter="url(#glow)"><circle cx="525" cy="549" r="14"/><circle cx="547" cy="540" r="19"/><circle cx="569" cy="550" r="13"/><rect x="512" y="548" width="70" height="13" rx="6.5"/></g>
+<rect x="512" y="579" width="86" height="22" rx="11" fill="#2b1430" stroke="#e07592" stroke-width="1.2" opacity="0.95"/>
+<text x="555.0" y="594.5" font-size="13.5" font-weight="700" fill="#ffd7e1" text-anchor="middle" >raw/</text>
+<rect x="512" y="609" width="86" height="22" rx="11" fill="#2b1430" stroke="#e07592" stroke-width="1.2" opacity="0.95"/>
+<text x="555.0" y="624.5" font-size="13.5" font-weight="700" fill="#ffd7e1" text-anchor="middle" >staged/</text>
+<rect x="512" y="639" width="86" height="22" rx="11" fill="#2b1430" stroke="#e07592" stroke-width="1.2" opacity="0.95"/>
+<text x="555.0" y="654.5" font-size="13.5" font-weight="700" fill="#ffd7e1" text-anchor="middle" >gold/</text>
+<path d="M506,592 C490,598 490,614 504,619" fill="none" stroke="#7fa6ff" stroke-width="3.4" stroke-dasharray="2 7" stroke-linecap="round" marker-end="url(#arr_local)"/>
+<text x="545.0" y="732.0" font-size="21" font-weight="700" fill="#ffffff" text-anchor="middle" >Cloud Storage · landing zone</text>
+<circle cx="426.7" cy="753.5" r="10.5" fill="#161b42" stroke="#7fa6ff" stroke-width="1.6"/>
+<text x="426.7" y="758.0" font-size="12.5" font-weight="800" fill="#7fa6ff" text-anchor="middle" >2</text>
+<text x="443.2" y="758.0" font-size="13.5" font-weight="600" fill="#c3d4ff" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">sec_stage.py · zip → gzip TSV</text>
+<rect x="400.6" y="776" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="468.0" y="792.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<text x="545.4" y="793.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >50.4 GB raw (Nov 24)</text>
+<text x="392.0" y="220.0" font-size="21" font-weight="700" fill="#ffffff" text-anchor="start" >Cloud Run Jobs · Form 4 ingest + sync</text>
+<circle cx="398" cy="245" r="6" fill="#f2b33d" stroke="#f2b33d" stroke-width="1.8"/>
+<text x="412.0" y="250.0" font-size="14.5" font-weight="600" fill="#ffffff" text-anchor="start" >form4-poll</text>
+<text x="493.0" y="250.0" font-size="13.5" font-weight="400" fill="#aab3cc" text-anchor="start" >feed every 5 min</text>
+<circle cx="398" cy="269" r="6" fill="#3ecf8e" stroke="#3ecf8e" stroke-width="1.8"/>
+<text x="412.0" y="274.0" font-size="14.5" font-weight="600" fill="#ffffff" text-anchor="start" >form4-load-dataset</text>
+<text x="557.8" y="274.0" font-size="13.5" font-weight="400" fill="#aab3cc" text-anchor="start" >history, 7 tasks</text>
+<circle cx="398" cy="293" r="6" fill="none" stroke="#9aa3b8" stroke-width="1.8" stroke-dasharray="2 2"/>
+<text x="412.0" y="298.0" font-size="14.5" font-weight="600" fill="#ffffff" text-anchor="start" >form4-backfill</text>
+<text x="525.4" y="298.0" font-size="13.5" font-weight="400" fill="#aab3cc" text-anchor="start" >daily index · not deployed</text>
+<circle cx="398" cy="317" r="6" fill="#3ecf8e" stroke="#3ecf8e" stroke-width="1.8"/>
+<text x="412.0" y="322.0" font-size="14.5" font-weight="600" fill="#ffffff" text-anchor="start" >cloudsql-sync</text>
+<text x="517.3" y="322.0" font-size="13.5" font-weight="400" fill="#aab3cc" text-anchor="start" >line 7 · by hand, no schedule</text>
+<polygon points="493.0,388.0 545.0,414.0 545.0,460.0 493.0,434.0" fill="#7a2342" stroke="#e07592" stroke-width="1.3" opacity="1.0" stroke-linejoin="round" />
+<polygon points="545.0,414.0 597.0,388.0 597.0,434.0 545.0,460.0" fill="#5c1a33" stroke="#e07592" stroke-width="1.3" opacity="1.0" stroke-linejoin="round" />
+<polygon points="545.0,362.0 597.0,388.0 545.0,414.0 493.0,388.0" fill="#b23a62" stroke="#e07592" stroke-width="1.5" opacity="1.0" stroke-linejoin="round" />
+<ellipse cx="545" cy="388" rx="22" ry="11" fill="#ff8fb0" filter="url(#glow)"/>
+<polygon points="509.0,415.0 525.0,431.0 509.0,437.0" fill="#ff9fbc" stroke="none" stroke-width="1.0" opacity="0.85" stroke-linejoin="round" />
+<text x="930.0" y="220.0" font-size="21" font-weight="700" fill="#ffffff" text-anchor="middle" >Cloud SQL · OLTP</text>
+<text x="930.0" y="245.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="middle" >MySQL · 3NF, one row per filing</text>
+<text x="930.0" y="267.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="middle" >1.81M Form 3/4/5 filings, 2017Q1–2025Q4</text>
+<rect x="821.6" y="284" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="889.0" y="300.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<text x="966.4" y="301.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >+ 317 live</text>
+<path d="M870,362 L870,382 A60,17 0 0 0 990,382 L990,362 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="930" cy="362" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="886" cy="380" r="3" fill="#ff8fb0"/>
+<path d="M870,388 L870,408 A60,17 0 0 0 990,408 L990,388 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="930" cy="388" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="886" cy="406" r="3" fill="#ff8fb0"/>
+<path d="M870,414 L870,434 A60,17 0 0 0 990,434 L990,414 Z" fill="#5e1a33" stroke="#e07592" stroke-width="1.3"/>
+<ellipse cx="930" cy="414" rx="60" ry="17" fill="#a8345c" stroke="#e07592" stroke-width="1.5"/>
+<circle cx="886" cy="432" r="3" fill="#ff8fb0"/>
+<ellipse cx="930" cy="362" rx="30" ry="8" fill="#ff8fb0" opacity="0.8" filter="url(#glow)"/>
+<polygon points="940.0,940.0 1000.0,970.0 1000.0,979.0 940.0,949.0" fill="#8a5534" stroke="#e2a679" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="1000.0,970.0 1060.0,940.0 1060.0,949.0 1000.0,979.0" fill="#6e4329" stroke="#e2a679" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="1000.0,910.0 1060.0,940.0 1000.0,970.0 940.0,940.0" fill="#b87a4b" stroke="#e2a679" stroke-width="1.3" opacity="0.7" stroke-linejoin="round" />
+<polygon points="940.0,915.0 1000.0,945.0 1000.0,954.0 940.0,924.0" fill="#7f899c" stroke="#dfe6f2" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="1000.0,945.0 1060.0,915.0 1060.0,924.0 1000.0,954.0" fill="#667083" stroke="#dfe6f2" stroke-width="1" opacity="0.7" stroke-linejoin="round" />
+<polygon points="1000.0,885.0 1060.0,915.0 1000.0,945.0 940.0,915.0" fill="#aab4c6" stroke="#dfe6f2" stroke-width="1.3" opacity="0.7" stroke-linejoin="round" />
+<polygon points="940.0,890.0 1000.0,920.0 1000.0,929.0 940.0,899.0" fill="#b08a2e" stroke="#ffe08a" stroke-width="1" opacity="0.75" stroke-linejoin="round" />
+<polygon points="1000.0,920.0 1060.0,890.0 1060.0,899.0 1000.0,929.0" fill="#8c6d22" stroke="#ffe08a" stroke-width="1" opacity="0.75" stroke-linejoin="round" />
+<polygon points="1000.0,860.0 1060.0,890.0 1000.0,920.0 940.0,890.0" fill="#e0b84e" stroke="#ffe08a" stroke-width="1.3" opacity="0.75" stroke-linejoin="round" />
+<text x="920.0" y="897.0" font-size="21" font-weight="700" fill="#ffffff" text-anchor="end" >Databricks · 13F lakehouse</text>
+<text x="920.0" y="921.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="end" >Bronze raw Delta → Silver cleaned → Gold</text>
+<rect x="559.2" y="938" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="626.6" y="954.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<text x="704.0" y="955.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >official run from main · Dec 6</text>
+<text x="920.0" y="984.0" font-size="14" font-weight="400" fill="#7f89a8" text-anchor="end" >Free Edition · RUN_ID 20261206T191043Z · rows MATCH</text>
+<polygon points="1227.0,690.0 1367.0,760.0 1367.0,776.0 1227.0,706.0" fill="#8a5534" stroke="#e2a679" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1367.0,760.0 1507.0,690.0 1507.0,706.0 1367.0,776.0" fill="#6e4329" stroke="#e2a679" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1367.0,620.0 1507.0,690.0 1367.0,760.0 1227.0,690.0" fill="#b87a4b" stroke="#e2a679" stroke-width="1.3" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1227.0,570.0 1367.0,640.0 1367.0,656.0 1227.0,586.0" fill="#7f899c" stroke="#e6ecf7" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1367.0,640.0 1507.0,570.0 1507.0,586.0 1367.0,656.0" fill="#667083" stroke="#e6ecf7" stroke-width="1" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1367.0,500.0 1507.0,570.0 1367.0,640.0 1227.0,570.0" fill="#aab4c6" stroke="#e6ecf7" stroke-width="1.3" opacity="0.9" stroke-linejoin="round" />
+<polygon points="1227.0,450.0 1367.0,520.0 1367.0,536.0 1227.0,466.0" fill="#b08a2e" stroke="#ffe08a" stroke-width="1" opacity="0.92" stroke-linejoin="round" />
+<polygon points="1367.0,520.0 1507.0,450.0 1507.0,466.0 1367.0,536.0" fill="#8c6d22" stroke="#ffe08a" stroke-width="1" opacity="0.92" stroke-linejoin="round" />
+<polygon points="1367.0,380.0 1507.0,450.0 1367.0,520.0 1227.0,450.0" fill="#e0b84e" stroke="#ffe08a" stroke-width="1.3" opacity="0.92" stroke-linejoin="round" />
+<text x="1367.0" y="682.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">RAW</text>
+<text x="1367.0" y="702.0" font-size="13.5" font-weight="700" fill="#20254a" text-anchor="middle" >rows as loaded</text>
+<text x="1367.0" y="719.0" font-size="12" font-weight="600" fill="#2a3060" text-anchor="middle" >loaded by 01, 04, 10 + sync</text>
+<text x="1367.0" y="562.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">STAGING</text>
+<text x="1367.0" y="582.0" font-size="13.5" font-weight="700" fill="#20254a" text-anchor="middle" >typed · deduped</text>
+<text x="1367.0" y="599.0" font-size="12" font-weight="600" fill="#2a3060" text-anchor="middle" >built by 02_staging</text>
+<text x="1367.0" y="442.0" font-size="21" font-weight="800" fill="#151935" text-anchor="middle" letter-spacing="1.5">MART</text>
+<text x="1367.0" y="462.0" font-size="13.5" font-weight="700" fill="#20254a" text-anchor="middle" >star schema · 2×2 signals</text>
+<text x="1367.0" y="479.0" font-size="12" font-weight="600" fill="#2a3060" text-anchor="middle" >built by 05_mart, 06</text>
+<rect x="1150" y="212" width="190" height="92" rx="14" fill="#18224f" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="1245.0" y="238.0" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle" >Backtest 2018Q1–2025Q3</text>
+<text x="1245.0" y="259.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="middle" >excess return by 2×2 cell</text>
+<rect x="1177.6" y="272" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1245.0" y="288.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<polygon points="1527.0,240.0 1555.0,254.0 1555.0,280.0 1527.0,266.0" fill="#1f4c73" stroke="#5fd0ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<polygon points="1555.0,254.0 1583.0,240.0 1583.0,266.0 1555.0,280.0" fill="#173a59" stroke="#5fd0ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<polygon points="1555.0,226.0 1583.0,240.0 1555.0,254.0 1527.0,240.0" fill="#2f7fb8" stroke="#5fd0ff" stroke-width="1.4" opacity="1.0" stroke-linejoin="round" />
+<ellipse cx="1555" cy="240" rx="12" ry="6" fill="#9fe6ff" filter="url(#glow)"/>
+<text x="1518.0" y="238.0" font-size="16" font-weight="700" fill="#ffffff" text-anchor="end" >Marketplace prices</text>
+<text x="1518.0" y="259.0" font-size="14" font-weight="400" fill="#aab3cc" text-anchor="end" >Snowflake share</text>
+<line x1="1367" y1="779" x2="1367" y2="797" stroke="#5aa9e6" stroke-width="2" stroke-dasharray="2 4"/>
+<rect x="1170" y="798" width="394" height="84" rx="14" fill="#18224f" stroke="#5aa9e6" stroke-width="1.6"/>
+<text x="1367.0" y="823.0" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle" >OPS · prove the numbers (07, 15)</text>
+<text x="1367.0" y="845.0" font-size="13" font-weight="400" fill="#aab3cc" text-anchor="middle" >07: 2,031 checks file → RAW → STAGING → MART (Dec 6)</text>
+<text x="1367.0" y="865.0" font-size="13" font-weight="400" fill="#aab3cc" text-anchor="middle" >Form 4 three-way SEC → Cloud SQL → Snowflake: 648 MATCH</text>
+<line x1="1222" y1="921" x2="1222.0" y2="906.0" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222.0" y1="912.3" x2="1218.8" y2="908.7" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222.0" y1="912.3" x2="1225.2" y2="908.7" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222" y1="921" x2="1235.0" y2="913.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1229.5" y1="916.6" x2="1231.0" y2="912.1" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1229.5" y1="916.6" x2="1234.2" y2="917.6" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222" y1="921" x2="1235.0" y2="928.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1229.5" y1="925.4" x2="1234.2" y2="924.4" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1229.5" y1="925.4" x2="1231.0" y2="929.9" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222" y1="921" x2="1222.0" y2="936.0" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222.0" y1="929.7" x2="1225.2" y2="933.3" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222.0" y1="929.7" x2="1218.8" y2="933.3" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222" y1="921" x2="1209.0" y2="928.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1214.5" y1="925.4" x2="1213.0" y2="929.9" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1214.5" y1="925.4" x2="1209.8" y2="924.4" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1222" y1="921" x2="1209.0" y2="913.5" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1214.5" y1="916.6" x2="1209.8" y2="917.6" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="1214.5" y1="916.6" x2="1213.0" y2="912.1" stroke="#7cc8ff" stroke-width="2.2" stroke-linecap="round"/>
+<text x="1380.0" y="928.0" font-size="21" font-weight="700" fill="#ffffff" text-anchor="middle" >Snowflake · warehouse</text>
+<rect x="1197.4" y="946" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1264.8" y="962.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<text x="1342.2" y="963.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >SQL files run with snow CLI</text>
+<rect x="1652" y="246" width="246" height="308" rx="24" fill="#c0567a" fill-opacity="0.035" stroke="#c0567a" stroke-width="1.6" stroke-dasharray="9 7" opacity="0.9"/>
+<text x="1775.0" y="253.0" font-size="19" font-weight="500" fill="#d8dcec" text-anchor="middle" stroke="#161b42" stroke-width="18" paint-order="stroke">GCP · Cloud Run</text>
+<g transform="translate(1700,292) skewY(-9.5)">
+<rect x="0" y="0" width="144" height="104" rx="6" fill="#20285a" stroke="#7fa6ff" stroke-width="2"/>
+<rect x="0" y="0" width="144" height="15" rx="6" fill="#33408a"/>
+<circle cx="10" cy="7.5" r="3" fill="#ff6b93"/>
+<rect x="12" y="66" width="8" height="26" fill="#e0b84e" opacity="0.9"/>
+<rect x="24" y="52" width="8" height="40" fill="#e0b84e" opacity="0.9"/>
+<rect x="36" y="74" width="8" height="18" fill="#e0b84e" opacity="0.9"/>
+<rect x="48" y="42" width="8" height="50" fill="#e0b84e" opacity="0.9"/>
+<rect x="60" y="58" width="8" height="34" fill="#e0b84e" opacity="0.9"/>
+<polyline points="78,80 92,64 104,72 118,44 132,52" fill="none" stroke="#ff6b93" stroke-width="2.5"/>
+<circle cx="118" cy="30" r="9" fill="none" stroke="#5fd0ff" stroke-width="4" stroke-dasharray="40 17"/>
+</g>
+<polygon points="1762.0,386.0 1784.0,382.0 1788.0,404.0 1758.0,409.0" fill="#33408a" stroke="#7fa6ff" stroke-width="1.2" opacity="1.0" stroke-linejoin="round" />
+<text x="1772.0" y="448.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Streamlit app</text>
+<text x="1772.0" y="472.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >flagged companies · timeline</text>
+<text x="1772.0" y="494.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >Cloud Run service</text>
+<rect x="1660.0" y="511" width="134.8" height="24" rx="12" fill="#113a32" stroke="#3ecf8e" stroke-width="1.5"/>
+<text x="1727.4" y="527.5" font-size="12.5" font-weight="700" fill="#3ecf8e" text-anchor="middle" letter-spacing="1">RAN IN CLOUD</text>
+<text x="1804.8" y="528.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >since Dec 6</text>
+<circle cx="1765" cy="760" r="50" fill="#262b62" stroke="#7fa6ff" stroke-width="2"/>
+<rect x="1736" y="736" width="58" height="38" rx="12" fill="#8f7bff"/>
+<polygon points="1747.0,772.0 1741.0,788.0 1761.0,774.0" fill="#8f7bff" stroke="none" stroke-width="1.0" opacity="1.0" stroke-linejoin="round" />
+<circle cx="1751" cy="755" r="4" fill="#ffffff"/>
+<circle cx="1765" cy="755" r="4" fill="#ffffff"/>
+<circle cx="1779" cy="755" r="4" fill="#ffffff"/>
+<text x="1765.0" y="840.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" >Claude + MCP</text>
+<text x="1765.0" y="864.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >questions in plain English</text>
+<text x="1765.0" y="886.0" font-size="15" font-weight="400" fill="#aab3cc" text-anchor="middle" >read-only tools over MART</text>
+<rect x="1658.8" y="902" width="116.0" height="24" rx="12" fill="#1c2752" stroke="#7fa6ff" stroke-width="1.5"/>
+<text x="1716.8" y="918.5" font-size="12.5" font-weight="700" fill="#7fa6ff" text-anchor="middle" letter-spacing="1">LOCAL ONLY</text>
+<text x="1784.8" y="919.0" font-size="14.5" font-weight="400" fill="#aab3cc" text-anchor="start" >stdio server</text>
+<circle cx="272.5" cy="552.5" r="10.5" fill="#161b42" stroke="#7fa6ff" stroke-width="1.6"/>
+<text x="272.5" y="557.0" font-size="12.5" font-weight="800" fill="#7fa6ff" text-anchor="middle" >1</text>
+<text x="289.0" y="557.0" font-size="13.5" font-weight="600" fill="#c3d4ff" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">sec_download.py → raw/</text>
+<text x="289.0" y="574.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">laptop · launchd daily</text>
+<circle cx="224.5" cy="757.5" r="10.5" fill="#161b42" stroke="#7fa6ff" stroke-width="1.6"/>
+<text x="224.5" y="762.0" font-size="12.5" font-weight="800" fill="#7fa6ff" text-anchor="middle" >3</text>
+<text x="241.0" y="762.0" font-size="13.5" font-weight="600" fill="#c3d4ff" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">id_map CSV</text>
+<text x="241.0" y="779.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">uploaded by hand</text>
+<circle cx="236.5" cy="355.5" r="10.5" fill="#161b42" stroke="#f2b33d" stroke-width="1.6"/>
+<text x="236.5" y="360.0" font-size="12.5" font-weight="800" fill="#f2b33d" text-anchor="middle" >4</text>
+<text x="253.0" y="360.0" font-size="13.5" font-weight="600" fill="#ffd98a" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Atom feed · form4-poll</text>
+<text x="253.0" y="377.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">ran Dec 1 ~5 h, paused</text>
+<circle cx="614.5" cy="501.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="614.5" y="506.0" font-size="12.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >5</text>
+<text x="631.0" y="506.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">zips in raw/form345/</text>
+<text x="631.0" y="523.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">load_dataset.py · Nov 30</text>
+<circle cx="622.5" cy="379.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="622.5" y="384.0" font-size="12.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >6</text>
+<text x="639.0" y="384.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">load.py → ops</text>
+<circle cx="903.0" cy="515.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="903.0" y="520.0" font-size="12.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >7</text>
+<text x="919.5" y="520.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">cloudsql_to_snowflake.py</text>
+<text x="1088.0" y="537.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="end" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Cloud Run Job · by hand, no schedule</text>
+<circle cx="698.2" cy="602.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="698.2" y="607.0" font-size="12.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >8</text>
+<text x="714.7" y="607.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">01_raw_copy.sql · stage + COPY</text>
+<circle cx="1404.1" cy="325.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="1404.1" y="330.0" font-size="12.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >9</text>
+<text x="1420.6" y="330.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">04_price_snapshot.sql</text>
+<circle cx="968.5" cy="771.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="968.5" y="776.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >10</text>
+<text x="985.0" y="776.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">staged/13f → Bronze</text>
+<text x="985.0" y="793.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">spark/01 → 02 → 03</text>
+<circle cx="654.7" cy="857.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="654.7" y="862.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >11</text>
+<text x="671.2" y="862.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Gold Parquet: spark/04_publish_gold.py</text>
+<circle cx="821.8" cy="675.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="821.8" y="680.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >12</text>
+<text x="838.3" y="680.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">10_gold_publish.sql</text>
+<circle cx="1143.2" cy="347.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="1143.2" y="352.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >13</text>
+<text x="1159.7" y="352.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">11_backtest → 12</text>
+<text x="1272.0" y="369.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="end" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Dec 6 · draft PR #56</text>
+<circle cx="1522.5" cy="420.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
+<text x="1522.5" y="425.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >14</text>
+<text x="1539.0" y="425.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">app/</text>
+<circle cx="1650.5" cy="595.5" r="10.5" fill="#161b42" stroke="#7fa6ff" stroke-width="1.6"/>
+<text x="1650.5" y="600.0" font-size="11.5" font-weight="800" fill="#7fa6ff" text-anchor="middle" >15</text>
+<text x="1667.0" y="600.0" font-size="13.5" font-weight="600" fill="#c3d4ff" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">mcp/server.py</text>
+<text x="1667.0" y="617.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">AGENT role</text>
+<line x1="60" y1="1018" x2="1860" y2="1018" stroke="#2c3463" stroke-width="1"/>
+<text x="60.0" y="1050.0" font-size="15.5" font-weight="400" fill="#7f89a8" text-anchor="start" >ADSP 31011 · Team 6 · v3.2, Dec 6 · lines 1–15 and status evidence: docs/architecture/README.md</text>
+<text x="1860.0" y="1050.0" font-size="15.5" font-weight="400" fill="#7f89a8" text-anchor="end" >GitHub: one repo · CI on every PR (ruff · pytest · gitleaks)</text>
+</svg>
