@@ -152,6 +152,15 @@ st.dataframe(
         "covered_when": st.column_config.TextColumn("Covered when"),
     },
 )
+st.caption(
+    "13F holding value tied to an issuer CIK (USD): a known data issue (CLO-118, not fixed). 13F `VALUE` is "
+    "not an exact dollar amount: SEC switched it from thousands of dollars to dollars for filings from 2023-01-03 and "
+    "`snowflake/05_mart.sql` converts by filing date, but some filers did not follow the rule, in both directions: "
+    "some filings from 2023-01-03 on still report thousands, and some earlier filings already reported dollars "
+    "and get multiplied by 1,000 again. So this value-weighted share is only indicative. The other three rows "
+    "count holdings, CUSIPs and issuers, not value, and are not affected. "
+    "Numbers: `docs/data_sources.md`, section 2 (13F), known issues."
+)
 
 st.subheader("13F CUSIPs by id_map category")
 st.caption(

@@ -173,7 +173,8 @@ COVERAGE_MEASURES = (
     ),
     CoverageMeasure(
         "holding_value_usd", "13F holding value tied to an issuer CIK (USD)",
-        "the same holdings, each counted by its value_usd",
+        "the same holdings, each counted by its value_usd, which is not an exact dollar amount "
+        "(see the note below the table)",
         "the holding's id_map version (security_sk, valid on the quarter end) has an issuer CIK",
     ),
     CoverageMeasure(

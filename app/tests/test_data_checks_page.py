@@ -144,6 +144,23 @@ def test_coverage_table_is_in_the_measure_order(monkeypatch):
     assert list(categories["share"]) == [1.0, 0.5, 0.0, 1.0]
 
 
+def test_value_weighted_row_carries_the_13f_value_unit_caveat(monkeypatch):
+    # CLO-118 (plan B, 12/4): value_usd is a known data issue, so the value-weighted row says so, in its own
+    # "one unit" text and in a note right below the coverage table, and the other rows do not.
+    at = _run(monkeypatch)
+    coverage = at.dataframe[3].value.set_index("measure")
+    value_row = "13F holding value tied to an issuer CIK (USD)"
+    assert "not an exact dollar amount" in coverage.at[value_row, "one_row"]
+    assert "see the note below the table" in coverage.at[value_row, "one_row"]
+    assert not coverage.drop(index=value_row)["one_row"].str.contains("not an exact dollar amount").any()
+    (note,) = [c.value for c in at.caption if c.value.startswith(value_row + ":")]
+    assert "CLO-118" in note and "in both directions" in note
+    assert "only indicative" in note and "`docs/data_sources.md`, section 2 (13F)" in note
+    # The note sits between the coverage table and the category table.
+    captions = [c.value for c in at.caption]
+    assert captions.index(note) == captions.index(next(c for c in captions if c.startswith("The quarter's 13F CUSIPs"))) - 1
+
+
 def test_check_expander_passes_when_numbers_match(monkeypatch):
     at = _run(monkeypatch)
     assert _check_expander(at).label == "Check ✅ 15/15 numbers on this page match SQL"
