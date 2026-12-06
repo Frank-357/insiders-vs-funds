@@ -115,7 +115,7 @@ ticker 在三个地方出现，用途不同：
 
 ### 这个模型怎么回答问题
 
-高管这边：Form 4 进 `fact_insider_txn`（一行 = 一笔交易），申报人和当时的身份放桥表 `bridge_filing_owner`。基金这边：13F 汇总成 `fact_fund_holding`（一家机构 × 一只证券 × 一个季度）。两边通过 `dim_security`（CUSIP → 发行公司 CIK → 当时的 ticker）接到同一家公司。`signal_company_quarter`（公司 × 季度）存两个信号和 2×2 分组，再按当时的 ticker 去 `fact_daily_price` 取价、和 SPY 比，得到 `event_return`（公司季度 × 收益窗口）。M2 再加 `fact_fundamental_pit`（FSN，按时间点），做账面健康筛选。
+高管这边：Form 4 进 `fact_insider_txn`（一行 = 一笔交易），申报人和当时的身份放桥表 `bridge_filing_owner`。基金这边：13F 汇总成 `fact_fund_holding`（一家机构 × 一只证券 × 一个季度）。两边通过 `dim_security`（CUSIP → 发行公司 CIK → 当时的 ticker）接到同一家公司。`signal_company_quarter`（公司 × 季度，check-in 只有 2025Q3）存两个信号和 2×2 分组；全部历史（2018Q1–2025Q3）的回测是 `backtest_event`（公司 × 信号季度，基金一侧读 Databricks Gold），再按 CUSIP 当时的 ticker 去 `fact_daily_price` 取价、和 SPY 比，得到 `event_return`（事件 × 收益窗口）。M2 再加 `fact_fundamental_pit`（FSN，按时间点），做账面健康筛选。
 
 ```mermaid
 erDiagram
@@ -131,7 +131,8 @@ erDiagram
   dim_date ||--o{ fact_daily_price : "date"
   dim_company ||--o{ fact_fundamental_pit : "cik"
   dim_company |o--o{ signal_company_quarter : "issuer_cik（universe 内的行必须有）"
-  signal_company_quarter ||--|{ event_return : "issuer_cik, quarter"
+  dim_company |o--o{ backtest_event : "issuer_cik"
+  backtest_event ||--o{ event_return : "issuer_cik, quarter（只有 universe 内、有入场价的事件）"
 ```
 
 ### 各层放什么
@@ -140,7 +141,7 @@ erDiagram
 | -- | -- | -- |
 | `RAW` | SEC 文件原样 COPY 进来（CLO-59），股价快照（CLO-60），Cloud SQL `ops` 的镜像 `RAW.CLOUDSQL_*`（CLO-47 同步，表结构在 `snowflake/09_cloudsql_sync.sql`） | LOADER；`RAW.CLOUDSQL_*` 和股价快照是 TRANSFORMER |
 | `STAGING` | 类型、格式统一过的明细：Form 3/4/5（Cloud SQL 的表名和列名：FILING、FILING_OWNER、TRANSACTION_LINE、FOOTNOTE）、13F（SUBMISSION、COVERPAGE、INFOTABLE、SUMMARYPAGE，含迟交和更正版，不删）、id_map。Form 3/4/5 从哪来由 `02_staging.sql` 的 `FORM345_SOURCE` 定：`cloudsql` 读 `RAW.CLOUDSQL_*`（M2，每份申报的所有版本都要，不只是 `CLOUDSQL_FILING_CURRENT`），`dataset` 读 SEC 数据集的 `RAW.FORM345_*`（check-in，以及同步没进来之前）。两种来源建出来的表一样，MART 不用改（CLO-61） | TRANSFORMER |
-| `MART` | 下面的维度表、事实表、桥表和两张派生表；`recon_check_v`：`OPS.recon_check` 原样的只读 view（列和行都一样），给只能读 MART 的 AGENT 用（数据检查页面；`snowflake/17_recon_check_view.sql`，CLO-84）。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
+| `MART` | 下面的维度表、事实表、桥表和三张派生表；`recon_check_v`：`OPS.recon_check` 原样的只读 view（列和行都一样），给只能读 MART 的 AGENT 用（数据检查页面；`snowflake/17_recon_check_view.sql`，CLO-84）。app 和 MCP 只读这一层（AGENT 角色只能读 MART） | TRANSFORMER |
 | `OPS` | `signal_config`（`signals.yaml` 读进来，带 `version`，信号 SQL 从这里取门槛）、`recon_*`（对账，CLO-66/67/68。`recon_check` 是 check 表：每跑一次 `snowflake/07_recon_checks.sql`，每项检查追加一行，列是 `check_name`、`source_value`、`warehouse_value`、`result`（MATCH / DIFF）、`checked_at_utc`，主键 `(check_name, checked_at_utc)`；`recon_13f_summarypage` 是第 7 层的明细视图，一行 = 一份 13F 申报：SUMMARYPAGE 自报的条数、金额，这份申报在 `STAGING.FORM13F_INFOTABLE` 的行数、`SUM(VALUE)`，MATCH / DIFF，DIFF 的归类 `diff_kind`，CLO-67；`recon_mart_totals` 是第 8 层的明细视图，一行 = 一项 STAGING → MART 合计检查：Form 4 每个季度 × `transaction_code` 的股数，13F 每个季度的行数、股数、金额）、`load_log` | TRANSFORMER |
 
 ### 通用规则
@@ -278,17 +279,89 @@ erDiagram
   - `event_date`（= 季度末 + 45 天，非交易日顺延，所有股票一样）、`cell`（`sell_buy` / `sell_nobuy` / `nosell_buy` / `nosell_nobuy`）、`config_version`、`passes_health_screen`（M2，可以为空）
 - **规则**：全部按 spec 第 2–4 节，门槛从 `OPS.signal_config` 取
 - **谁产出**：CLO-60 · Tianrun（"一个季度的信号查询能跑出来"）
-- **谁在用**：CLO-71 / 72 / 73、app、MCP
+- **谁在用**：CLO-71（check-in 的 2025Q3）；app、MCP 经 `signal_event_v` 读它，直到 view 换成读 `backtest_event`。全部历史的回测（CLO-72 / 73）不读这张表，读 `backtest_event`
+
+#### `MART.backtest_event`
+
+- **在哪**：Snowflake `INSIDERS.MART.BACKTEST_EVENT`（`snowflake/11_backtest.sql` 第 5 节建）
+- **grain**：**一家候选公司 × 一个信号季度**，2018Q1–2025Q3（`backtest.first_quarter` → `last_quarter`）。候选公司 = 这个季度或上一季在 Gold 里有持有记录的发行公司 CIK；上季有人持有、这季没人持有的公司也在，持有数记 0（不然基金卖光的股票会从"基金不买"里消失，spec 第 2 节）。universe 外的公司也在，带 `exclude_reason`
+- **主键**：`(issuer_cik, quarter)`（Snowflake 不强制；不重复靠 Gold 的粒度，`10_gold_publish.sql` 第 4 节查）
+- **列**（26 列，和 `11_backtest.sql` 的 `CREATE TABLE BACKTEST_EVENT` 一致，顺序也一样）：
+
+| 列 | 类型 | 意思 |
+| -- | -- | -- |
+| `issuer_cik` | VARCHAR(10) | 发行公司 CIK |
+| `quarter` | VARCHAR(6) | 信号季度 |
+| `prev_quarter` | VARCHAR(6) | 上一季（持有数增长、取价候选都看它） |
+| `in_universe` | BOOLEAN | `exclude_reason` 为空 |
+| `exclude_reason` | VARCHAR(32) | 第一条不满足的规则，顺序同 06：`adr`、`not_common`、`no_form345_4q`、`prev_holders_lt_10`（名字沿用 06，门槛是 `min_holders`）、`bad_check_digit`（D9）、`no_price_security`（上季没有能对上 ticker 的合格普通股 CUSIP，11 新加）、`no_entry_price` |
+| `n_insider_sellers` | NUMBER(10,0) | 事件日前能看到的、合格的高管卖出人数（spec 3.1，同 06 第 3 节） |
+| `insider_signal_date` | DATE | 凑满第 `min_distinct_people` 个人的那份申报日，只作参考 |
+| `is_insider_selling` | BOOLEAN | `n_insider_sellers >= min_distinct_people` |
+| `n_holders` | NUMBER(10,0) | Gold 的 `holders`：这家公司所有合格普通股合起来、按 `fund_cik` 去重（D10 v4 规则 A）；v5 起只数合计 `shares > 0` 的机构（CLO-119） |
+| `n_holders_prev` | NUMBER(10,0) | 上一季，同一口径（Gold 的 `holders_prev`，没有就用上季 Gold 的 `holders`，都没有记 0。第一个回测季度（2018Q1）本季不在 Gold 的公司例外：`GOLD_13F_FUND_BUYING` 没有 2017Q4，改用上季 `GOLD_13F_HOLDERS_BY_CUSIP` 里持有数最多的那只合格 CUSIP 的数，只有一只时相同，多只时是下限；11 第 7b 节数这些行） |
+| `holder_growth_pct` | FLOAT | `n_holders / n_holders_prev - 1`，小数，0.15 = +15%；`n_holders_prev = 0` 时为空 |
+| `holder_growth_pctile` | FLOAT | 这季 universe 内的 `PERCENT_RANK`，只作参考（universe 外为空） |
+| `growth_cutoff` | FLOAT | 这季 universe 的 `PERCENTILE_CONT(growth_percentile)`（universe 外为空） |
+| `is_fund_buying` | BOOLEAN | `holder_growth_pct` 严格大于 `growth_cutoff`（universe 外为空） |
+| `cell` | VARCHAR(12) | `sell_buy` / `sell_nobuy` / `nosell_buy` / `nosell_nobuy`（universe 外为空） |
+| `event_date` | DATE | 季度末 + `disclosure_lag_days`，非交易日顺延（所有公司一样） |
+| `entry_date` | DATE | `event_date` 之后的第一个交易日（第 0 天） |
+| `price_cusip` | VARCHAR(9) | 取价用的证券（D10 规则 B：上季合格普通股里能对上 ticker 的，按上季持有机构数 → 上季 `value_usd` → CUSIP 排，入场日有价的第一只）。持有数不按它数 |
+| `price_category` | VARCHAR(16) | 这只的类别（在 `universe.security_categories` 里的，或映射到 CIK、名称不像非普通股的 `unknown`） |
+| `price_ticker` | VARCHAR(20) | 入场日有收盘价的那个价格表 ticker（只用来显示；按日取价用 `dim_security.price_ticker`） |
+| `price_candidate_rank` | NUMBER(5,0) | 1 = 上季持有最多的那只；> 1 = 排在前面的入场日没价 |
+| `n_price_candidates` | NUMBER(5,0) | 规则 B 的候选只数（> 1 = 多类股公司） |
+| `entry_price_usd` | FLOAT | 入场日复权收盘价 |
+| `gold_holder_growth` | FLOAT | Gold 自己算的 `holder_growth`，留着对账（11 第 7b 节） |
+| `config_version` | NUMBER(10,0) | 用的 `OPS.signal_config` 版本 |
+| `built_at_utc` | TIMESTAMP_NTZ | 这次建表的时间 |
+
+- **规则**：按 spec 第 2–4 节和 D10 v4，门槛全部从 `OPS.signal_config` 最新版本取。基金一侧读 Gold（`STAGING.GOLD_13F_FUND_BUYING` 的持有数、`STAGING.GOLD_13F_HOLDERS_BY_CUSIP` 挑取价证券），universe 规则按 config 重判，再加 Form 3/4/5 回看和入场价两条
+- **谁产出**：CLO-72 · Frank（`snowflake/11_backtest.sql`）
+- **谁在用**：`12_backtest_report.sql`、`analysis/backtest_check.py`、CLO-73（显著性、敏感性）；`signal_event_v` 换来源以后，app（CLO-83）和 MCP（CLO-85）经 view 读
+- **怎么加载**：每次整张 `CREATE OR REPLACE`（全量），可以重跑。建表前 11 先停在不满足的输入上：config 缺值或规则不同（-20101 / -20102），Gold 缺列、缺季度（`GOLD_13F_FUND_BUYING` 要有每个回测季度，`GOLD_13F_HOLDERS_BY_CUSIP` 还要有第一个回测季度的上一季）、规则列和 config 不一致、两张表不是同一次运行（-20103 – -20108），id_map / `dim_security` / 股价没覆盖全部季度（-20109 / -20110）
+- **怎么对账**：11 第 7a 节（每季候选数、各 `exclude_reason`、四个 cell），第 7b 节（和 Gold 的 `holders_prev`、`holder_growth` 对，应为 0）；`analysis/backtest_check.py` 从导出的 CSV 重算每季 cutoff、`is_fund_buying`、`cell`
 
 #### `MART.event_return`
 
-- **grain**：**一个公司季度 × 一个收益窗口**（30 / 90 / 180 个交易日，从配置读）
-- **主键**：`(issuer_cik, quarter, window_trading_days)`
-- **主要列**：`entry_date`（`event_date` 之后的第一个交易日，算第 0 天）、`exit_date`（`trading_day_seq(entry_date) + N` 那天）、`entry_price_usd`、`exit_price_usd`、`stock_return`、`spy_return`、`excess_return`、`is_truncated`、`truncated_at_date`、`return_status`（`ok` / `truncated` / `no_entry_price`）
-- **规则**：按 spec 第 5 节。股价按 `dim_security` 当时的 ticker、在有效期内取（5.4）；改名的两段接起来（5.3）；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
-- **主结果包括截断的事件**：只丢掉 `return_status = 'no_entry_price'` 的。把截断的也丢掉，就是把后来退市的公司排除在外，等于重新引入幸存者偏差
-- **谁产出**：CLO-71（check-in 的一个季度）/ CLO-72（全部历史）· Frank
-- **谁在用**：CLO-73（显著性、敏感性）、app 的回测页面（CLO-83）、MCP
+- **在哪**：Snowflake `INSIDERS.MART.EVENT_RETURN`（`snowflake/11_backtest.sql` 第 6 节建）
+- **grain**：**一个事件 × 一个收益窗口**（`returns.windows_trading_days`：30 / 90 / 180 个交易日）。只有 `backtest_event` 里 universe 内、有入场价的事件才有行
+- **主键**：`(issuer_cik, quarter, window_trading_days)`（Snowflake 不强制）
+- **怎么接**：和 `backtest_event` 按 `(issuer_cik, quarter)` 连。`cell`、`price_cusip` 已经抄进来了，算 2×2 不用连
+- **列**（21 列，和 `11_backtest.sql` 的 `CREATE TABLE EVENT_RETURN` 一致，顺序也一样）：
+
+| 列 | 类型 | 意思 |
+| -- | -- | -- |
+| `issuer_cik` | VARCHAR(10) | 发行公司 CIK |
+| `quarter` | VARCHAR(6) | 信号季度 |
+| `window_trading_days` | NUMBER(5,0) | 窗口长度（交易日） |
+| `cell` | VARCHAR(12) | 同 `backtest_event.cell` |
+| `price_cusip` | VARCHAR(9) | 同 `backtest_event.price_cusip`，股价按这只 CUSIP 拼 |
+| `entry_date` | DATE | 第 0 天 |
+| `exit_date` | DATE | 计划出场日：`trading_day_seq(entry_date) + N` 那天 |
+| `eff_exit_date` | DATE | 实际用的收盘价那天（往前找或截断以后） |
+| `return_status` | VARCHAR(24) | `ok`（出场日或往前 `exit_price_lookback_days` 个交易日内有价）/ `truncated`（之后没价，截在入场后最后一个有价日，SPY 算到同一天）/ `no_price_after_entry`（入场后一个价都没有，收益为空）/ `window_not_available`（股价数据止于计划出场日之前，窗口还没走完） |
+| `is_truncated` | BOOLEAN | `truncated` 或 `no_price_after_entry`（退市敏感性用，CLO-73） |
+| `truncated_at_date` | DATE | `truncated`：入场后最后一个有价日；`no_price_after_entry`：`entry_date`；其他为空 |
+| `entry_price_usd` | FLOAT | 入场日复权收盘价 |
+| `exit_price_usd` | FLOAT | `eff_exit_date` 的复权收盘价（`exit_ticker` 的；换过 ticker 时和 `entry_price_usd` 不在同一个复权基准上，不能直接相除） |
+| `exit_ticker` | VARCHAR(20) | 出场价来自哪个价格表 ticker（改名后可能和入场的不同） |
+| `bench_entry_usd` | FLOAT | `benchmark.ticker`（SPY）入场日收盘价 |
+| `bench_exit_usd` | FLOAT | SPY 在 `eff_exit_date` 或之前最近一天的收盘价 |
+| `bench_exit_date` | DATE | 上面那天 |
+| `stock_return` | FLOAT | 从入场到 `eff_exit_date` 的收益，按天连乘：同一个 ticker 内是当天收盘 / 前一个收盘，换 ticker 的那一步记 0。没换过 ticker 时等于 `exit_price_usd / entry_price_usd - 1` |
+| `spy_return` | FLOAT | SPY 同一段日子的收益 |
+| `excess_return` | FLOAT | `stock_return - spy_return`；只有 `ok`、`truncated` 有值 |
+| `config_version` | NUMBER(10,0) | 用的 `OPS.signal_config` 版本 |
+| `built_at_utc` | TIMESTAMP_NTZ | 这次建表的时间 |
+
+- **规则**：按 spec 第 5 节。股价按 CUSIP 取：入场价用信号季度季末 `dim_security` 给这只 CUSIP 的 ticker（没有价再用入场日有效的、再用其他版本的）；入场以后一直用这个 ticker，它在窗口里最后一个收盘价之后才换到同一 CUSIP 的其他 ticker，所以改名（FB → META）是一条序列（5.3、5.4）。不按天跟着 `dim_security` 换：id_map 有的季度给错 ticker（42330P107 Helix 在 HLX、HOS 之间来回），按天换会把两家公司的价格拼在一起。换 ticker 时收益按天连乘、换的那一步记 0：两个 ticker 的复权价各自只按自己后来的拆股调整，直接相除会差几个数量级（12/6 试跑：MURF → CDT 读成 +1.96 亿倍）。收盘价为 0 当作没有价；一段超过 `security_gap_trading_days`（20）个交易日没有收盘价的空档当作这只证券停止交易，序列截在空档前（空档后同一个 ticker 往往是破产重组后的新股，比如 GPOR 2020-11-25 停、2021-05-17 新股接着用 GPOR，试跑里读成 +402 倍，spec 5.4）。v6 以前用的是 `exit_price_lookback_days`（5）；12/6 看过试跑结果后改成单独的 20，理由是数据质量：7–20 个交易日的空档前后价格中位数只差 0.6%，是同一只股票的数据缺口（`signals.yaml` v6 文件头）。短空档接上以后，出场日仍然要在往前 `exit_price_lookback_days` 个交易日内有价，出场日落在空档中间的照样算 `truncated`；退市截断，股票和 SPY 都只算到最后一个有价的交易日（5.2）
+- **主结果包括截断的事件**：`12_backtest_report.sql` 只去掉 `window_not_available`；`no_price_after_entry` 算进 n，但没有收益。把截断的也丢掉，就是把后来退市的公司排除在外，等于重新引入幸存者偏差
+- **谁产出**：CLO-72 · Frank（`snowflake/11_backtest.sql`，全部历史）。check-in 的一个季度（CLO-71）是 `08_checkin_result.sql` 直接出图，没有建这张表
+- **谁在用**：CLO-73（显著性、敏感性）、`12_backtest_report.sql`、`analysis/backtest_check.py`、app 的回测页面（CLO-83）、MCP
+- **怎么加载**：同 `backtest_event`，每次整张重建，和它在同一次运行里建
+- **怎么对账**：11 第 7c 节（每个窗口各 `return_status` 的行数；同一季度同一窗口的 `exit_date` 必须一样）；`analysis/backtest_check.py` 重算 12 第 3 节的总表
 
 #### `MART.signal_event_v`（视图）
 
@@ -310,13 +383,11 @@ erDiagram
 2×2 的超额收益：
 
 ```sql
-SELECT s.cell, r.window_trading_days, COUNT(*) AS n,
+SELECT r.cell, r.window_trading_days, COUNT(*) AS n, COUNT(r.excess_return) AS n_with_return,
        AVG(r.excess_return) AS avg_excess, MEDIAN(r.excess_return) AS med_excess,
        AVG(IFF(r.is_truncated, 1, 0)) AS truncated_share
-FROM mart.signal_company_quarter s
-JOIN mart.event_return r USING (issuer_cik, quarter)
-WHERE s.quarter = '2025Q3' AND s.in_universe
-  AND r.return_status <> 'no_entry_price'      -- 截断的照样算进主结果
+FROM mart.event_return r                         -- 只有 universe 内、有入场价的事件
+WHERE r.return_status <> 'window_not_available'  -- 截断的照样算进主结果
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
@@ -341,7 +412,8 @@ WHERE t.issuer_cik = '0000320193' AND t.quarter = '2025Q3'
 | `fact_insider_txn` + 桥表 | ✅ 交易日在 2025Q3，来自 GCS 上的 SEC 数据集；4/A 用简化版处理（见上） | 2018Q1 → 2025Q3 全部，来源换成 Cloud SQL 同步（CLO-47），MERGE（CLO-61） |
 | `fact_fund_holding` | ✅ 2025-06-30、2025-09-30 两期，GCS 直接进 Snowflake | 2017Q4 起全部（2018Q1 要和上季度比），来自 Databricks Gold |
 | `fact_daily_price` | ✅ universe 里的 ticker + SPY，2025-07-01 → 2026-08-07 | 2018-05-01 起全部 |
-| `signal_company_quarter`、`event_return` | ✅ 2025Q3（CLO-71 出图） | 2018Q1–2025Q3 共 31 个季度；稳健性和敏感性（CLO-73） |
+| `signal_company_quarter` | ✅ 2025Q3（06；CLO-71 出图） | 全部历史由 `backtest_event` 做（CLO-72） |
+| `backtest_event`、`event_return` | ❌（check-in 的收益由 `08_checkin_result.sql` 直接算） | 2018Q1–2025Q3 共 31 个季度（`11_backtest.sql`，CLO-72）；稳健性和敏感性（CLO-73） |
 | `fact_fundamental_pit` | ❌ | ✅（CLO-55 / 56） |
 | `OPS.recon_*` | 行数对账（CLO-59 对 CLO-37 的行数） | 完整对账（CLO-66 / 67 / 68） |
 
