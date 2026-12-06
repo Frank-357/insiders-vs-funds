@@ -30,6 +30,7 @@
 -- Simplifications, also listed in Linear CLO-60 / CLO-62:
 --   * dim_security has one version per run of identical id_map quarters; STAGING.ID_MAP holds the
 --     quarters 01 loaded (2025Q3 so far), so a holding before the first one has no security_sk.
+--     A version ends one quarter after its CUSIP leaves id_map (section 3, CLO-117).
 --     Signals join 13F to id_map by CUSIP.
 --   * dim_security.check_digit_ok stays NULL here (D9 is not applied yet).
 --   * dim_company's ticker is the filed ticker cleaned up (section 2): no brackets or quotes around
@@ -197,6 +198,13 @@ CREATE TABLE IF NOT EXISTS DIM_INSIDER LIKE DIM_INSIDER_NEW;
 -- =====================================================================
 -- 3. dim_security (SCD2 on ticker, issuer_cik, name_13f; Q5) from the id_map files, one version
 --    per run of identical quarters, valid from the first day of the quarter. dim_fund (SCD1).
+--    End of a version (CLO-117): a CUSIP missing from the next id_map quarter (held by fewer than 2
+--    filers, or gone) stays valid through that quarter and ends on the first day of the quarter after
+--    it. So a ticker that later belongs to another security is not priced as this one (spec 5.4), and
+--    a company that leaves 13F in the quarter after a signal still has its entry-day price. Missing
+--    for one quarter and back with the same columns: one version; missing for two or more: the
+--    version ends and the CUSIP starts a new one when it comes back. "Next quarter" is the next one
+--    loaded in STAGING.ID_MAP; only CUSIPs in the latest loaded quarter have a current version.
 --    price_ticker: the ticker as the price table writes it. id_map (OpenFIGI) writes class shares
 --    with a dash (BF-B, BRK-A), STOCK_PRICE_TIMESERIES with a dot (BF.B, BRK.A) and keeps dashes
 --    for preferreds (BFS-D), so only common shares of the form LETTERS-LETTER are converted.
@@ -207,9 +215,25 @@ WITH q AS (
          DATE_FROM_PARTS(LEFT(m.quarter, 4)::INT, (RIGHT(m.quarter, 1)::INT - 1) * 3 + 1, 1) AS quarter_start,
          MD5(COALESCE(m.ticker, '') || '|' || COALESCE(m.cik, '') || '|' || COALESCE(m.name_13f, '')) AS hash_diff
   FROM INSIDERS.STAGING.ID_MAP m
+), loaded AS (
+  -- covered_to: a CUSIP in this quarter stays valid until the end of the next loaded quarter
+  SELECT quarter_start,
+         COALESCE(DATEADD(quarter, 1, LEAD(quarter_start) OVER (ORDER BY quarter_start)), '9999-12-31'::DATE) AS covered_to
+  FROM (SELECT DISTINCT quarter_start FROM q)
+), flagged AS (
+  SELECT q.*, l.covered_to,
+         IFF(LAG(q.hash_diff) OVER (PARTITION BY q.cusip ORDER BY q.quarter_start) IS DISTINCT FROM q.hash_diff
+             OR LAG(l.covered_to) OVER (PARTITION BY q.cusip ORDER BY q.quarter_start) < q.quarter_start,
+             1, 0) AS starts_version
+  FROM q JOIN loaded l ON l.quarter_start = q.quarter_start
+), runs AS (
+  SELECT *, SUM(starts_version) OVER (PARTITION BY cusip ORDER BY quarter_start ROWS UNBOUNDED PRECEDING) AS version_no
+  FROM flagged
 ), versions AS (
-  SELECT * FROM q
-  QUALIFY LAG(hash_diff) OVER (PARTITION BY cusip ORDER BY quarter_start) IS DISTINCT FROM hash_diff
+  -- one row per version: the columns of its first quarter, covered until its last quarter's covered_to
+  SELECT *, MAX(covered_to) OVER (PARTITION BY cusip, version_no) AS version_covered_to
+  FROM runs
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY cusip, version_no ORDER BY quarter_start) = 1
 )
 SELECT MD5(cusip || '|' || TO_VARCHAR(quarter_start)) AS security_sk, cusip, cusip6, category, name_13f, title_13f,
        cik AS issuer_cik, ticker,
@@ -218,7 +242,8 @@ SELECT MD5(cusip || '|' || TO_VARCHAR(quarter_start)) AS security_sk, cusip, cus
        NULL::BOOLEAN AS check_digit_ok,          -- comes with the id_map re-run (CLO-49); D9 applies then
        quarter AS id_map_quarter,
        quarter_start AS valid_from,
-       COALESCE(LEAD(quarter_start) OVER (PARTITION BY cusip ORDER BY quarter_start), '9999-12-31'::DATE) AS valid_to,
+       LEAST(version_covered_to,
+             COALESCE(LEAD(quarter_start) OVER (PARTITION BY cusip ORDER BY quarter_start), '9999-12-31'::DATE)) AS valid_to,
        valid_to = '9999-12-31'::DATE AS is_current,
        hash_diff
 FROM versions;
@@ -533,10 +558,13 @@ UNION ALL SELECT 'DIM_FUND duplicate fund_cik', COUNT(*) - COUNT(DISTINCT fund_c
 UNION ALL SELECT 'SCD2 valid_from >= valid_to (company, insider, security)',
   (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_COMPANY) + (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_INSIDER)
   + (SELECT COUNT_IF(valid_from >= valid_to) FROM DIM_SECURITY)
-UNION ALL SELECT 'SCD2 not exactly one current version (company, insider, security)',
+UNION ALL SELECT 'SCD2 not exactly one current version (company, insider; security: CUSIPs in the latest id_map quarter, none for the others)',
   (SELECT COUNT(*) FROM (SELECT cik FROM DIM_COMPANY GROUP BY cik HAVING COUNT_IF(is_current) <> 1))
   + (SELECT COUNT(*) FROM (SELECT owner_cik FROM DIM_INSIDER GROUP BY owner_cik HAVING COUNT_IF(is_current) <> 1))
-  + (SELECT COUNT(*) FROM (SELECT cusip FROM DIM_SECURITY GROUP BY cusip HAVING COUNT_IF(is_current) <> 1))
+  + (SELECT COUNT(*) FROM (SELECT d.cusip FROM DIM_SECURITY d
+                           LEFT JOIN (SELECT DISTINCT cusip FROM INSIDERS.STAGING.ID_MAP
+                                      WHERE quarter = (SELECT MAX(quarter) FROM INSIDERS.STAGING.ID_MAP)) l ON l.cusip = d.cusip
+                           GROUP BY d.cusip HAVING COUNT_IF(d.is_current) <> IFF(MAX(l.cusip) IS NULL, 0, 1)))
 UNION ALL SELECT 'FACT_INSIDER_TXN duplicate key', COUNT(*) - COUNT(DISTINCT accession, table_kind, is_holding, line_no) FROM FACT_INSIDER_TXN
 UNION ALL SELECT 'FACT_INSIDER_TXN without company_sk', COUNT_IF(company_sk IS NULL) FROM FACT_INSIDER_TXN
 UNION ALL SELECT 'BRIDGE_FILING_OWNER duplicate key', COUNT(*) - COUNT(DISTINCT accession, owner_cik) FROM BRIDGE_FILING_OWNER

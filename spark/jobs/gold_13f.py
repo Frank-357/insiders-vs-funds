@@ -871,6 +871,52 @@ def stock_holdings_df(spark, holding_df, accessions: Sequence[str]):
     ).join(F.broadcast(effective_df(spark, accessions)), on="accession_number", how="inner")
 
 
+# The two Gold tables' output columns, in the order 10_gold_publish.sql
+# declares them. Named rather than left implicit in the .select() calls so that
+# test_publish_gold.py can hold them against the RAW DDL: COPY matches by name
+# and drops a column the table does not have WITHOUT an error (Tianrun's review
+# of PR #53, 11/27), so a column added here and not there would simply never
+# arrive in Snowflake, and nothing before the backtest's -20104 would say so.
+HOLDERS_BY_CUSIP_COLUMNS: Tuple[str, ...] = (
+    "quarter",
+    "cusip",
+    "holders",
+    "holding_rows",
+    "value_usd",
+    "cusip_check_digit_ok",
+    "title_of_class",
+    "title_looks_non_common",
+    "cusip6",
+    "cik",
+    "ticker",
+    "category",
+    "needs_review",
+    "in_universe_lakehouse",
+)
+
+FUND_BUYING_COLUMNS: Tuple[str, ...] = (
+    "quarter",
+    "cik",
+    "cusip",
+    "ticker",
+    "category",
+    "title_of_class",
+    "holders",
+    "holders_rule",
+    "n_cusips",
+    "prev_quarter",
+    "cusip_prev",
+    "holders_prev",
+    "holder_growth",
+    "holder_growth_p80_lakehouse",
+    "in_universe_lakehouse",
+    "is_fund_buying_lakehouse",
+    "holding_rows",
+    "value_usd",
+    "needs_review",
+)
+
+
 def build_holders_df(spark, stock_df, id_map_df):
     """(quarter, CUSIP) -> how many funds held it, plus the id_map join.
 
@@ -922,7 +968,10 @@ def build_holders_df(spark, stock_df, id_map_df):
             )
             & F.col("cusip_check_digit_ok"),
         )
-        .drop("_category")
+        # select, not drop("_category"): this pins the output shape to what the
+        # RAW table declares, so a column arriving from a wider id_map cannot
+        # ride along unnoticed into a COPY that would drop it anyway.
+        .select(*HOLDERS_BY_CUSIP_COLUMNS)
     )
 
 
@@ -1075,27 +1124,7 @@ def build_fund_buying_df(
                 F.lit(False),
             ),
         )
-        .select(
-            "quarter",
-            "cik",
-            "cusip",
-            "ticker",
-            "category",
-            "title_of_class",
-            "holders",
-            "holders_rule",
-            "n_cusips",
-            "prev_quarter",
-            "cusip_prev",
-            "holders_prev",
-            "holder_growth",
-            "holder_growth_p80_lakehouse",
-            "in_universe_lakehouse",
-            "is_fund_buying_lakehouse",
-            "holding_rows",
-            "value_usd",
-            "needs_review",
-        )
+        .select(*FUND_BUYING_COLUMNS)
     )
 
 

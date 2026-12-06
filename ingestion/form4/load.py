@@ -55,6 +55,8 @@ class LoadResult:
     amends_accession: str | None = None
     relinked: int = 0                 # other filings whose amends_accession changed because of this one
     filled_dates: bool = False        # a skipped filing got a public date it was missing
+    retries: int = 0                  # deadlock / lock wait retries before this result (0 .. ATTEMPTS - 1)
+    lost_race: bool = False           # skipped because another loader inserted it first (error 1062)
 
 
 def _as_date(v) -> date | None:
@@ -325,10 +327,12 @@ def load_filing(conn, d: Form4, *, source: str, filing_date=None, accepted_at_ut
     accepted_at_utc = _utc_naive(accepted_at_utc)
     for attempt in range(ATTEMPTS):
         try:
-            return _load_once(conn, d, source, filing_date, accepted_at_utc, source_file)
+            res = _load_once(conn, d, source, filing_date, accepted_at_utc, source_file)
+            res.retries = attempt
+            return res
         except pymysql.err.IntegrityError as e:
             if e.args and e.args[0] == DUP_KEY and "filing.PRIMARY" in str(e):   # lost a race: already loaded
-                return LoadResult(d.accession, "skipped")
+                return LoadResult(d.accession, "skipped", retries=attempt, lost_race=True)
             raise
         except pymysql.err.OperationalError as e:
             if e.args and e.args[0] in RETRY_CODES and attempt < ATTEMPTS - 1:

@@ -97,6 +97,27 @@ key 不进 repo、不进 notebook、不经过聊天记录（`CLAUDE.md` 的"密�
 - **分位用 `percentile` 不用 `percentile_approx`**，判定是"严格大于"。持有基金数是整数，并列很多，`NTILE` / `PERCENT_RANK` 会把并列组随机切开。
 - **两个季度按 CIK 配对，不按 CUSIP 配对**。反向拆股会换 CUSIP，按 CUSIP 配会读成 −100%。
 
+### `04_publish_gold.py` · 把 Gold 发布到 GCS 给 Snowflake 读（CLO-56）
+
+把 Gold 两张表写成 Parquet 传到 `gs://<bucket>/gold/<表名>/run_id=<时间戳>/`，再写一份 manifest 到 `gold/_manifests/`。Snowflake 那边由 [`snowflake/10_gold_publish.sql`](../snowflake/10_gold_publish.sql) 读，notebook 最后一格会把带上本次 run id 的命令打出来。
+
+| widget | 默认 | 说明 |
+|---|---|---|
+| `catalog` / `gold_schema` | `workspace` / `gold` | 读哪里 |
+| `volume` | `publish` | Parquet 先落 `/Volumes/<catalog>/<gold_schema>/publish/` |
+| `bucket` | 空 | 空就取 `team6/gcs-bucket` 这个 secret |
+| `stage` | `INSIDERS.RAW.GCS_RAW` | 只影响最后打印的 SQL |
+| `dry_run` | `false` | `true` 只打印表名、行数和本次 run id 就退出，不写不传 |
+
+**第一次跑之前**：除了 CLO-52 要的 `team6/gcs-sa-key`，还要找 Frank 给 `databricks-gcs` 加 `gold/` 前缀的写权限（`roles/storage.objectCreator` + IAM condition）。
+
+几个会咬人的地方：
+
+- **serverless 不能写 `gs://`**，和不能读一样。所以 Spark 写进 volume、再用 Python 客户端上传，是 CLO-52 读路径的反向。
+- **`objectCreator` 不能覆盖**，所以 run id 用的是 UTC 时间戳不是日期（同一天跑两次不能撞路径），而且全程不删不改任何对象。上传前会先 `blob.exists()` 挡一道。
+- **"可重跑"在 Snowflake 那边兑现**：RAW append 保留每次运行（lineage），STAGING 只取 `MAX(_run_id)`，所以跑第二遍 STAGING 行数不变。
+- **不用新建 storage integration 或新 stage**：`00_setup.sql` 的 `STORAGE_ALLOWED_LOCATIONS` 和 stage URL 都是整个 bucket，`gold/` 本来就在里面。
+
 本地跑测试（不需要 Spark，也不需要 Databricks）：
 
 ```

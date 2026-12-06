@@ -61,11 +61,17 @@ def test_ticker_cleanup(filed, expected):
     assert _cleanup()(filed) == expected
 
 
-@pytest.mark.parametrize("dim, key", [("DIM_COMPANY", "cik"), ("DIM_INSIDER", "owner_cik"), ("DIM_SECURITY", "cusip")])
-def test_scd2_columns_and_version_rule(dim, key):
+@pytest.mark.parametrize("dim", ["DIM_COMPANY", "DIM_INSIDER", "DIM_SECURITY"])
+def test_scd2_columns(dim):
     sel = re.search(rf"CREATE OR REPLACE TEMPORARY TABLE {dim}_NEW AS\n(.*?);\n", MART, re.S).group(1)
     for col in ["valid_from", "valid_to", "is_current", "hash_diff"]:
         assert re.search(rf"\bAS {col}\b|\b{col},|\b{col}\n", sel), f"{dim}: no {col}"
+
+
+# DIM_SECURITY also ends a version when its CUSIP leaves id_map (CLO-117): test_dim_security_end.py.
+@pytest.mark.parametrize("dim, key", [("DIM_COMPANY", "cik"), ("DIM_INSIDER", "owner_cik")])
+def test_scd2_version_rule(dim, key):
+    sel = re.search(rf"CREATE OR REPLACE TEMPORARY TABLE {dim}_NEW AS\n(.*?);\n", MART, re.S).group(1)
     # A version starts when the tracked columns' hash differs from the row before it (per natural key) ...
     assert re.search(rf"QUALIFY LAG\(.*?\)\s+OVER \(PARTITION BY {key} ORDER BY \w+\) IS DISTINCT FROM hash_diff", sel, re.S)
     # ... ends where the next one starts (exclusive), and only the last one is current.
