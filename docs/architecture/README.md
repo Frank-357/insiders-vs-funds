@@ -32,10 +32,12 @@ PNG 用 docstring 里的 Chrome headless 命令，按 2 倍截 SVG。
 
 ## 组件和状态
 
+> 这张表、下面的线表和图都是 12/5 的状态（id_map 那行补到了 12/6）。之后变了的：Gold 12/5 晚发布过一次临时版（`gold/` 里有一个 run，Snowflake 里有 `STAGING.GOLD_13F_*`）；Cloud SQL → Snowflake 同步和 Streamlit app 12/6 上了 Cloud Run（同步手动触发，没开定时）；MART 12/5 晚重建了 32 季；OPS 最新一批对账是 12/6。图和这两张表没有跟着改（改状态就要重画图），现在的状态以主 README 的 "What runs where" 为准。
+
 | 组件 | 这一层做什么 | 状态 | 依据 |
 |---|---|---|---|
 | SEC EDGAR | 数据源：Form 3/4/5、13F、FSN 数据集，实时 Form 4 Atom feed；公共领域，免费 | —（外部） | `docs/data_sources.md` |
-| id_map | CUSIP → 发行公司 CIK → 当时的 ticker（OpenFIGI + SEC 申报） | `LOCAL ONLY` | 在本机 build，再手动上传到 `staged/id_map/<季度>/`（`ingestion/id_map/README.md`）。32 季的 v2 重建还在进行（CLO-120，PR #82、#83 未合） |
+| id_map | CUSIP → 发行公司 CIK → 当时的 ticker（OpenFIGI + SEC 申报） | `LOCAL ONLY` | 在本机 build，再手动上传到 `staged/id_map/<季度>/`（`ingestion/id_map/README.md`）。32 季（2017Q4–2025Q3）的 v2 重建已完成：PR #82、#83 在 12/6（UTC）合并；12/5 晚 Snowflake 重跑装的就是这 32 季的文件（`STAGING.ID_MAP` 390,543 行，CLO-120） |
 | Cloud Storage | landing zone：`raw/` 放 SEC 原文件，只增不改；`staged/` 放转好的 gzip TSV 和 id_map CSV；`gold/` 留给 Databricks 的 Gold Parquet | `RAN IN CLOUD` | 50.4 GB 是 11/24 量的 `raw/`（见下面"数字的出处"）；`gold/` 现在还是空的（12/5 Snowflake 里没有任何 `GOLD_*` 表，Gold 还没发布过） |
 | Cloud Run Job `form4-load-dataset` | 把 `raw/form345/` 里的季度 zip 解析后写进 Cloud SQL（历史，`source='dataset'`） | `RAN IN CLOUD` | CLO-114 11/30：execution `form4-load-dataset-dczv8`，7 个任务，2017q1–2025q4 共 36 季、1,812,771 份，324 项对账 diff 0 |
 | Cloud Run Job `form4-poll` | 每 5 分钟拉一次 Atom feed，库里没有的 Form 4 / 4/A 解析后写进 Cloud SQL（`source='live'`） | `RAN · PAUSED` | CLO-47 12/2：Scheduler `form4-poll-every-5min` 12/1 21:50 → 12/2 03:10 UTC 触发 65 次，全部成功；03:15 UTC（22:15 ET）暂停，没删 |

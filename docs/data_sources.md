@@ -26,10 +26,10 @@
 
 1. **量：raw 只放在云上，处理也在云上。**
    - 落地：GCS `raw/` 50.4 GB（压缩），解压约 216 GB，是常见笔记本内存的十倍以上，所以原始数据只落 GCS，不在本地留副本。其中 FSN 解压占 178.61 GB，但 FSN 只落了地、没有进 pipeline（第 3 节），这部分只能算"落地的量"，不能算"处理过的量"。
-   - **13F 全部 54 个文件、124,012,468 行已经在 Snowflake 里**：`RAW.FORM13F_INFOTABLE` 和清洗后的 `STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）。进 `MART.FACT_FUND_HOLDING` 的现在只有 2025Q2、2025Q3 两期（4,024,995 行），05 全量重跑还在排（CLO-72）。
+   - **13F 全部 54 个文件、124,012,468 行已经在 Snowflake 里**：`RAW.FORM13F_INFOTABLE` 和清洗后的 `STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）。05 在 12/5 晚重跑了全部 32 季（2017Q4–2025Q3，CLO-72 第一阶段重跑），`MART.FACT_FUND_HOLDING` 现在是 **47,941,094 行**（一家机构 × 一只证券 × 一个季度）。
    - **Form 4 历史在 Cloud Run 上并行写进 Cloud SQL**：2017Q1–2025Q4 共 36 个季度、1,812,771 份申报、5,203,366 行交易，7 个任务并行，每个季度写完马上和 zip 对账，324 项 0 差异（CLO-114，11/30）；再同步进 Snowflake `RAW.CLOUDSQL_*`，加上 live 申报后是 1,813,088 份、5,204,343 行（CLO-47；12/5 `SHOW TABLES` 一致）。
    - **1.7 亿行股价只在 Snowflake 里查询**，不导出（第 5 节）。
-   - **Databricks Spark（13F Bronze → Silver → Gold，54 期）**：代码已经在 main（`spark/`），但**还没有在 Databricks 上真跑完**。按 12/5 的安排，Xinran 先跑 Bronze → Silver，Gold 要等 shares > 0 的过滤合并后正式跑；止损点 12/8 12:00 CT，到时没发布就改在 Snowflake 里用 `FACT_FUND_HOLDING` 算基金一侧（CLO-54 Frank 12/5 评论）。跑完以后再把 `gold.run_log` 的秒数和行数写到这里。
+   - **Databricks Spark（13F Bronze → Silver → Gold，54 期）**：代码在 main（`spark/`）。**12/5 跑通了一次，是临时版**：Xinran 在她自己注册的 Databricks Free Edition 里跑完 Bronze → Silver → Gold，并发布到 Snowflake（RUN_ID `20261205T230645Z`）。她在 CLO-54 贴的 `gold.run_log`：Bronze 1,200 秒、Silver 210 秒、Gold 913 秒，Gold 的 stock holdings 67,241,519 行（这几个数在她的 workspace 里，我们没法直接看）。Snowflake 一侧核对过：`STAGING.GOLD_13F_FUND_BUYING` 146,833 行、31 季（2018Q1–2025Q3），`STAGING.GOLD_13F_HOLDERS_BY_CUSIP` 585,197 行、32 季（2017Q4–2025Q3），`OPS.GOLD_PUBLISH_LOG` 里两张表都和 manifest MATCH。说它是临时版，是因为这次用的是 PR #88（shares > 0 的过滤）合并前的 branch，id_map 也是 CLO-120 最后一次重传之前的；正式版要从 main 重跑，**还没跑**（CLO-54、CLO-56）。12/5 定的止损点是 12/8 12:00 CT，到时正式版没发布，就改在 Snowflake 里用 `FACT_FUND_HOLDING` 算基金一侧（CLO-54 Frank 12/5 评论）。
 2. **流入：有持续的新数据，管线按增量设计。** Form 4 每个工作日新增中位数 **474 份**申报；实时 poller 12/1 在 Cloud Run 上每 5 分钟跑一次、连续 65 次，SEC 受理到写进 Cloud SQL 中位 177.6 秒（第 1 节）。13F 每季度一批，companyfacts 每晚重建。这是每 5 分钟一次的微批（micro-batch），不是 Spark Structured Streaming。
 
 ## 1. Form 3/4/5 · 高管交易
@@ -41,7 +41,7 @@
 - **实时实测（12/1，出处：Linear CLO-47 Tianrun 12/2 的评论）**：
   - Scheduler 从 12/1 21:50 UTC 到 12/2 03:10 UTC（ET 16:50–22:10）触发 **65 次**，`form4-poll` **65 次全部成功**；每次轮询本身最多 19.8 秒。
   - Scheduler 开了以后受理的 live 申报 **221 份**（215 份 4、6 份 4/A）。SEC 受理 → 写进 Cloud SQL（`loaded_at_utc − accepted_at_utc`）：最小 27.2 秒、**中位数 177.6 秒**、p90 328.1 秒、**p95 384.4 秒**、最大 404.2 秒，没有超过 10 分钟的。延迟大部分是在等下一次轮询。
-  - 之后 Scheduler 暂停（PAUSED，没有删）。Cloud SQL → Snowflake 只有一次手动同步（66.5 秒），定时同步还没部署，所以这一段没有持续的延迟数据。
+  - 之后 Scheduler 暂停（PAUSED，没有删）。Cloud SQL → Snowflake 那时只有一次手动同步（66.5 秒）。12/6 同步已经部署成 Cloud Run Job `cloudsql-sync`（[`deploy/sync/README.md`](../deploy/sync/README.md)），手动触发，没有开定时，第一次跑 23.4 秒；poller 暂停期间没有新申报要同步，所以这一段仍然没有持续的延迟数据。
   - 只跑了约 5 小时 20 分钟；没有拿 daily index 核对这几个小时有没有漏（CLO-47 遗留第 3 条）。
 - **已知问题**（详见 [`docs/eda/form4/form4_eda.md`](eda/form4/form4_eda.md)，CLO-75）：
   - **申报有延迟**：S（公开市场卖出）行只有 92% 在法定的 2 个工作日内申报。季度仍按**交易日**划（spec 3.1），但只算**申报日 ≤ 事件日**的 Form 4（事件日 = 季度末 + 45 天，遇周末或假日顺延，见 [`docs/signal_spec.md`](signal_spec.md) D4）。不设这个截止，就会把事件日那天还没公开的卖出算进来（look-ahead）。
@@ -64,21 +64,70 @@
 ## 2. 13F · 基金持仓
 
 - **来源**：[SEC Form 13F Data Sets](https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets)。
-- **大小**：压缩 3.05 GB、54 个数据文件（2013Q2 起，另有 1 个字段文档）；持仓 **124,012,468 行**（实测，CLO-76）。单期 INFOTABLE 最大 330 万行、解压约 400 MB。全部 54 个文件已经加载进 Snowflake：`RAW.FORM13F_INFOTABLE`、`STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）；`MART.FACT_FUND_HOLDING` 现在只有 2025Q2、2025Q3。
+- **大小**：压缩 3.05 GB、54 个数据文件（2013Q2 起，另有 1 个字段文档）；持仓 **124,012,468 行**（实测，CLO-76）。单期 INFOTABLE 最大 330 万行、解压约 400 MB。全部 54 个文件已经加载进 Snowflake：`RAW.FORM13F_INFOTABLE`、`STAGING.FORM13F_INFOTABLE` 都是 124,012,468 行（12/5 `SHOW TABLES`）；`MART.FACT_FUND_HOLDING` 有 2017Q4–2025Q3 共 32 季、47,941,094 行（12/5 晚 05 重跑以后）。
 - **怎么拿到**：`./.venv/bin/python ingestion/sec_download.py --source 13f --with-docs`，落在 `gs://<GCS_BUCKET>/raw/13f/<period>/`。
 - **已知问题**（详见 `docs/eda/13f/thirteenf_eda.md`，CLO-76，随 PR #29 合并）：
   - **一个季度的申报会跨多个文件**：53 个季度里有 52 个如此（迟交和更正随后面的申报窗口发货），按文件分别数会把同一家机构数两次。必须按 `PERIODOFREPORT` 分组、并对（季度, CUSIP, 申报人 CIK）全局去重。
   - **`VALUE` 的单位在 2023-01-03 换过**：之前是千美元、之后是美元，而且**按申报日切**，同一个季度末会同时存在两种单位。
   - **按申报日换算以后，仍有申报差 1000 倍**（CLO-118，定为已知数据问题，不修）：有的机构没照规定的单位填。分三种：第 1 种按汇总页判断，第 2、3 种按每份申报的隐含股价（`VALUE ÷ SSHPRNAMT`）对季末收盘价判断明细实际用的单位（报告期 2018Q2 起才有股价）。
     1. 2023-01-03 以后交的、汇总页看得出来（自报合计 `TABLEVALUETOTAL` = 明细合计 × 1000）：**338 份、127 家、138,138 行**。
-    2. 2023-01-03 以后交的、按市价判断明细仍按千美元填的：约 **9,278 份、1,561 家、402 万行**，在 `MART.FACT_FUND_HOLDING` 截至 2026-12-04 已有的 2025Q2、2025Q3 里占 7.3% 的行。其中汇总页看得出来的只有 329 份（第 1 种里对市价确认的那些）；其余约 8,949 份汇总页看不出来（典型情况是两页都按千美元填、汇总页对得上）。和第 1 种有重叠，份数不能相加。其中可能有一部分其实是金额对、股数大了 1000 倍，所以不能一律乘 1000。
-    3. 2023-01-03 以前交的、明细已经按美元填、`snowflake/05_mart.sql` 又乘了 1000：约 **1,397 份、325 家、93 万行**（只数了报告期 2018Q2–2022Q3），会占这些季度 13F 金额合计的 86%–94%。截至 2026-12-04 MART 只有 2025 年，05 全量重跑以后才会碰到。
+    2. 2023-01-03 以后交的、按市价判断明细仍按千美元填的：约 **9,278 份、1,561 家、402 万行**，在 `MART.FACT_FUND_HOLDING` 的 2025Q2、2025Q3 里占 7.3% 的行（CLO-118 12/4 的数，那时 MART 只有这两季）。其中汇总页看得出来的只有 329 份（第 1 种里对市价确认的那些）；其余约 8,949 份汇总页看不出来（典型情况是两页都按千美元填、汇总页对得上）。和第 1 种有重叠，份数不能相加。其中可能有一部分其实是金额对、股数大了 1000 倍，所以不能一律乘 1000。
+    3. 2023-01-03 以前交的、明细已经按美元填、`snowflake/05_mart.sql` 又乘了 1000：约 **1,397 份、325 家、93 万行**（只数了报告期 2018Q2–2022Q3），会占这些季度 13F 金额合计的 86%–94%。
+    - **05 跑完 32 季以后在 MART 里的实际数**（2026-12-06 只读查询，SQL 在下面）：第 3 种是 **1,129 份、272 家、372,700 行**（全在 2018Q2–2022Q3，占这 18 季 MART 行的 1.5%）；它们的 `value_usd` 在 18 季里有 15 季占全季合计的 85.9%–90.6%，另外 3 季是 46.1%（2018Q3）、77.8%（2019Q2）、76.3%（2020Q4）。第 2 种是 7,085 份、2,348,665 行，占 2022Q4–2025Q3 MART 行的 11.0%。MART 的数比上面少，一是 MART 只有这 32 季，而且每家机构每季只取事件日能看到的那份申报（迟交的、截止日以后的更正不进），二是判断方法略有不同：只看 MART 里有股价的行，每份申报取（`value_usd ÷ shares`）÷ 季末收盘价的中位数，在 10^2.5–10^3.5 之间算第 3 种、在 10^−3.5–10^−2.5 之间算第 2 种。用同样的方法算 2025Q2、2025Q3 的第 2 种是 291,318 行（7.2%），CLO-118 的数是 292,934 行（7.3%），两种方法很接近。
+
+      <details><summary>查询（角色 TRANSFORMER，先 <code>USE SECONDARY ROLES NONE;</code>，只读）</summary>
+
+      ```sql
+      WITH td AS (  -- 每个季末之前最后一个交易日（SPY 有价）
+        SELECT h.period_end_date, MAX(p.date) AS px_date
+        FROM (SELECT DISTINCT period_end_date FROM INSIDERS.MART.FACT_FUND_HOLDING) h
+        JOIN INSIDERS.MART.FACT_DAILY_PRICE p
+          ON p.ticker = 'SPY' AND p.date <= h.period_end_date AND p.date > h.period_end_date - 10
+        GROUP BY 1
+      ),
+      r AS (  -- 每行的 隐含股价 ÷ 收盘价（季末那天有效的 DIM_SECURITY 版本给 ticker）
+        SELECT f.source_accession, f.fund_cik, f.filing_date,
+               f.value_usd::FLOAT / f.shares::FLOAT / p.close_raw_usd AS ratio
+        FROM INSIDERS.MART.FACT_FUND_HOLDING f
+        JOIN td ON td.period_end_date = f.period_end_date
+        JOIN INSIDERS.MART.DIM_SECURITY s
+          ON s.cusip = f.cusip AND f.period_end_date >= s.valid_from
+         AND (s.valid_to IS NULL OR f.period_end_date < s.valid_to)
+        JOIN INSIDERS.MART.FACT_DAILY_PRICE p
+          ON p.ticker = s.price_ticker AND p.date = td.px_date
+        WHERE f.shares > 0 AND f.value_usd > 0 AND p.close_raw_usd > 0
+      ),
+      acc AS (  -- 每份申报一个中位数
+        SELECT source_accession, ANY_VALUE(filing_date) AS filing_date,
+               MEDIAN(LOG(10, NULLIF(ratio, 0))) AS med_log_ratio
+        FROM r GROUP BY 1
+      ),
+      flag AS (
+        SELECT source_accession,
+               CASE WHEN filing_date <  '2023-01-03' AND med_log_ratio BETWEEN 2.5 AND 3.5 THEN 'case3'
+                    WHEN filing_date >= '2023-01-03' AND med_log_ratio BETWEEN -3.5 AND -2.5 THEN 'case2' END AS kind
+        FROM acc
+      )
+      SELECT f.quarter,
+             COUNT(*) AS mart_rows,
+             COUNT_IF(g.kind = 'case3') AS case3_rows,
+             COUNT_IF(g.kind = 'case2') AS case2_rows,
+             COUNT(DISTINCT IFF(g.kind = 'case3', f.source_accession, NULL)) AS case3_filings,
+             COUNT(DISTINCT IFF(g.kind = 'case2', f.source_accession, NULL)) AS case2_filings,
+             COUNT(DISTINCT IFF(g.kind = 'case3', f.fund_cik, NULL)) AS case3_funds,
+             ROUND(100 * SUM(IFF(g.kind = 'case3', f.value_usd, 0)) / SUM(f.value_usd), 1) AS case3_value_pct
+      FROM INSIDERS.MART.FACT_FUND_HOLDING f
+      LEFT JOIN flag g ON g.source_accession = f.source_accession
+      GROUP BY ROLLUP (f.quarter) ORDER BY f.quarter NULLS LAST;
+      ```
+
+      </details>
     - **怎么用**：信号和 2×2 只数持有机构，不用金额，不受影响。`value_usd` 不能当准确金额用：展示 13F 持仓金额的地方要么不放，要么注明这条；按规模加权的稳健性检验用股数，不用金额（CLO-73）。
   - **截止日遇到周末或假日要顺延**：2025Q4 的 45 天截止日是周六，不顺延会把 3,092 份按时申报误判成超期。
   - **期权和 PRN 行占 6.2%**，算持有机构数和金额前要去掉。
   - **`FIGI` 列只有 3.8% 的行有值**，三方 join 仍要靠 `id_map`（CLO-49）。CUSIP 校验位正确率 99.82%，可以当连接键。
   - **有 0 股的占位申报**（CLO-119，Frank 12/4 定方案 A）：有的机构把上万只证券列进 13F，股数和金额都填 0。全部 54 期里，整份都是 0 股的申报 **4,078 份、1,110 家、34,592 行**，另外 11,324 份申报里有部分行是 0 股，0 股行一共占 SH 持仓行（不含期权）的 **0.58%**（670,625 / 116,297,147 行，12/5 只读复算一致）。大头是一家券商（CIK 0000752798）：2018Q3 起每季列 6,100–11,800 行 0 股，2025Q2 那份 11,759 行全是 0 股，2025Q3 起不再交。它交不交，几乎每家公司的持有机构增长率都跟着动，80 分位门槛整体移动：check-in 的 2025Q3 门槛从 9.89% 变成 11.93%，A 组 101 → 97 家（出处：Linear CLO-119 Frank 12/4 评论）。
-    - **怎么处理**：`MART.FACT_FUND_HOLDING` **照样保留 0 股行**（05 不改，和 SEC 原文的行数对账不受影响）；`config/signals.yaml` v5 加了 `fund_buying.require_positive_shares: true`，数持有机构时**只数 `shares > 0` 的行**（[`docs/signal_spec.md`](signal_spec.md) 第 60 行，PR #85）。Snowflake 06 和 Databricks Gold 两边都要按这一条数；Gold 的过滤还没合并（CLO-54）。这是看了数量以后定的，没看收益（CLO-24）。
+    - **怎么处理**：`MART.FACT_FUND_HOLDING` **照样保留 0 股行**（05 不改，和 SEC 原文的行数对账不受影响）；`config/signals.yaml` v5 加了 `fund_buying.require_positive_shares: true`，数持有机构时**只数 `shares > 0` 的行**（[`docs/signal_spec.md`](signal_spec.md) 第 60 行，PR #85）。Snowflake 06 和 Databricks Gold 两边都要按这一条数；Gold 的过滤随 PR #88 在 12/5 晚（CT）合并进 main；12/5 那次临时版 Gold 用的是合并前的这段代码（见上面"满足大数据要求"一节的 Databricks 那条）。这是看了数量以后定的，没看收益（CLO-24）。
   - zip 内部结构不一致：有的把 TSV 放在根目录，有的套一层以期命名的文件夹。
 
 ## 3. FSN · 财报正文和附注

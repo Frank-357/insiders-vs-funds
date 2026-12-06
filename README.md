@@ -32,7 +32,7 @@ A first one-quarter look (2025Q3 only, made for the check-in, not a conclusion) 
 
 ![Architecture](docs/architecture/architecture_v3.png)
 
-Until v3 is merged, the current diagram is v2: [`architecture_v2.png`](docs/architecture/architecture_v2.png) ([SVG](docs/architecture/architecture_v2.svg), 2026-11-21).
+This is v3, drawn from the state of `main` on 2026-12-05 ([SVG](docs/architecture/architecture_v3.svg); the box and line colors give each component's status on that day). Since then the Gold run has been published once (provisional) and the sync and the app have moved to Cloud Run; the table below is current. The earlier v2 (2026-11-21) is kept as [`architecture_v2.png`](docs/architecture/architecture_v2.png).
 Each numbered line on the diagram (what flows, format, batch or live, which program) is explained in [`docs/architecture/README.md`](docs/architecture/README.md).
 
 ```
@@ -45,17 +45,17 @@ Snowflake Marketplace daily prices (share) ────────────�
 Snowflake RAW → STAGING → MART (star schema, SCD2, signals, reconciliation) ─► Streamlit app, Claude over MCP
 ```
 
-### What runs where (as of 2026-12-05)
+### What runs where (as of 2026-12-06)
 
 | Step | Runs on | Status |
 |---|---|---|
 | SEC bulk files → Cloud Storage `raw/` | `ingestion/sec_download.py`, `sec_stage.py` (Python CLIs, run from a team member's machine, writing straight to GCS) | Done for all sources (CLO-33 to CLO-37, CLO-111). The daily companyfacts / ticker snapshot is a launchd job on one laptop (CLO-36); moving it to Cloud Run (CLO-38) is not done |
 | Live Form 4 feed → Cloud SQL | Cloud Run Job `form4-poll`, started by Cloud Scheduler every 5 minutes ([`deploy/poller/`](deploy/poller/README.md)) | Ran on 2026-12-01 for about 5 h 20 min (21:50–03:10 UTC): 65 runs, all succeeded; from SEC acceptance to the row in Cloud SQL, median 177.6 s, p95 384.4 s (221 live filings). Paused since; the schedule is kept (CLO-43, CLO-47) |
 | Form 4 history → Cloud SQL | Cloud Run Job `form4-load-dataset`, 7 parallel tasks | Done: 2017Q1–2025Q4 (36 quarters), 1,812,771 filings; SEC file vs Cloud SQL vs Snowflake checks 648 / 648 MATCH (CLO-114, CLO-68) |
-| Cloud SQL → Snowflake `RAW.CLOUDSQL_*` | `ingestion/sync/cloudsql_to_snowflake.py` (incremental MERGE on a watermark) | Has run only from a team member's machine so far (full load 11/30, incremental 12/2: 66.5 s); a Cloud Run Job for it is being written (CLO-47) |
-| 13F cleaning and the three-way join | Databricks Free Edition notebooks `spark/01`–`04` ([`spark/README.md`](spark/README.md)) | Code for Bronze, Silver and Gold is on `main` (CLO-52 to CLO-54), but it has not yet run end to end in Databricks; the Gold run and its publish to Snowflake are in progress (CLO-54, CLO-56) |
-| Warehouse | Snowflake SQL in `snowflake/`, run with the Snowflake CLI (`scripts/run_snowflake.sh`) | Star schema, SCD2, signals and checks built and run (CLO-59 to CLO-69); the full 31-quarter backtest is CLO-72 |
-| App | Streamlit (`app/`), read-only `AGENT` role | Runs locally against Snowflake |
+| Cloud SQL → Snowflake `RAW.CLOUDSQL_*` | `ingestion/sync/cloudsql_to_snowflake.py` (incremental MERGE on a watermark) | Full load 11/30 and incremental 12/2 (66.5 s) from a team member's machine; since 2026-12-06 a Cloud Run Job `cloudsql-sync` ([`deploy/sync/`](deploy/sync/README.md)), signing in to Snowflake as a service user with a least-privilege role, run by hand with no schedule: first run 23.4 s, status ok (CLO-47) |
+| 13F cleaning and the three-way join | Databricks Free Edition notebooks `spark/01`–`04` ([`spark/README.md`](spark/README.md)) | Code for Bronze, Silver and Gold is on `main` (CLO-52 to CLO-54). Ran end to end once on 2026-12-05 in a team member's own Free Edition workspace and was published to Snowflake (RUN_ID `20261205T230645Z`): `STAGING.GOLD_13F_FUND_BUYING` 146,833 rows over 31 quarters, `STAGING.GOLD_13F_HOLDERS_BY_CUSIP` 585,197 rows over 32 quarters, both MATCH their manifest in `OPS.GOLD_PUBLISH_LOG`. That run is provisional: it used the code of PR #88 before it was merged and an id_map from before its last re-upload (CLO-120). The official run from `main` has not run yet (CLO-54, CLO-56) |
+| Warehouse | Snowflake SQL in `snowflake/`, run with the Snowflake CLI (`scripts/run_snowflake.sh`) | Star schema, SCD2 and checks built (CLO-59 to CLO-69) and rebuilt on 2026-12-05 for all 32 quarters (2017Q4–2025Q3): `FACT_FUND_HOLDING` 47,941,094 rows, `FACT_INSIDER_TXN` 3,801,266, `DIM_SECURITY` 65,458 versions of 31,768 CUSIPs, `FACT_DAILY_PRICE` 12,043,346 (snapshot 2026-12-06, from 2018-05-01). Signals have been computed only for the check-in quarter 2025Q3 so far; the full 31-quarter backtest is CLO-72 |
+| App | Streamlit (`app/`), read-only `AGENT` role | On Cloud Run since 2026-12-06: service `insiders-app`, public URL <https://insiders-app-hp6h6fxxeq-uc.a.run.app>, signs in to Snowflake as a service user that has only the `AGENT` role ([`deploy/app/`](deploy/app/README.md)). It scales to zero, so the first visit after a quiet spell waits for a cold start; query results are cached for 10 minutes. Also runs locally (`make app`) |
 | Claude over MCP | `mcp/server.py`, a local stdio server started by Claude Code | Works locally; read-only (role, SQL guard, row cap) |
 
 ## Data sources
@@ -66,7 +66,7 @@ All free and public. The data is not in this repo or the zip; this table says wh
 |---|---|---|---|---|
 | SEC Form 3/4/5 (insider trades), 2006Q1–2026Q3 | 83 quarterly files, 0.93 GB zipped (5.67 GB unzipped), ~7.2M Table I rows (estimated); median 474 new filings per business day (2026Q3). In Cloud SQL: 1,813,088 filings, 5,204,343 transaction lines (2017Q1–2025Q4 history plus live filings) | SEC bulk data sets → GCS → Cloud Run Job (7 parallel tasks) → Cloud SQL | issuer CIK, owner CIK and role, transaction code, shares, price, transaction and filing date, 10b5-1 flag | The insider-selling signal |
 | SEC live Form 4 feed (EDGAR Atom) | Polled every 5 minutes; on 2026-12-01: 65 runs, 221 live filings, median 177.6 s (p95 384.4 s) from SEC acceptance to Cloud SQL; paused since | Cloud Run Job `form4-poll` + Cloud Scheduler | accession number and acceptance time, then the filing's XML | The real-time leg: new insider sales without waiting for the quarterly data set |
-| SEC 13F (fund holdings), 2013Q2 on | 54 files, 3.05 GB zipped (12.62 GB unzipped), 124,012,468 holding rows, all loaded into Snowflake `RAW` and `STAGING` | SEC bulk data sets → GCS → Snowflake | filer CIK, CUSIP, shares, value, put/call, period of report | The fund-buying signal |
+| SEC 13F (fund holdings), 2013Q2 on | 54 files, 3.05 GB zipped (12.62 GB unzipped), 124,012,468 holding rows, all loaded into Snowflake `RAW` and `STAGING`; 47,941,094 fund × security × quarter rows in `MART` for the 32 quarters 2017Q4–2025Q3 | SEC bulk data sets → GCS → Snowflake | filer CIK, CUSIP, shares, value, put/call, period of report | The fund-buying signal |
 | SEC Financial Statement and Notes (FSN), 2009Q1–2026M10 | 80 files, 27.80 GB zipped (~178.6 GB unzipped, SEC's figure) | SEC bulk data sets → GCS | filing (adsh), XBRL tag, period, value | Landed in GCS only, not processed yet; planned for a pre-declared sub-sample, the main result does not use it (CLO-55, CLO-77) |
 | SEC companyfacts + ticker files | ~1.43 GB per daily snapshot | SEC EDGAR APIs, saved once a day | CIK, ticker, exchange | SEC publishes only today's ticker ↔ CIK map, so we keep each day's copy |
 | Daily stock prices (incl. SPY) | 172,402,620 rows (2026-12-05 query), 2018-05-01 → 2026-09-04, about 3 months behind; 23,608 tickers with a closing price | Snowflake Marketplace listing, shared into our account (not copied out) | ticker, date, adjusted close | Returns after each event |
@@ -74,18 +74,30 @@ All free and public. The data is not in this repo or the zip; this table says wh
 
 Rights: SEC data is a US government work in the public domain; SEC asks for a `User-Agent` with a name and email and at most 10 requests per second (our downloader stays at 5). The prices are used under the Snowflake Data Terms of Service and only queried inside Snowflake. OpenFIGI is a free API; we cache only the mappings.
 
-**Big data:** raw SEC files in Cloud Storage: 50.4 GB compressed on 2026-11-24 (34.6 GB at the check-in on 11/13, 64.7 GB on 12/5); 31.8 GB of it is the three bulk data sets and the rest is daily companyfacts snapshots; about 216 GB unzipped. Processed in the cloud: all 124M 13F holding rows are in Snowflake, the 172M price rows are queried there in place, and the Form 4 history (1.81M filings) was loaded into Cloud SQL by a parallel Cloud Run job. The live Form 4 feed is a 5-minute micro-batch on Cloud Run (ran on 12/1, paused since), not Spark Structured Streaming. Not processed yet: FSN (landed only) and the Databricks Gold run (CLO-54).
+**Big data:** raw SEC files in Cloud Storage: 50.4 GB compressed on 2026-11-24 (34.6 GB at the check-in on 11/13, 64.7 GB on 12/5); 31.8 GB of it is the three bulk data sets and the rest is daily companyfacts snapshots; about 216 GB unzipped. Processed in the cloud: all 124M 13F holding rows are in Snowflake (47.9M fund × security × quarter rows in `MART` after the 12/5 rebuild), the 172M price rows are queried there in place, and the Form 4 history (1.81M filings) was loaded into Cloud SQL by a parallel Cloud Run job. The live Form 4 feed is a 5-minute micro-batch on Cloud Run (ran on 12/1, paused since), not Spark Structured Streaming. Spark in Databricks ran 13F Bronze → Silver → Gold end to end once on 12/5 (provisional, see the table above); the official run from `main` is still to do (CLO-54). Not processed yet: FSN (landed only).
 
 What the data looks like (shape, distributions, missing values, outliers, what surprised us): [`docs/eda/`](docs/eda/).
 
 The hard parts, and how we handle them, are in [`docs/data_sources.md`](docs/data_sources.md) ("跨源的难点"): three sources use three different IDs (CIK, CUSIP, ticker) and tickers get reused, so every join goes through a dated ID map; filings arrive late and get amended, so every signal uses only what was public on the event date; 13F changed its value unit in 2023 and repeats filings across files.
+
+## Known limitations
+
+Problems we know about and decided to leave, with what they affect:
+
+- **13F `VALUE` is not an exact dollar amount** (CLO-118, decided not to fix). SEC switched `VALUE` from $1,000s to dollars for filings from 2023-01-03, and `snowflake/05_mart.sql` converts by filing date, but some filers did not follow the rule: about 9,278 filings from 2023-01-03 on still report in $1,000s (only 329 of them show it on their own summary page), and about 1,397 earlier filings already reported dollars and get multiplied by 1,000 again. So `value_usd` totals and value-weighted numbers are off. The signals and the four cells count funds, not dollars, so they are not affected. Numbers and rules for using `value_usd`: [`docs/data_sources.md`](docs/data_sources.md), section 2.
+- **`snowflake/06_signal_quarter.sql` reads `filing_date` from `STAGING`** to check that an issuer filed any Form 3/4/5 in the look-back window. Live filings have no `filing_date` there (MART falls back to the acceptance date), so this matters only if 06 runs on a quarter that has live filings. The backtest quarters (2018Q1–2025Q3) are all SEC data set filings with a `filing_date`, so they are not affected (left as is in the PR #96 review).
+- **185,306 13F holding rows before 2017Q4 have a CUSIP that is not 9 characters**, as filed in SEC's raw data. `snowflake/02_staging.sql` reports them instead of failing (PR #98); they are outside the 32 quarters that reach `MART`.
+- **The live Form 4 feed ran for about 5 hours on 2026-12-01 and has been paused since.** The latency numbers above come from that one window, and those hours were not checked against SEC's daily index for missed filings (CLO-47).
+- **Prices stop at delisting.** The free Marketplace prices have no OTC prices after a delisting (SIVBQ and BBBYQ are missing), so returns of stocks that delisted are cut short and results can look better than they are; the spec's plan is to also test a −30% and −100% delisting return ([`docs/signal_spec.md`](docs/signal_spec.md) section 5.2). The same source has no data at all for 2025-04-14, so our SPY trading calendar is one day short of NYSE's (the one DIFF in the trading-calendar check; returns that would exit on that day use the nearest earlier close, spec section 5.1).
 
 ## Data model
 
 - **Cloud SQL `ops` (OLTP, 3NF):** company, reporting owner, filing (4/A amendments as their own rows), filing ↔ owner bridge, transaction lines, footnotes, security, ID map. DDL in [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql), ER diagram in [`docs/er_cloudsql.md`](docs/er_cloudsql.md).
 - **Snowflake (OLAP):** `RAW` (files and the Cloud SQL mirror, as loaded) → `STAGING` (typed, IDs normalized) → `MART`: facts `fact_insider_txn` (one Form 4 transaction line), `fact_fund_holding` (fund × security × quarter), `fact_daily_price` (ticker × day) and `bridge_filing_owner`; SCD2 dimensions `dim_company`, `dim_insider`, `dim_security`, plus `dim_fund` and `dim_date`; the signal table (company × quarter) and the view `signal_event_v` the app and MCP read. Loads are MERGEs by natural key, so a re-run changes 0 rows.
 - Grain, keys, producer and readers of every table: [`docs/data_model.md`](docs/data_model.md).
-- Proving the numbers: `snowflake/07_recon_checks.sql` writes one MATCH / DIFF row per check into `OPS.RECON_CHECK` (SEC file → RAW → STAGING → MART, trading calendar vs SPY, 13F summary page vs holdings); `ingestion/recon/form4_three_way.py` adds SEC file → Cloud SQL → Snowflake for Form 4; `snowflake/15_data_tests.sql` checks keys, not-nulls, foreign keys and SCD2 overlaps. `make checks` runs 07 and 15.
+- Proving the numbers: `snowflake/07_recon_checks.sql` writes one MATCH / DIFF row per check into `OPS.RECON_CHECK` (SEC file → RAW → STAGING → MART row counts, STAGING → MART totals per quarter, trading calendar vs SPY, 13F summary page vs holdings); `ingestion/recon/form4_three_way.py` adds SEC file → Cloud SQL → Snowflake for Form 4; `snowflake/15_data_tests.sql` checks keys, not-nulls, foreign keys and SCD2 overlaps. `make checks` runs 07 and 15.
+- Latest results, after the 32-quarter rebuild: 07 on 2026-12-06 (06:11 UTC) wrote 2,031 checks; every SEC file → RAW → STAGING → MART check and every STAGING → MART total is MATCH. The DIFFs are the known ones: SPY missing 2025-04-14 (see [Known limitations](#known-limitations)), and the 13F summary-page layer, which is DIFF by design because it compares two SEC files with each other (83.8% of 326,141 filings agree on both totals). 15 passed 77 of 77 tests (2026-12-06 04:04 UTC).
+- Seven core queries, each with its business question, SQL techniques, cost and a sample result (run on 2026-12-05, before the 32-quarter rebuild): [`docs/queries.md`](docs/queries.md).
 
 ## Design choices
 
@@ -95,11 +107,11 @@ Seven of the course's tools, plus Databricks, each with one job.
 |---|---|---|---|---|
 | Cloud Storage | Raw landing: every SEC file as downloaded, plus a manifest (size, sha256) | Cheap, immutable copy that every later step can re-read; Snowflake reads it through an external stage | Download straight into each tool | One more hop; ~65 GB in `raw/` (12/5) |
 | Cloud SQL (MySQL) | Operational store for Form 4: one row per filing, owner and line; amendments chained; ID map | The live feed needs a place that rejects duplicates and bad rows as each filing arrives (keys, CHECKs); the warehouse is then built from a normalized source (OLTP → OLAP) | Load SEC's quarterly data set straight into Snowflake (still possible: `02_staging.sql` with `FORM345_SOURCE=dataset`) | An always-on instance and a sync job to keep Snowflake in step |
-| Cloud Run Jobs + Cloud Scheduler | Run the poller every 5 minutes and the parallel history load | No server to keep up; a job runs, writes, exits | A VM, or a laptop scheduler (what the daily snapshot still uses; it misses runs when the laptop is off) | Latency is minutes, not seconds: a filing waits for the next 5-minute run, and a run takes 22–130 s (median 78 s) |
-| Docker | The poller and loader image, built by Cloud Build from [`deploy/poller/Dockerfile`](deploy/poller/Dockerfile) | Same code and dependencies locally and on Cloud Run | Source deploys | An image to rebuild when the code changes |
-| Databricks (Spark) | Clean 124M 13F rows and do the CIK–CUSIP–ticker join (Bronze → Silver → Gold) | Spark is built to process all 54 periods of 13F in one job (not yet run end to end, CLO-54); the instructor suggested it (CLO-20) | Clean 13F in Snowflake SQL (what the one-quarter check-in did) | Free Edition cannot reach Snowflake (CLO-51), so Gold goes to GCS as Parquet and Snowflake loads it (`10_gold_publish.sql`) |
+| Cloud Run Jobs + Cloud Scheduler | Run the poller every 5 minutes, the parallel history load, and the Cloud SQL → Snowflake sync | No server to keep up; a job runs, writes, exits | A VM, or a laptop scheduler (what the daily snapshot still uses; it misses runs when the laptop is off) | Latency is minutes, not seconds: a filing waits for the next 5-minute run, and a run takes 22–130 s (median 78 s) |
+| Docker | The poller and loader image, the sync image and the app image, each built by Cloud Build from its Dockerfile in `deploy/` (e.g. [`deploy/poller/Dockerfile`](deploy/poller/Dockerfile)) | Same code and dependencies locally and on Cloud Run | Source deploys | An image to rebuild when the code changes |
+| Databricks (Spark) | Clean 124M 13F rows and do the CIK–CUSIP–ticker join (Bronze → Silver → Gold) | Spark is built to process all 54 periods of 13F in one job (ran end to end once on 12/5, provisional; the official run from `main` is still to do, CLO-54); the instructor suggested it (CLO-20) | Clean 13F in Snowflake SQL (what the one-quarter check-in did) | Free Edition cannot reach Snowflake (CLO-51), so Gold goes to GCS as Parquet and Snowflake loads it (`10_gold_publish.sql`) |
 | Snowflake | Warehouse: star schema, SCD2, signals, backtest, reconciliation | The course warehouse; MERGE, window functions, and the Marketplace prices are already inside | — | The account is on AWS while GCS and Cloud SQL are on GCP, so loads cross clouds (small egress, CLO-65) |
-| Streamlit | The app: flagged companies per quarter, a company timeline, each number next to the SQL that computes it | Python, reads MART directly, quick to build | A BI tool | Runs locally today |
+| Streamlit | The app: flagged companies per quarter, a company timeline, each number next to the SQL that computes it | Python, reads MART directly, quick to build | A BI tool | A Cloud Run service that scales to zero: the first visit after a quiet spell waits for a cold start |
 | Claude + MCP server | Ask new questions of MART in plain English | Three read-only tools; every answer carries the SQL that ran | Snowsight by hand | Read-only has to be enforced three ways (role, SQL guard, row cap; [`mcp/README.md`](mcp/README.md)) |
 
 GitHub Actions runs lint, unit tests and a secret scan on every pull request (`.github/workflows/`).
@@ -138,7 +150,7 @@ make help      # all targets
 Each command's full options (all-history values, roles) are in the header of the file it runs.
 
 1. **Land the raw data** (GCS): `./.venv/bin/python ingestion/sec_download.py --source form345` (and `13f`, `fsn`, `daily`), then `./.venv/bin/python -m ingestion.sec_stage --source form345 --period 2025q3` for the tables Snowflake reads. Details: [`ingestion/README.md`](ingestion/README.md).
-2. **Cloud SQL and the poller** (GCP): `bash cloudsql/setup_instance.sh` creates the instance, database and user; apply [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql) to `ops` once through the Auth Proxy; `bash deploy/poller/deploy.sh` builds the image and deploys the three Cloud Run Jobs and their schedules; load history with `gcloud run jobs execute form4-load-dataset ...` ([`deploy/poller/README.md`](deploy/poller/README.md)).
+2. **Cloud SQL and the poller** (GCP): `bash cloudsql/setup_instance.sh` creates the instance, database and user; apply [`cloudsql/sql/001_schema.sql`](cloudsql/sql/001_schema.sql) to `ops` once through the Auth Proxy; `bash deploy/poller/deploy.sh` builds the image and deploys the three Cloud Run Jobs and their schedules; load history with `gcloud run jobs execute form4-load-dataset ...` ([`deploy/poller/README.md`](deploy/poller/README.md)). The Cloud SQL → Snowflake sync can run on Cloud Run too: `bash deploy/sync/deploy.sh`, then `gcloud run jobs execute cloudsql-sync ...` ([`deploy/sync/README.md`](deploy/sync/README.md)).
 3. **ID map**: `python -m ingestion.id_map.fetch` / `build` per quarter, then `v2`, and upload to `staged/id_map/` ([`ingestion/id_map/README.md`](ingestion/id_map/README.md)).
 4. **Snowflake setup** (once, admin): `snowflake/00_setup.sql` (schemas, warehouse, roles, the GCS storage integration), the Marketplace listing ([`docs/data_sources.md`](docs/data_sources.md) section 5), and `snowflake/09_cloudsql_sync.sql`.
 5. **Load and model** (TRANSFORMER), e.g. for the check-in quarter:
@@ -159,7 +171,7 @@ Each command's full options (all-history values, roles) are in the header of the
 
 6. **13F through Databricks**: run `spark/01`–`04` in your workspace ([`spark/README.md`](spark/README.md)), then `scripts/run_snowflake.sh snowflake/10_gold_publish.sql -D "RUN_ID=<printed by the last cell>"`.
 7. **Check the numbers**: `make checks` (pass `FORM345_PERIODS=` / `FORM13F_PERIODS=` matching step 5).
-8. **Serve**: an admin grants you the read-only role once (`snowflake/14_agent_access.sql`), then `make app`, or start `claude` from the repo root for the MCP server.
+8. **Serve**: an admin grants you the read-only role once (`snowflake/14_agent_access.sql`), then `make app`, or start `claude` from the repo root for the MCP server. To put the app on Cloud Run: `bash deploy/app/deploy.sh` ([`deploy/app/README.md`](deploy/app/README.md)).
 
 The full backtest (`snowflake/11_backtest.sql`) arrives with CLO-72.
 
@@ -168,7 +180,7 @@ The full backtest (`snowflake/11_backtest.sql`) arrives with CLO-72.
 | Folder | What is in it |
 |---|---|
 | `ingestion/` | SEC downloads to GCS, staging, live Form 4 poller and parser, ID map, Cloud SQL → Snowflake sync, reconciliation scripts, EDA scripts |
-| `deploy/poller/` | Dockerfile, Cloud Build config and `deploy.sh` for the Cloud Run Jobs |
+| `deploy/` | `poller/`, `sync/`, `app/`: Dockerfile, Cloud Build config and `deploy.sh` for each Cloud Run job or service (the sync and app folders also hold the SQL that creates their Snowflake service users) |
 | `cloudsql/` | Cloud SQL schema, instance setup, connection check |
 | `spark/` | Databricks notebooks (`NN_*.py`) and the logic they call (`spark/jobs/`) |
 | `snowflake/` | Warehouse SQL, numbered in run order: load, staging, star schema, signals, checks |
