@@ -6,7 +6,7 @@ Run from the repo root.
 This draws v3.2 (12/6, evening): the pipeline as it is on Dec 6 after the official Gold
 run. Same layout, colours and line numbers as v3 and v3.1. Changed from v3.1: 13F Gold is
 the official run from main (RUN_ID 20261206T191043Z, Dec 6; the Dec 5 run was provisional),
-and the full backtest (line 13) ran on it in Snowflake (code still in draft PR #56). As in
+and the full backtest (line 13) ran on it in Snowflake. As in
 v3.1, the Cloud SQL -> Snowflake sync (line 7) and the Streamlit app (line 14) run on Cloud
 Run, and the app has a small dashed "GCP · Cloud Run" box of its own, in the Google Cloud
 colour, so the boxes still say which cloud each part runs on. Every line has a
@@ -14,6 +14,10 @@ number 1-15 and the script or job that moves the data; the full line table (data
 batch or real time, frequency, which program, status) and the component table are in
 docs/architecture/README.md and use the same numbers. Colour = status, the same four in
 the legend, on the boxes and on the lines.
+
+Data freeze (12/6, evening, CLO-97): only the label of line 13 changed, from "Dec 6 · draft PR #56"
+(as merged in PR #105, commit 929c1bf) to "Dec 6 · v6 · on main": PR #56 was merged and the
+backtest re-run with signals.yaml v6. Nothing else on the diagram changed.
 
 Older versions are kept as they were shown:
   architecture_checkin.svg / .png  11/18 check-in, this script at commit 8b5071e
@@ -329,7 +333,7 @@ for (y, name, sub, by) in [(690, "RAW", "rows as loaded", "loaded by 01, 04, 10 
     text(SX, y + 12, sub, 13.5, "#20254a", "700", "middle")
     text(SX, y + 29, by, 12, "#2a3060", "600", "middle")
 # Backtest: 11_backtest.sql builds MART.BACKTEST_EVENT and MART.EVENT_RETURN, 12 reports the 2x2.
-# Ran in Snowflake on Dec 6 on the official Gold (CLO-72); the code is still in draft PR #56.
+# Ran in Snowflake on Dec 6 on the official Gold with signals.yaml v6 (CLO-72); code on main since PR #56.
 add('<rect x="1150" y="212" width="190" height="92" rx="14" fill="#18224f" stroke="#3ecf8e" '
     'stroke-width="1.6"/>')
 text(1245, 238, "Backtest 2018Q1–2025Q3", 14, "#ffffff", "700", "middle")
@@ -394,7 +398,7 @@ tag(1568, 330, 9, "04_price_snapshot.sql", "cloud", anchor="end")
 tag(958, 776, 10, "staged/13f → Bronze", "cloud", sub="spark/01 → 02 → 03")
 tag(938, 862, 11, "Gold Parquet: spark/04_publish_gold.py", "cloud", anchor="end")
 tag(905, 680, 12, "10_gold_publish.sql", "cloud", anchor="middle")
-tag(1272, 352, 13, "11_backtest → 12", "cloud", sub="Dec 6 · draft PR #56", anchor="end",
+tag(1272, 352, 13, "11_backtest → 12", "cloud", sub="Dec 6 · v6 · on main", anchor="end",
     sub_end=True)
 tag(1512, 425, 14, "app/", "cloud")
 tag(1640, 600, 15, "mcp/server.py", "local", sub="AGENT role")
