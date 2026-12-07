@@ -325,7 +325,7 @@
 <circle cx="1143.2" cy="347.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
 <text x="1143.2" y="352.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >13</text>
 <text x="1159.7" y="352.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">11_backtest → 12</text>
-<text x="1272.0" y="369.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="end" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Dec 6 · draft PR #56</text>
+<text x="1272.0" y="369.0" font-size="12.5" font-weight="400" fill="#aab3cc" text-anchor="end" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">Dec 6 · v6 · on main</text>
 <circle cx="1522.5" cy="420.5" r="10.5" fill="#161b42" stroke="#3ecf8e" stroke-width="1.6"/>
 <text x="1522.5" y="425.0" font-size="11.5" font-weight="800" fill="#3ecf8e" text-anchor="middle" >14</text>
 <text x="1539.0" y="425.0" font-size="13.5" font-weight="600" fill="#a8f0cf" text-anchor="start" stroke="#161b42" stroke-width="7" paint-order="stroke" stroke-linejoin="round">app/</text>

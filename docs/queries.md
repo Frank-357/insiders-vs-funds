@@ -17,10 +17,17 @@ under `signals.yaml` v3. The numbers will change after the re-run; the queries w
 query writes a table, only its SELECT was run (wrapped in a subquery instead of the temporary table)
 and nothing was written.
 
+**Updated after the data freeze (2026-12-06).** Two parts were brought up to the frozen data
+(official 13F Gold run `20261206T191043Z`, `signals.yaml` v6, price snapshot 2026-12-06): query 6's
+check count, now that 07 writes layer 8 for all 32 quarters, and query 7, the full backtest, which
+is on `main` since PR #56 and has run. Queries 1-5 still show the 2026-12-05 results; query 1 reads
+`MART.SIGNAL_COMPANY_QUARTER`, which still holds the check-in quarter 2025Q3 under config v3.
+Every check after the freeze: [`docs/results/reconciliation.md`](results/reconciliation.md).
+
 **Cost columns.** "Elapsed" and "bytes scanned" are `TOTAL_ELAPSED_TIME` and `BYTES_SCANNED` from
 `INFORMATION_SCHEMA.QUERY_HISTORY` for that run. Partition counts are from `EXPLAIN USING TABULAR`.
 `BYTES_SCANNED` is much larger than the TableScan bytes in the query profile (CLO-64 found about 13x
-on the same query, `docs/results/perf_clustering.md` on PR #78, section 7 item 4), so compare it only
+on the same query, [`docs/results/perf_clustering.md`](results/perf_clustering.md) section 7 item 4), so compare it only
 between queries in this file.
 
 | # | Question | File | Techniques | Elapsed | Bytes scanned |
@@ -31,7 +38,7 @@ between queries in this file.
 | 4 | How many funds held the company each quarter? (app timeline) | `app/queries.py:337-393` | SCD2 point-in-time security mapping, `COUNT(DISTINCT)` across share classes, `LISTAGG DISTINCT`, event date from the trading calendar | 0.5 s | 150 MB |
 | 5 | What did a company's insiders do, by transaction code? (MCP tool) | `mcp/signal_tools.py:203-212` | current-version filter, grouped totals; clustering experiment on its filter column | 0.4 s | 646 MB |
 | 6 | Did the totals survive STAGING -> MART? | `snowflake/07_recon_checks.sql:161-250` (layer 8) | `FULL OUTER JOIN` of two aggregates, NULL side = DIFF, recomputing the 13F filing selection (`QUALIFY ROW_NUMBER`, `NOT EXISTS`), unit rule | 4.5 s | 4.0 GB |
-| 7 | Full backtest, 31 quarters at once | `snowflake/11_backtest.sql` on PR #56 (not on main) | `ASOF JOIN ... MATCH_CONDITION`, prices by CUSIP across ticker renames, percentiles `PARTITION BY quarter` | not run | not run |
+| 7 | Full backtest, 31 quarters at once | `snowflake/11_backtest.sql` (on main since PR #56) | `ASOF JOIN ... MATCH_CONDITION`, prices by CUSIP across ticker renames, percentiles `PARTITION BY quarter` | 2 min 20 s (whole run of 11 -> 12, 2026-12-06) | 4.9 GB (sum over the run) |
 
 ---
 
@@ -264,6 +271,11 @@ checks at `:327-330`; offline test `snowflake/tests/test_recon_totals.py`.
 checks, all MATCH**: 1,103 Form 4 quarter x code pairs, and rows / shares / value for each of the two
 13F quarters.
 
+**After the freeze.** 07 now writes this layer into `OPS.RECON_CHECK` for all 32 13F quarters: batch
+`2026-12-06 23:44:23.744` has **1,212 layer-8 checks, all MATCH** (1,116 Form 4 quarter x code pairs,
+and rows / shares / value for each of 32 13F quarters). The 2025Q3 rows in the table below are the
+same numbers in that batch ([`docs/results/reconciliation.md`](results/reconciliation.md) section 2).
+
 | table | quarter | measure | STAGING | MART | result |
 |---|---|---|--:|--:|---|
 | FACT_FUND_HOLDING | 2025Q3 | rows | 2,818,264 | 2,818,264 | MATCH |
@@ -284,38 +296,66 @@ checks, all MATCH**: 1,103 Form 4 quarter x code pairs, and rows / shares / valu
   INFOTABLE in the other unit (CLO-118, decided 12/4 to document, not fix). 0-share rows are kept on
   both sides (CLO-119).
 - The other layers (SEC file -> RAW -> STAGING row counts, NYSE calendar vs SPY, 13F summary page vs
-  INFOTABLE) are in the same file; the newest batch on the account (2026-12-02 07:50 UTC) had 197 /
-  197, 415 / 422, 5 / 6 and 0 / 1 MATCH for layers 1-4 (the last one is the known missing price day
-  2025-04-14). The 7 DIFFs of layer 2 are the `cloudsql/live` tables, which have no STAGING
-  table mapped yet (`-> (none)`); the DIFF of layer 3 is `DIM_FUND` (10,125 funds) against the
-  distinct filer CIKs of `STAGING.FORM13F_SUBMISSION` (16,517).
+  INFOTABLE) are in the same file; the batch on the account at the time (2026-12-02 07:50 UTC) had
+  197 / 197, 415 / 422, 5 / 6 and 0 / 1 MATCH for layers 1-4 (the last one is the known missing
+  price day 2025-04-14). The 7 DIFFs of layer 2 were the `cloudsql/live` tables, which had no
+  STAGING table mapped yet (`-> (none)`); the DIFF of layer 3 was `DIM_FUND` (10,125 funds) against
+  the distinct filer CIKs of `STAGING.FORM13F_SUBMISSION` (16,517).
+- After the freeze (batch `2026-12-06 23:44:23.744`, 2,031 checks, 1,976 MATCH) layers 1-4 are
+  251 / 251, 507 / 507, 6 / 6 and 0 / 1 MATCH: the layer-2 and layer-3 DIFFs above are gone (the 7
+  `cloudsql/live` tables and `DIM_FUND`, now 16,517 = 16,517, all MATCH), and the one DIFF left is
+  still 2025-04-14 ([`docs/results/reconciliation.md`](results/reconciliation.md) section 2).
 
 **Cost.** 4.5 s elapsed, 4.0 GB scanned. This is the heaviest query here: `EXPLAIN` shows a full
 scan of `STAGING.FORM13F_INFOTABLE` (96 of 96 partitions, 2.7 GB, 124 M rows), because the filings
 used are found by a join on accession number, which no partition order helps. It runs once per load,
 so it was left as is.
 
-## 7. The full backtest (11, PR #56, not on main)
+## 7. The full backtest (11, on main since PR #56)
 
 **Question.** Query 1 and 2 for every quarter 2018Q1-2025Q3 at once, with fund holders from the
 Databricks Gold tables and prices by CUSIP.
 
-**Where.** `snowflake/11_backtest.sql` and `snowflake/12_backtest_report.sql` on branch
-`clo-72-full-backtest` (PR #56, open). Not on main.
+**Where.** `snowflake/11_backtest.sql` and `snowflake/12_backtest_report.sql` (CLO-72, merged in
+PR #56 on 2026-12-06); `analysis/backtest_check.py` recomputes the cells outside Snowflake.
 
 **Techniques.**
 - `ASOF JOIN BT_BENCH b MATCH_CONDITION (e.eff_exit_date >= b.date)`: the benchmark's latest close
-  on or before each stock's exit day, without a correlated subquery (11, line 544 on that branch).
+  on or before each stock's exit day, without a correlated subquery (11, line 782).
 - Prices by CUSIP, not ticker: on each day, the ticker `DIM_SECURITY` gives the CUSIP that day, else
   another ticker of the same CUSIP in the window (FB -> META is one security), picked with
   `QUALIFY ROW_NUMBER() OVER (PARTITION BY quarter, cusip, date ORDER BY (date in version) DESC, ...)`
-  (lines 499-510).
+  (lines 704-712). Across a ticker change the return is chain-linked day by day, with the change day
+  counted as 0 (a running `EXP(SUM(LN(...)))` window, lines 738-747).
 - The 80th percentile and `PERCENT_RANK` per quarter (`PARTITION BY quarter`), the 2x2 for all 31
   quarters in one pass.
 
-**Result.** Not run: the PR is not merged, and its inputs, the Gold tables
-`STAGING.GOLD_13F_FUND_BUYING` / `GOLD_13F_HOLDERS_BY_CUSIP`, are not on the account yet (checked
-2026-12-05: no `GOLD%`, `BACKTEST_EVENT` or `EVENT_RETURN` table). Results come with the re-run.
+**Result.** Ran on 2026-12-06 21:05-21:08 UTC on the official Gold (`20261206T191043Z`) with
+`signals.yaml` v6 (CLO-72): `MART.BACKTEST_EVENT` 171,831 rows (112,475 company-quarters in the
+universe, 31 quarters), `MART.EVENT_RETURN` 337,425 rows (112,475 x 3 windows). Cells over all 31
+quarters and, for 2025Q3, the quarter the other queries use:
+
+| Cell | All 31 quarters | 2025Q3 | Mean excess return, 180 days (all quarters) |
+|---|--:|--:|--:|
+| A sell_buy | 3,134 | 98 | -2.41% |
+| B sell_nobuy | 9,917 | 331 | -1.91% |
+| C nosell_buy | 19,298 | 641 | -3.81% |
+| D nosell_nobuy | 80,126 | 2,630 | -2.21% |
+
+2025Q3 has 3,700 companies in the universe and a fund-buying cutoff (80th percentile of holder
+growth) of 11.94%. These are not the check-in counts of query 1: 11 reads holders from Gold, picks
+the price security by D10 rule B and requires an entry price.
+
+**Checked.** `analysis/backtest_check.py` on CSV exports of both tables recomputes every quarter's
+cutoff and every row's cell from the row itself: 0 of 171,831 rows disagree, and its cell x window
+table equals the report of 12 ([`docs/results/reconciliation.md`](results/reconciliation.md)
+section 7). The significance of the differences is in
+[`docs/results/backtest_significance.md`](results/backtest_significance.md) (CLO-73).
+
+**Cost.** 2 min 20 s from the first to the last statement of 11 -> 12 on X-Small: 137 statements,
+75.8 s of query time, 4.9 GB scanned in total (`INFORMATION_SCHEMA.QUERY_HISTORY`). The slowest
+statement builds the price series `BT_SERIES` (14.6 s, 19.8 M rows;
+[`docs/results/pipeline_runs.md`](results/pipeline_runs.md) section 3).
 
 ---
 
@@ -333,3 +373,7 @@ MART tables the app uses):
 - Query 6: part of `snowflake/07_recon_checks.sql` (TRANSFORMER; it writes `OPS.RECON_CHECK`), or
   `SELECT * FROM INSIDERS.OPS.RECON_MART_TOTALS WHERE NOT EQUAL_NULL(source_value, mart_value)`
   once 07 has run.
+- Query 7: the tables are rebuilt only by `scripts/run_snowflake.sh snowflake/11_backtest.sql`
+  (TRANSFORMER; it rebuilds `MART.BACKTEST_EVENT` and `MART.EVENT_RETURN`). Read-only:
+  `snow sql -c <connection_name> -f snowflake/12_backtest_report.sql` (session temporary tables
+  only), or `SELECT cell, COUNT(*) FROM INSIDERS.MART.BACKTEST_EVENT WHERE in_universe AND quarter = '2025Q3' GROUP BY 1`.
