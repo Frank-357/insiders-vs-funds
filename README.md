@@ -25,6 +25,8 @@ Every stock-quarter lands in one of four cells, and we compare the returns that 
 
 ## Findings
 
+**Answer.** When insiders sell and funds buy, the funds were not wrong: cell A did no worse than its comparison group C (A − C +1.40 pp at 180 days, p = 0.45). The gap is not significant in the main test. It holds at the pre-set threshold of 3 insiders (and at 1–2); at 4+ insiders A − C turns negative, also not significant, and at 30 days the gap is near zero (details under "Reading" below).
+
 The full backtest ran on the frozen data on 2026-12-06 (`config/signals.yaml` v6, official 13F Gold run `20261206T191043Z`, price snapshot 2026-12-06): 112,475 company-quarters over 31 quarters (2018Q1–2025Q3), every one of them recomputed from its own row by `analysis/backtest_check.py` with 0 disagreeing (CLO-72, [`docs/results/reconciliation.md`](docs/results/reconciliation.md) section 7).
 
 Mean excess return over SPY, every quarter, truncated events included:
@@ -36,6 +38,10 @@ Mean excess return over SPY, every quarter, truncated events included:
 | C — funds buy only | 19,298 | −0.72% | −2.88% | −3.81% |
 | D — neither | 80,126 | −0.65% | −2.17% | −2.21% |
 | **A − C** | | −0.21% | +1.03% | +1.40% |
+
+![Mean excess return over SPY by cell and window, with 95% confidence intervals](docs/results/backtest_findings.png)
+
+The same twelve means as the table, with the 95% confidence interval of each mean (standard errors clustered by signal quarter, the main test below) and A − C above each window. The chart counts only company-quarters with a return, so B, C and D are a few below the table (9,915, 19,292, 80,113: the rest have no price after the entry day). Redraw it from the committed results, no warehouse needed: `python analysis/backtest_chart.py docs/results/backtest_significance_main.csv --out docs/results/backtest_findings.png`.
 
 - **Main test** (mean of simple excess returns, standard errors clustered by signal quarter, t with 30 degrees of freedom; a quarter block bootstrap as a supplement; CLO-73): no comparison is significant at any window. A − C over 180 days is +1.40%, 95% CI −2.34% to +5.14%, p 0.45 (bootstrap p 0.55). A − B and (A − B) − (C − D) are not significant either (p ≥ 0.31).
 - **Robustness**: the significance depends on how the extreme returns are handled. With excess returns winsorized at 1% / 99%, A − C is +1.96% at 90 days (p 0.003) and +3.49% at 180 days (p 0.004); log excess returns are significant at 90 and 180 days too (they measure a different quantity, so their size is not comparable with the simple mean). Changing the thresholds (2 or 4 insiders, the 70th or 90th percentile) gives no significant result. Adding a −100% delisting return to the events whose prices stop early makes A − C larger, not smaller: +2.42% at 90 days (p 0.007) and +3.51% at 180 days (p 0.071).

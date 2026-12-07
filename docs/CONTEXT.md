@@ -36,6 +36,7 @@
 | 怎么连 GCP、Cloud SQL、Snowflake？ | `docs/setup.md`；环境值在 Linear CLO-27 的评论里，各自填进 `.env`。 |
 | 数据从哪来、多大、有什么坑？ | `docs/data_sources.md` |
 | 数字对过没有？对账、数据测试、每一步跑了多久 | `docs/results/reconciliation.md`（冻结后统一重核，CLO-124）；`docs/results/pipeline_runs.md`（每一步的运行记录） |
+| 回测结论、显著性、结果图在哪？ | README 的 Findings；每个数和稳健性在 `docs/results/backtest_significance.md`（CLO-73，`analysis/significance.py` 生成）；四组 × 三个窗口的图 `docs/results/backtest_findings.png`，用 `analysis/backtest_chart.py` 从 `backtest_significance_main.csv` 重出，不用连 Snowflake（CLO-74） |
 | 架构图在哪？图上每条线流的是什么？ | `docs/architecture/README.md`（v3.2 图上编号 1–15 对应它的线表，颜色对应组件表的状态） |
 | 课程对某一项是怎么要求的？ | Linear project 描述的"评分标准"一节（中文整理；Canvas 原文不放进 repo） |
 
