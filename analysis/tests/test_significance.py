@@ -394,6 +394,33 @@ def test_robustness_bootstrap_columns_and_cell_levels():
         assert b.loc[(w, "A-C")].estimate == pytest.approx(b.loc[(w, "A")].estimate - b.loc[(w, "C")].estimate)
 
 
+def test_insider_sweep_matches_main_at_the_config_threshold():
+    ev, rt = make_backtest(G=10, firms=200, effect=-0.03, seed=14)
+    rows = sig.prepare(ev, rt, CFG)
+    sweep = sig.insider_sweep_table(rows, ev, CFG, bootstrap_reps=200, seed=3)
+    assert sweep.min_people.unique().tolist() == list(sig.INSIDER_SWEEP)
+    roles = sweep.groupby("min_people").role.first().to_dict()
+    assert roles == {1: "post_hoc", 2: "prespecified", 3: "main", 4: "prespecified", 5: "post_hoc", 6: "post_hoc"}
+    # at the config threshold the sweep assigns exactly the stored cells, so it equals the main table
+    key = pd.MultiIndex.from_arrays([rows.issuer_cik, rows.quarter])
+    np.testing.assert_array_equal(sig.assign_cells(ev, 3, 0.80).reindex(key).to_numpy(), rows.cell.to_numpy())
+    main = sig.comparison_table(rows, "excess_return", 30, [30, 90, 180], sig.CONTRASTS, 200, 3)
+    at3 = sweep[sweep.min_people == 3].drop(columns=["min_people", "role"]).reset_index(drop=True)
+    pd.testing.assert_frame_equal(at3[main.columns], main, check_dtype=False)  # other thresholds add NaNs
+    # a stricter threshold moves events out of A (and B) into C (and D)
+    na = sweep[(sweep.comparison == "A-C") & (sweep.window_trading_days == 30)].set_index("min_people").n_A
+    assert na.is_monotonic_decreasing and na.iloc[0] > na.iloc[-1]
+    # the selling cells at k people are those with at least k sellers
+    for k in (1, 5):
+        cells = sig.assign_cells(ev, k, 0.80)
+        u = ev[sig._bool(ev.in_universe)].set_index(["issuer_cik", "quarter"])
+        sell = cells.str.startswith("sell_").to_numpy()
+        np.testing.assert_array_equal(sell, (u.loc[cells.index, "n_insider_sellers"] >= k).to_numpy())
+    md = "\n".join(sig.sweep_markdown(sweep, [30, 90, 180]))
+    assert "探索性（exploratory）" in md and "3 人（主结果）" in md and "1 人（事后加）" in md
+    assert "未校正多重比较" in md and "不当成结论" in md
+
+
 def test_main_writes_the_three_files(tmp_path):
     ev, rt = make_backtest(G=6, firms=120, seed=11)
     ev.columns = [c.upper() for c in ev.columns]  # Snowflake exports are upper case
@@ -419,6 +446,9 @@ def test_main_writes_the_three_files(tmp_path):
     assert "| A-C | 180d |" in md and "口径" in md and "v6" in md
     assert "; boot " in md and "各组水平" in md and "| A |" in md
     assert "log 点差" in md and "不当效应大小" in md and "no_price_after_entry" in md
+    sweep = pd.read_csv(f"{out}_insider_sweep.csv")
+    assert set(sweep.min_people) == set(sig.INSIDER_SWEEP) and (sweep.config_version == 6).all()
+    assert "探索性（exploratory）" in md
     # the CIK column stayed a string with its leading zeros
     assert sig.read_export(tmp_path / "be.csv").issuer_cik.str.len().eq(10).all()
 

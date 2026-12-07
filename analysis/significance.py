@@ -12,8 +12,9 @@ config version. Read-only: the two SELECTs below are the only thing that touches
 
 Writes <out>_main.csv (every window x comparison: estimate, clustered SE, t, p, 95% CI, block
 bootstrap), <out>_robustness.csv (every robustness variant x window x comparison, with the same
-bootstrap columns; bench_universe_ew also has the four cell means) and <out>.md (the slide tables and
-what each row means). Run it only on the frozen tables: --config-version must be
+bootstrap columns; bench_universe_ew also has the four cell means), <out>_insider_sweep.csv (the
+exploratory insider-threshold sweep, see INSIDER_SWEEP) and <out>.md (the slide tables and what each
+row means). Run it only on the frozen tables: --config-version must be
 the version 11 was built with, and config/signals.yaml must be that same version, because the
 thresholds of the robustness variants (and the self-check of the stored cells) come from it.
 
@@ -98,6 +99,12 @@ VARIANTS = {
 }
 # Variants whose table also has the four cell means, not only the comparisons.
 LEVEL_VARIANTS = ("bench_universe_ew",)
+# Exploratory sweep of the insider-selling threshold (min distinct people), everything else as in the
+# main result. 2 and 4 are the pre-specified robustness values (insiders_2 / insiders_4, CLO-73,
+# CLO-24 11/7 item 4); 1, 5 and 6 were added after the results had been seen (Frank 12/6: "加，标探索性"),
+# so the table is labelled exploratory and is not a robustness check or a result.
+INSIDER_SWEEP = (1, 2, 3, 4, 5, 6)
+INSIDER_SWEEP_PRESPECIFIED = (2, 4)
 
 
 # ---------------------------------------------------------------- Student t (no scipy in the repo)
@@ -458,6 +465,82 @@ def robustness_table(rows, events, cfg, variants=VARIANTS, bootstrap_reps: int =
     return pd.concat(parts, ignore_index=True)
 
 
+def insider_sweep_table(rows, events, cfg, people=INSIDER_SWEEP, bootstrap_reps: int = 0,
+                        seed: int = 0) -> pd.DataFrame:
+    """Exploratory: the three comparisons with the insider-selling threshold at each value of people.
+
+    Only the cells change (assign_cells with that many people, the config growth percentile); y is
+    the main excess return, and the tests and bootstrap (same seed) are those of the main table, so
+    the row of the config threshold equals the main table. role: main / prespecified / post_hoc.
+    """
+    windows = cfg["returns"]["windows_trading_days"]
+    min_n = cfg["reporting"]["min_cell_n"]
+    main_people = int(cfg["insider_selling"]["min_distinct_people"])
+    pctile = cfg["fund_buying"]["growth_percentile"]
+    key = pd.MultiIndex.from_arrays([rows["issuer_cik"], rows["quarter"]])
+    parts = []
+    for k in people:
+        d = rows.copy()
+        d["cell"] = assign_cells(events, int(k), pctile).reindex(key).to_numpy()
+        t = comparison_table(d, "excess_return", min_n, windows, CONTRASTS, bootstrap_reps, seed)
+        role = "main" if k == main_people else ("prespecified" if k in INSIDER_SWEEP_PRESPECIFIED else "post_hoc")
+        t.insert(0, "role", role)
+        t.insert(0, "min_people", int(k))
+        parts.append(t)
+    return pd.concat(parts, ignore_index=True)
+
+
+def sweep_markdown(sweep: pd.DataFrame, windows) -> list:
+    """The exploratory section of the .md; the sentences about p are written from the numbers."""
+    roles = {"main": "主结果", "prespecified": "事先定", "post_hoc": "事后加"}
+    wmax = max(windows)
+    lines = ["", "### 探索性（exploratory）：高管在卖的门槛扫描，不是事先定的稳健性检验", "",
+             "只改\"高管在卖\"的门槛（`insider_selling.min_distinct_people`，主结果 3 人），其他和主结果一样。"
+             "每格 = 估计（p = CR1 + t(G−1)；boot = block bootstrap p）。"]
+    for name in CONTRASTS:
+        other = "B" if name == "A-B" else "C"  # the cell A is compared with (C for the interaction)
+        lines += ["", f"#### {name}（探索性）", "",
+                  "| 门槛 | " + " | ".join(f"{w}d" for w in windows) + f" | n_A ({wmax}d) | n_{other} ({wmax}d) |",
+                  "|---|" + "--:|" * (len(windows) + 2)]
+        for k in sweep["min_people"].unique():
+            sel = sweep[(sweep.min_people == k) & (sweep.comparison == name)]
+            cells = []
+            for w in windows:
+                r = sel[sel.window_trading_days == w]
+                cells.append("–" if r.empty else
+                             f"{_pct(r.iloc[0].estimate)} (p {_p(r.iloc[0].p)}; boot {_p(r.iloc[0].get('boot_p', np.nan))})")
+            full = sweep[(sweep.min_people == k) & (sweep.comparison == "(A-B)-(C-D)")
+                         & (sweep.window_trading_days == wmax)]
+            nA, nC = (int(full.iloc[0].n_A), int(full.iloc[0][f"n_{other}"])) if len(full) else (0, 0)
+            role = roles.get(sel.iloc[0].role, sel.iloc[0].role) if len(sel) else ""
+            lines.append(f"| {k} 人（{role}） | " + " | ".join(cells) + f" | {nA:,} | {nC:,} |")
+    na = sweep[(sweep.comparison == "A-C") & (sweep.window_trading_days == wmax)].set_index("min_people")["n_A"]
+    sig = sweep[sweep.p < 0.05]
+    ac_ab = sweep[sweep.comparison.isin(["A-C", "A-B"])]
+    ac = sweep[(sweep.comparison == "A-C") & sweep.p.notna()]
+    ac_min = ac.loc[ac.p.idxmin()]
+    sig_rows = "；".join(
+        f"门槛 {int(r.min_people)} 人 {int(r.window_trading_days)} 天 {r.comparison} {_pct(r.estimate)}，"
+        f"p {_p(r.p)}（bootstrap {_p(r.get('boot_p', np.nan))}）" for _, r in sig.iterrows())
+    n_tests = len(sweep)
+    lines += ["", "口径和怎么读：", "",
+              ("- 只改 cell：每个门槛按 `assign_cells` 重新分组（基金在买的分位和主结果一样），y 是主结果的超额收益"
+               "（股票 − SPY，截断照算）；CR1 + t(G−1) 和 block bootstrap（块长、次数、种子）都和主表一样，"
+               "所以主结果门槛那一行和主表逐位一致。完整的 SE、CI、bootstrap 在 `_insider_sweep.csv`。"),
+              ("- 为什么是探索性：2、4 人是事先定的稳健性取值（CLO-73；CLO-24 11/7 第 4 条，就是上面稳健性表的 "
+               "`insiders_2` / `insiders_4`）；1、5、6 人是看过结果以后（12/6）才加的，不是事先定的稳健性检验。"),
+              (f"- 门槛越严，A 组越小（{wmax} 天 n_A 从 {int(na.iloc[0]):,} 到 {int(na.iloc[-1]):,}），"
+               "估计的噪音越大。"),
+              ("- A − C、A − B " + ("没有一行在主检验下显著（p < 0.05）" if not (ac_ab.p < 0.05).any()
+                                   else "有 p < 0.05 的行，见下一条")
+               + (f"，A − C 最小的 p 是 {_p(ac_min.p)}（门槛 {int(ac_min.min_people)} 人、"
+                  f"{int(ac_min.window_trading_days)} 天，bootstrap {_p(ac_min.get('boot_p', np.nan))}）。")),
+              ("- 主检验下 p < 0.05 的行：" + (sig_rows if len(sig) else "没有") +
+               f"。这是事后看到的，未校正多重比较（这张表一共 {n_tests} 个检验），不作为证据。"),
+              "- 这张表不当成结论，只用来说明门槛变了结果怎么动。", ""]
+    return lines
+
+
 # ---------------------------------------------------------------- output
 
 def _pct(x) -> str:
@@ -468,7 +551,7 @@ def _p(x) -> str:
     return "–" if x is None or not np.isfinite(x) else ("<0.001" if x < 0.001 else f"{x:.3f}")
 
 
-def to_markdown(main: pd.DataFrame, robust: pd.DataFrame, version: int, windows) -> str:
+def to_markdown(main: pd.DataFrame, robust: pd.DataFrame, version: int, windows, sweep=None) -> str:
     lines = [f"<!-- generated by analysis/significance.py from signals.yaml v{version}; do not edit -->", "",
              f"### Mean excess return and comparisons (config v{version}, 2018Q1-2025Q3)", "",
              "| Comparison | Window | Estimate | 95% CI | t (df) | p | Block-bootstrap p (supplement) | n |",
@@ -537,6 +620,8 @@ def to_markdown(main: pd.DataFrame, robust: pd.DataFrame, version: int, windows)
     lines += [("- 没做的稳健性检验（因为时间不做，列为局限）：按持仓股数加权的\"基金在买\"（CLO-73 12/4）、"
                "D10 v3 旧规则 `most_held_cusip`（CLO-24 11/23）、2023-04 以前不排除 10b5-1（spec 3.1）、"
                "股价 ≥ $5（spec 2）。前两项是 Frank 12/4 定的，12/6 改成不做。这几项都要改 11 或 Gold 才能做。"), ""]
+    if sweep is not None and len(sweep):
+        lines = lines[:-1] + sweep_markdown(sweep, windows)
     return "\n".join(lines)
 
 
@@ -568,16 +653,19 @@ def main(argv=None) -> int:
     main_t = comparison_table(rows, "excess_return", min_n, windows, {**CONTRASTS, **CELL_MEANS},
                         args.bootstrap_reps, args.seed)
     robust = robustness_table(rows, events, cfg, bootstrap_reps=args.bootstrap_reps, seed=args.seed)
+    sweep = insider_sweep_table(rows, events, cfg, bootstrap_reps=args.bootstrap_reps, seed=args.seed)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     main_t.insert(0, "config_version", version)
     robust.insert(0, "config_version", version)
+    sweep.insert(0, "config_version", version)
     main_t.to_csv(f"{out}_main.csv", index=False)
     robust.to_csv(f"{out}_robustness.csv", index=False)
-    Path(f"{out}.md").write_text(to_markdown(main_t, robust, version, windows), encoding="utf-8")
+    sweep.to_csv(f"{out}_insider_sweep.csv", index=False)
+    Path(f"{out}.md").write_text(to_markdown(main_t, robust, version, windows, sweep), encoding="utf-8")
     print(f"config v{version} · {len(rows):,} rows · {rows['quarter'].nunique()} quarters · "
-          f"wrote {out}_main.csv, {out}_robustness.csv, {out}.md")
+          f"wrote {out}_main.csv, {out}_robustness.csv, {out}_insider_sweep.csv, {out}.md")
     print(main_t[main_t.comparison.isin(list(CONTRASTS))][
         ["window_trading_days", "comparison", "estimate", "se_cluster", "t", "p", "ci95_low", "ci95_high"]
         + (["boot_p"] if "boot_p" in main_t else [])].to_string(index=False))
