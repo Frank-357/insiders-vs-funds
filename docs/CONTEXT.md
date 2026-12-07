@@ -37,7 +37,7 @@
 | 数据从哪来、多大、有什么坑？ | `docs/data_sources.md` |
 | 数字对过没有？对账、数据测试、每一步跑了多久 | `docs/results/reconciliation.md`（冻结后统一重核，CLO-124）；`docs/results/pipeline_runs.md`（每一步的运行记录） |
 | 架构图在哪？图上每条线流的是什么？ | `docs/architecture/README.md`（v3.2 图上编号 1–15 对应它的线表，颜色对应组件表的状态） |
-| 课程对某一项是怎么要求的？ | `docs/reference/canvas_requirements.md`（原文，以它为准） |
+| 课程对某一项是怎么要求的？ | Linear project 描述的"评分标准"一节（中文整理；Canvas 原文不放进 repo） |
 
 ### 收工
 
@@ -52,7 +52,7 @@
 | 问法 | 去哪找 |
 |---|---|
 | 这周进度怎么样？下周拉哪些任务？ | 每周日的 status update；生成方法见 `docs/WORKFLOW.md` 第 6 节 |
-| check-in 或录像里我那段讲什么？ | 自己负责的那几条 issue 的完成评论（数字、截图、遇到的坑）+ `docs/reference/canvas_requirements.md` 里的 rubric |
+| check-in 或录像里我那段讲什么？ | 自己负责的那几条 issue 的完成评论（数字、截图、遇到的坑）+ Linear project 描述里的评分标准 |
 
 ## 2. Linear 地图
 
@@ -78,7 +78,7 @@
 | `app/` | Streamlit app |
 | `mcp/` | 给 Claude 用的 MCP server |
 | `config/` | 共用配置，比如 `signals.yaml` |
-| `docs/` | 这份地图、工作流程、数据模型、数据源、环境设置；`docs/reference/` 放课程原文等参考资料 |
+| `docs/` | 这份地图、工作流程、数据模型、数据源、环境设置 |
 | `.github/` | PR 模板；`workflows/claude-review.yml` 是 GitHub 上的 Claude 自动 review（现在暂停，见 `docs/WORKFLOW.md` 第 5 节），`scripts/linear_sync_review.py` 把它的结果同步到 Linear |
 | `.claude/` | 大家共用的 Claude 设置：`settings.json`（允许改 Linear 状态、发评论，规矩见 `CLAUDE.md`；还挂着规则检查的 hook）、`commands/review-pr.md`（本地 review 用的 `/review-pr`）和 `hooks/check-rules.sh`（打开 Claude 时检查规则有没有更新，见 `docs/WORKFLOW.md` 第 8 节）。个人设置放 `settings.local.json`，不 commit |
 | 各模块下的 `tests/` | 测试（例：`ingestion/tests/`） |
