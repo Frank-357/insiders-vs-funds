@@ -123,3 +123,9 @@ key 不进 repo、不进 notebook、不经过聊天记录（`CLAUDE.md` 的"密�
 ```
 python -m pytest spark/tests -q
 ```
+
+### `10_fsn_pit.py` · FSN → 按时间点的财报值（CLO-55）
+
+FSN 的 `sub` + `num` → Bronze / Silver / Gold。`gold_fundamental_pit` 每个版本一行（`version_no` / `n_versions` / `is_first_report`），主键 `(cik, tag, ddate, qtrs, adsh)`。SQL 在 `spark/fsn_pit_sql.py`，本地用 sqlite 测：`python -m pytest ingestion/tests/test_fsn_pit_sql.py -q`。
+
+需要上面"读 GCS 要先配凭证"那一步的 `team6` / `gcs-sa-key`；`bucket` 填 widget 或用 `team6/gcs-bucket`。
