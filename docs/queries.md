@@ -296,11 +296,15 @@ same numbers in that batch ([`docs/results/reconciliation.md`](results/reconcili
   INFOTABLE in the other unit (CLO-118, decided 12/4 to document, not fix). 0-share rows are kept on
   both sides (CLO-119).
 - The other layers (SEC file -> RAW -> STAGING row counts, NYSE calendar vs SPY, 13F summary page vs
-  INFOTABLE) are in the same file; the newest batch on the account (2026-12-02 07:50 UTC) had 197 /
-  197, 415 / 422, 5 / 6 and 0 / 1 MATCH for layers 1-4 (the last one is the known missing price day
-  2025-04-14). The 7 DIFFs of layer 2 are the `cloudsql/live` tables, which have no STAGING
-  table mapped yet (`-> (none)`); the DIFF of layer 3 is `DIM_FUND` (10,125 funds) against the
-  distinct filer CIKs of `STAGING.FORM13F_SUBMISSION` (16,517).
+  INFOTABLE) are in the same file; the batch on the account at the time (2026-12-02 07:50 UTC) had
+  197 / 197, 415 / 422, 5 / 6 and 0 / 1 MATCH for layers 1-4 (the last one is the known missing
+  price day 2025-04-14). The 7 DIFFs of layer 2 were the `cloudsql/live` tables, which had no
+  STAGING table mapped yet (`-> (none)`); the DIFF of layer 3 was `DIM_FUND` (10,125 funds) against
+  the distinct filer CIKs of `STAGING.FORM13F_SUBMISSION` (16,517).
+- After the freeze (batch `2026-12-06 23:44:23.744`, 2,031 checks, 1,976 MATCH) layers 1-4 are
+  251 / 251, 507 / 507, 6 / 6 and 0 / 1 MATCH: the layer-2 and layer-3 DIFFs above are gone (the 7
+  `cloudsql/live` tables and `DIM_FUND`, now 16,517 = 16,517, all MATCH), and the one DIFF left is
+  still 2025-04-14 ([`docs/results/reconciliation.md`](results/reconciliation.md) section 2).
 
 **Cost.** 4.5 s elapsed, 4.0 GB scanned. This is the heaviest query here: `EXPLAIN` shows a full
 scan of `STAGING.FORM13F_INFOTABLE` (96 of 96 partitions, 2.7 GB, 124 M rows), because the filings
