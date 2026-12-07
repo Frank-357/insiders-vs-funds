@@ -35,6 +35,7 @@
 | 文件放哪？表和列怎么命名？ | `CLAUDE.md` 的"约定"；目录见下面第 3 节。 |
 | 怎么连 GCP、Cloud SQL、Snowflake？ | `docs/setup.md`；环境值在 Linear CLO-27 的评论里，各自填进 `.env`。 |
 | 数据从哪来、多大、有什么坑？ | `docs/data_sources.md` |
+| 数字对过没有？对账、数据测试、每一步跑了多久 | `docs/results/reconciliation.md`（冻结后统一重核，CLO-124）；`docs/results/pipeline_runs.md`（每一步的运行记录） |
 | 架构图在哪？图上每条线流的是什么？ | `docs/architecture/README.md`（v3.2 图上编号 1–15 对应它的线表，颜色对应组件表的状态） |
 | 课程对某一项是怎么要求的？ | `docs/reference/canvas_requirements.md`（原文，以它为准） |
 
