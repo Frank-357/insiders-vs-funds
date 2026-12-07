@@ -26,75 +26,87 @@
 | D | 90d | -2.17% | [-5.00%, +0.65%] | -1.57 (30) | 0.127 | 0.173 | 80,113 |
 | D | 180d | -2.21% | [-7.28%, +2.87%] | -0.89 (30) | 0.381 | 0.518 | 80,113 |
 
-### Robustness: A-C (estimate, p)
+### Robustness: A-C (estimate, p, block-bootstrap p)
 
 | Variant | 30d | 90d | 180d | n in A (180d) |
 |---|--:|--:|--:|--:|
-| `main` | -0.21% (p 0.698) | +1.03% (p 0.203) | +1.40% (p 0.450) | 3,134 |
-| `insiders_2` | -0.45% (p 0.425) | +1.01% (p 0.325) | +2.03% (p 0.331) | 4,797 |
-| `insiders_4` | -0.44% (p 0.472) | -0.27% (p 0.784) | -0.72% (p 0.685) | 2,053 |
-| `pctile_70` | -0.21% (p 0.597) | +1.06% (p 0.131) | +0.88% (p 0.593) | 4,962 |
-| `pctile_90` | -0.36% (p 0.647) | +0.82% (p 0.413) | +2.17% (p 0.377) | 1,360 |
-| `nosell_zero` | -0.22% (p 0.712) | +1.37% (p 0.150) | +1.82% (p 0.424) | 3,134 |
-| `delist_30` | -0.08% (p 0.879) | +1.45% (p 0.080) | +2.03% (p 0.277) | 3,134 |
-| `delist_100` | +0.22% (p 0.684) | +2.42% (p 0.007) | +3.51% (p 0.071) | 3,134 |
-| `survivors_only` | -0.24% (p 0.658) | +1.01% (p 0.236) | +1.49% (p 0.439) | 3,055 |
-| `winsor_1_99` | +0.36% (p 0.473) | +1.96% (p 0.003) | +3.49% (p 0.004) | 3,134 |
-| `log_excess` | +1.04% (p 0.051) | +4.60% (p <0.001) | +9.00% (p <0.001) | 3,134 |
-| `bench_universe_ew` | -0.23% (p 0.652) | +0.73% (p 0.435) | +1.38% (p 0.435) | 3,134 |
+| `main` | -0.21% (p 0.698; boot 0.691) | +1.03% (p 0.203; boot 0.193) | +1.40% (p 0.450; boot 0.551) | 3,134 |
+| `insiders_2` | -0.45% (p 0.425; boot 0.410) | +1.01% (p 0.325; boot 0.292) | +2.03% (p 0.331; boot 0.444) | 4,797 |
+| `insiders_4` | -0.44% (p 0.472; boot 0.461) | -0.27% (p 0.784; boot 0.772) | -0.72% (p 0.685; boot 0.763) | 2,053 |
+| `pctile_70` | -0.21% (p 0.597; boot 0.588) | +1.06% (p 0.131; boot 0.141) | +0.88% (p 0.593; boot 0.685) | 4,962 |
+| `pctile_90` | -0.36% (p 0.647; boot 0.638) | +0.82% (p 0.413; boot 0.410) | +2.17% (p 0.377; boot 0.449) | 1,360 |
+| `nosell_zero` | -0.22% (p 0.712; boot 0.704) | +1.37% (p 0.150; boot 0.150) | +1.82% (p 0.424; boot 0.535) | 3,134 |
+| `delist_30` | -0.08% (p 0.879; boot 0.879) | +1.45% (p 0.080; boot 0.068) | +2.03% (p 0.277; boot 0.387) | 3,134 |
+| `delist_100` | +0.22% (p 0.684; boot 0.674) | +2.42% (p 0.007; boot 0.003) | +3.51% (p 0.071; boot 0.118) | 3,134 |
+| `survivors_only` | -0.24% (p 0.658; boot 0.646) | +1.01% (p 0.236; boot 0.223) | +1.49% (p 0.439; boot 0.536) | 3,055 |
+| `winsor_1_99` | +0.36% (p 0.473; boot 0.451) | +1.96% (p 0.003; boot <0.001) | +3.49% (p 0.004; boot 0.010) | 3,134 |
+| `log_excess`（log 点差，只看方向和 p） | +1.04% (p 0.051; boot 0.034) | +4.60% (p <0.001; boot <0.001) | +9.00% (p <0.001; boot <0.001) | 3,134 |
+| `bench_universe_ew` | -0.23% (p 0.652; boot 0.646) | +0.73% (p 0.435; boot 0.419) | +1.38% (p 0.435; boot 0.520) | 3,134 |
 
-### Robustness: A-B (estimate, p)
-
-| Variant | 30d | 90d | 180d | n in A (180d) |
-|---|--:|--:|--:|--:|
-| `main` | -0.14% (p 0.881) | +0.27% (p 0.812) | -0.50% (p 0.673) | 3,134 |
-| `insiders_2` | -0.31% (p 0.709) | +0.25% (p 0.834) | +0.61% (p 0.651) | 4,797 |
-| `insiders_4` | -0.55% (p 0.540) | -0.79% (p 0.491) | -1.66% (p 0.180) | 2,053 |
-| `pctile_70` | -0.16% (p 0.814) | +0.64% (p 0.434) | -0.51% (p 0.661) | 4,962 |
-| `pctile_90` | -0.41% (p 0.751) | -0.72% (p 0.626) | -0.46% (p 0.812) | 1,360 |
-| `nosell_zero` | -0.14% (p 0.881) | +0.27% (p 0.812) | -0.50% (p 0.673) | 3,134 |
-| `delist_30` | -0.10% (p 0.911) | +0.34% (p 0.766) | -0.47% (p 0.689) | 3,134 |
-| `delist_100` | -0.02% (p 0.983) | +0.49% (p 0.662) | -0.40% (p 0.743) | 3,134 |
-| `survivors_only` | -0.14% (p 0.874) | +0.24% (p 0.825) | -0.50% (p 0.674) | 3,055 |
-| `winsor_1_99` | +0.02% (p 0.978) | +0.20% (p 0.844) | +0.24% (p 0.827) | 3,134 |
-| `log_excess` | -0.60% (p 0.514) | -1.07% (p 0.333) | -2.49% (p 0.046) | 3,134 |
-| `bench_universe_ew` | -0.12% (p 0.887) | -0.29% (p 0.765) | -1.37% (p 0.256) | 3,134 |
-
-### Robustness: (A-B)-(C-D) (estimate, p)
+### Robustness: A-B (estimate, p, block-bootstrap p)
 
 | Variant | 30d | 90d | 180d | n in A (180d) |
 |---|--:|--:|--:|--:|
-| `main` | -0.07% (p 0.880) | +0.98% (p 0.312) | +1.11% (p 0.453) | 3,134 |
-| `insiders_2` | -0.30% (p 0.549) | +1.04% (p 0.327) | +2.59% (p 0.073) | 4,797 |
-| `insiders_4` | -0.52% (p 0.250) | -0.25% (p 0.785) | -0.25% (p 0.810) | 2,053 |
-| `pctile_70` | -0.09% (p 0.809) | +1.21% (p 0.119) | +0.49% (p 0.727) | 4,962 |
-| `pctile_90` | -0.23% (p 0.744) | +0.62% (p 0.589) | +1.86% (p 0.428) | 1,360 |
-| `nosell_zero` | -0.01% (p 0.988) | +1.38% (p 0.217) | +1.97% (p 0.214) | 3,134 |
-| `delist_30` | +0.02% (p 0.972) | +1.23% (p 0.213) | +1.37% (p 0.353) | 3,134 |
-| `delist_100` | +0.22% (p 0.639) | +1.82% (p 0.083) | +1.99% (p 0.195) | 3,134 |
-| `survivors_only` | -0.08% (p 0.875) | +1.06% (p 0.270) | +1.48% (p 0.344) | 3,055 |
-| `winsor_1_99` | +0.16% (p 0.748) | +1.31% (p 0.182) | +2.64% (p 0.035) | 3,134 |
-| `log_excess` | +0.23% (p 0.656) | +2.10% (p 0.061) | +4.22% (p 0.003) | 3,134 |
-| `bench_universe_ew` | -0.06% (p 0.902) | +0.36% (p 0.702) | +0.16% (p 0.906) | 3,134 |
+| `main` | -0.14% (p 0.881; boot 0.876) | +0.27% (p 0.812; boot 0.803) | -0.50% (p 0.673; boot 0.649) | 3,134 |
+| `insiders_2` | -0.31% (p 0.709; boot 0.696) | +0.25% (p 0.834; boot 0.828) | +0.61% (p 0.651; boot 0.688) | 4,797 |
+| `insiders_4` | -0.55% (p 0.540; boot 0.525) | -0.79% (p 0.491; boot 0.469) | -1.66% (p 0.180; boot 0.197) | 2,053 |
+| `pctile_70` | -0.16% (p 0.814; boot 0.806) | +0.64% (p 0.434; boot 0.416) | -0.51% (p 0.661; boot 0.588) | 4,962 |
+| `pctile_90` | -0.41% (p 0.751; boot 0.745) | -0.72% (p 0.626; boot 0.617) | -0.46% (p 0.812; boot 0.810) | 1,360 |
+| `nosell_zero` | -0.14% (p 0.881; boot 0.876) | +0.27% (p 0.812; boot 0.803) | -0.50% (p 0.673; boot 0.649) | 3,134 |
+| `delist_30` | -0.10% (p 0.911; boot 0.908) | +0.34% (p 0.766; boot 0.755) | -0.47% (p 0.689; boot 0.669) | 3,134 |
+| `delist_100` | -0.02% (p 0.983; boot 0.983) | +0.49% (p 0.662; boot 0.649) | -0.40% (p 0.743; boot 0.736) | 3,134 |
+| `survivors_only` | -0.14% (p 0.874; boot 0.869) | +0.24% (p 0.825; boot 0.821) | -0.50% (p 0.674; boot 0.650) | 3,055 |
+| `winsor_1_99` | +0.02% (p 0.978; boot 0.980) | +0.20% (p 0.844; boot 0.833) | +0.24% (p 0.827; boot 0.832) | 3,134 |
+| `log_excess`（log 点差，只看方向和 p） | -0.60% (p 0.514; boot 0.496) | -1.07% (p 0.333; boot 0.293) | -2.49% (p 0.046; boot 0.092) | 3,134 |
+| `bench_universe_ew` | -0.12% (p 0.887; boot 0.881) | -0.29% (p 0.765; boot 0.744) | -1.37% (p 0.256; boot 0.240) | 3,134 |
+
+### Robustness: (A-B)-(C-D) (estimate, p, block-bootstrap p)
+
+| Variant | 30d | 90d | 180d | n in A (180d) |
+|---|--:|--:|--:|--:|
+| `main` | -0.07% (p 0.880; boot 0.877) | +0.98% (p 0.312; boot 0.307) | +1.11% (p 0.453; boot 0.456) | 3,134 |
+| `insiders_2` | -0.30% (p 0.549; boot 0.530) | +1.04% (p 0.327; boot 0.305) | +2.59% (p 0.073; boot 0.087) | 4,797 |
+| `insiders_4` | -0.52% (p 0.250; boot 0.236) | -0.25% (p 0.785; boot 0.781) | -0.25% (p 0.810; boot 0.820) | 2,053 |
+| `pctile_70` | -0.09% (p 0.809; boot 0.807) | +1.21% (p 0.119; boot 0.124) | +0.49% (p 0.727; boot 0.748) | 4,962 |
+| `pctile_90` | -0.23% (p 0.744; boot 0.739) | +0.62% (p 0.589; boot 0.592) | +1.86% (p 0.428; boot 0.408) | 1,360 |
+| `nosell_zero` | -0.01% (p 0.988; boot 0.988) | +1.38% (p 0.217; boot 0.220) | +1.97% (p 0.214; boot 0.238) | 3,134 |
+| `delist_30` | +0.02% (p 0.972; boot 0.970) | +1.23% (p 0.213; boot 0.204) | +1.37% (p 0.353; boot 0.339) | 3,134 |
+| `delist_100` | +0.22% (p 0.639; boot 0.634) | +1.82% (p 0.083; boot 0.067) | +1.99% (p 0.195; boot 0.148) | 3,134 |
+| `survivors_only` | -0.08% (p 0.875; boot 0.872) | +1.06% (p 0.270; boot 0.267) | +1.48% (p 0.344; boot 0.322) | 3,055 |
+| `winsor_1_99` | +0.16% (p 0.748; boot 0.738) | +1.31% (p 0.182; boot 0.177) | +2.64% (p 0.035; boot 0.043) | 3,134 |
+| `log_excess`（log 点差，只看方向和 p） | +0.23% (p 0.656; boot 0.648) | +2.10% (p 0.061; boot 0.052) | +4.22% (p 0.003; boot 0.001) | 3,134 |
+| `bench_universe_ew` | -0.06% (p 0.902; boot 0.895) | +0.36% (p 0.702; boot 0.669) | +0.16% (p 0.906; boot 0.901) | 3,134 |
+
+### Robustness: 各组水平，`bench_universe_ew`（estimate, p, block-bootstrap p）
+
+| 组 | 30d | 90d | 180d | n (180d) |
+|---|--:|--:|--:|--:|
+| A | -0.26% (p 0.724; boot 0.715) | +0.16% (p 0.853; boot 0.843) | +0.01% (p 0.995; boot 0.997) | 3,134 |
+| B | -0.13% (p 0.707; boot 0.704) | +0.45% (p 0.544; boot 0.540) | +1.38% (p 0.291; boot 0.407) | 9,915 |
+| C | -0.03% (p 0.952; boot 0.951) | -0.57% (p 0.362; boot 0.313) | -1.37% (p 0.239; boot 0.306) | 19,292 |
+| D | +0.03% (p 0.787; boot 0.780) | +0.08% (p 0.650; boot 0.621) | +0.16% (p 0.595; boot 0.677) | 80,113 |
 
 ### 口径（每一行是什么）
 
 - 一行 = 一个窗口 × 一个比较。A = 高管在卖 + 基金在买，B = 只有高管卖，C = 只有基金买，D = 都没有（spec 6）。
-- Estimate = 组内平均超额收益（股票 − SPY，同一入场日和出场日）的差；A、B、C、D 四行是各组平均本身和 0 比。每个公司季度权重相同。样本和 `12_backtest_report.sql` 第 3、4 节一样：universe 内全部事件，截断的照算，`window_not_available` 不算，`no_price_after_entry` 没有收益。
+- Estimate = 组内平均超额收益（股票 − SPY，同一入场日和出场日）的差；A、B、C、D 四行是各组平均本身和 0 比。每个公司季度权重相同。样本和 `12_backtest_report.sql` 第 3、4 节一样：universe 内全部事件，截断的照算，`window_not_available` 不算，`no_price_after_entry` 没有收益（退市敏感性 `delist_30` / `delist_100` 除外：按 spec 5.2，`is_truncated` 包括这类事件，记退市收益）。
 - 95% CI、t、p（主结果）：按信号季度聚类的标准误（cluster-robust，CR1），t 分布自由度 = 季度数 − 1。只有 31 个季度，聚类数偏少，所以用 t(G−1) 而不是正态。
 - Block-bootstrap p（补充）：按连续季度重抽（circular moving block），块长 = ceil(窗口 / 63 个交易日)，即 30 天 1 季、90 天 2 季、180 天 3 季。180 天的窗口和后两个季度的窗口重叠，按季度聚类管不到这一点，bootstrap 把相邻季度放在一起抽。和主结果并列如实报告。
 - 某组少于 `reporting.min_cell_n` 个收益：只列 n，不报 t（spec 8）。
+- 稳健性表每格 = 估计（p = 主结果的 CR1 + t(G−1)；boot = block bootstrap p，块长、重抽次数、种子都和主表一样，所以 `main` 那一行和主表一致）。bootstrap 的 SE 和 95% CI 在 `_robustness.csv`。
+- `log_excess` 不当效应大小，只看方向和 p：log 超额收益的均值约等于简单均值减去方差的一半，组内越分散，log 均值越低；C 组两头的尾巴都比 A 厚，所以 log 下 A − C 的差主要反映 C 更分散，不是 A 多赚了这么多百分点。
+- 各组水平那张表：`bench_universe_ew` 下 A、B、C、D 各组本身的平均超额收益（股票 − 同季度 universe 等权平均）。第二种基准是为了看"各组都跑输 SPY"是不是只是大小盘的差别，差值里基准抵消了，要看各组水平。
 - 稳健性每一行只改一处，其他和主结果一样：
-  - `main`：Main result: rules of the config version, excess = stock - SPY, truncated included（依据：spec 6, 8）
-  - `insiders_2`：Insider selling = at least 2 people (main: insider_selling.min_distinct_people)（依据：CLO-73; CLO-24 11/7 item 4）
-  - `insiders_4`：Insider selling = at least 4 people（依据：CLO-73; CLO-24 11/7 item 4）
-  - `pctile_70`：Fund buying = growth above the 70th percentile (main: fund_buying.growth_percentile)（依据：CLO-73; CLO-24 11/7 item 4）
-  - `pctile_90`：Fund buying = growth above the 90th percentile（依据：CLO-73; CLO-24 11/7 item 4）
-  - `nosell_zero`：Insiders not selling = 0 sellers only; 1 to (threshold - 1) sellers dropped（依据：spec 3.1）
-  - `delist_30`：Truncated events get a further -30% delisting return（依据：spec 5.2; CLO-73 survivorship）
-  - `delist_100`：Truncated events get a -100% delisting return（依据：spec 5.2; CLO-73 survivorship）
-  - `survivors_only`：Truncated events dropped (survivors only; biased on purpose, shows the direction)（依据：CLO-73 survivorship; data_model.md event_return）
-  - `winsor_1_99`：Excess return winsorized at the 1st / 99th percentile of each window（依据：spec 8）
-  - `log_excess`：Log excess return: log(1 + stock) - log(1 + SPY)（依据：spec 5.1）
-  - `bench_universe_ew`：Benchmark = equal-weight mean of the quarter's universe, not SPY（依据：spec 6; signals.yaml benchmark.robustness）
+  - `main`：主结果：按这个 config 版本的规则，超额收益 = 股票 − SPY，截断的事件照算（依据：spec 6、8）
+  - `insiders_2`：高管在卖 = 至少 2 人（主结果用 `insider_selling.min_distinct_people`）（依据：CLO-73；CLO-24 11/7 第 4 条）
+  - `insiders_4`：高管在卖 = 至少 4 人（依据：CLO-73；CLO-24 11/7 第 4 条）
+  - `pctile_70`：基金在买 = 持有机构增长率高于 70 分位（主结果用 `fund_buying.growth_percentile`）（依据：CLO-73；CLO-24 11/7 第 4 条）
+  - `pctile_90`：基金在买 = 持有机构增长率高于 90 分位（依据：CLO-73；CLO-24 11/7 第 4 条）
+  - `nosell_zero`：高管没卖 = 只算 0 人卖的；1 到（门槛 − 1）人卖的去掉（依据：spec 3.1）
+  - `delist_30`：截断的事件（`is_truncated`，包括 `truncated` 和 `no_price_after_entry`）再加 −30% 退市收益：`truncated` 的股票收益再复利一步 (1 + R)(1 − 30%) − 1，SPY 照存的不变；`no_price_after_entry`（入场后就没价）的事件也算进来，超额收益记 −30%（股票 −30%，SPY 记 0）（依据：spec 5.2；CLO-73 survivorship）
+  - `delist_100`：同 `delist_30`，退市收益换成 −100%（`no_price_after_entry` 的事件同样算进来，记 −100%）（依据：spec 5.2；CLO-73 survivorship）
+  - `survivors_only`：去掉截断的事件，只留 `ok` 的（只看幸存者，故意有偏，用来看方向）（依据：CLO-73 survivorship；data_model.md event_return）
+  - `winsor_1_99`：超额收益在每个窗口的 1% / 99% 分位处截尾（winsorize，四组和所有季度合在一起算分位）（依据：spec 8）
+  - `log_excess`：log 超额收益：log(1 + 股票) − log(1 + SPY)。是 log 点差，只看方向和 p，不当效应大小（见上）（依据：spec 5.1）
+  - `bench_universe_ew`：基准换成同一季度 universe 的等权平均收益（不是 SPY）；另外单独报 A、B、C、D 各组在这个基准下的水平（上面最后一张表）（依据：spec 6；signals.yaml benchmark.robustness）
 - 没做的稳健性检验（因为时间不做，列为局限）：按持仓股数加权的"基金在买"（CLO-73 12/4）、D10 v3 旧规则 `most_held_cusip`（CLO-24 11/23）、2023-04 以前不排除 10b5-1（spec 3.1）、股价 ≥ $5（spec 2）。前两项是 Frank 12/4 定的，12/6 改成不做。这几项都要改 11 或 Gold 才能做。

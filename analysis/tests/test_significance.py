@@ -298,6 +298,102 @@ def test_every_variant_runs_and_main_variant_equals_main_table():
     assert by.loc[("delist_100", 30, "A-C"), "n_rows"] > by.loc[("main", 30, "A-C"), "n_rows"]
 
 
+def _rows_one_quarter():
+    """EVENT_RETURN rows (30 days) for _events_one_quarter, cells as CFG gives them."""
+    return pd.DataFrame({
+        "issuer_cik": [f"{i:010d}" for i in range(5)],
+        "quarter": ["2020Q1"] * 5,
+        "window_trading_days": [30] * 5,
+        "cell": ["nosell_nobuy", "nosell_nobuy", "nosell_nobuy", "sell_nobuy", "sell_buy"],
+        "return_status": ["ok", "truncated", "ok", "no_price_after_entry", "ok"],
+        "stock_return": [0.10, -0.50, 0.30, np.nan, 0.20],
+        "spy_return": [0.02, 0.01, 0.02, np.nan, 0.02],
+        "excess_return": [0.08, -0.51, 0.28, np.nan, 0.18],
+    })
+
+
+def _y(name):
+    return sig.variant_rows(name, _rows_one_quarter(), _events_one_quarter(), CFG)
+
+
+def test_log_excess_values():
+    y = _y("log_excess")["y"].tolist()
+    expected = [math.log(1.10) - math.log(1.02), math.log(0.50) - math.log(1.01),
+                math.log(1.30) - math.log(1.02), None, math.log(1.20) - math.log(1.02)]
+    for got, exp in zip(y, expected):
+        assert (math.isnan(got) if exp is None else got == pytest.approx(exp, rel=1e-12))
+    # a big loss counts for more in log points than in simple return (-0.70 vs -0.51)
+    assert y[1] < -0.51
+
+
+def test_bench_universe_ew_values():
+    d = _y("bench_universe_ew")
+    bench = (0.10 - 0.50 + 0.30 + 0.20) / 4  # rows with a return only; no_price_after_entry left out
+    expected = [0.10 - bench, -0.50 - bench, 0.30 - bench, None, 0.20 - bench]
+    for got, exp in zip(d["y"].tolist(), expected):
+        assert (math.isnan(got) if exp is None else got == pytest.approx(exp, abs=1e-15))
+    assert d["cell"].tolist() == _rows_one_quarter()["cell"].tolist()  # cells unchanged
+
+
+def test_bench_universe_ew_is_per_quarter_and_window():
+    rows = pd.concat([_rows_one_quarter(), _rows_one_quarter().assign(window_trading_days=90,
+                                                                      stock_return=lambda r: r.stock_return + 1)])
+    d = sig.variant_rows("bench_universe_ew", rows.reset_index(drop=True), _events_one_quarter(), CFG)
+    w90 = d[d.window_trading_days == 90]
+    np.testing.assert_allclose(w90["y"].dropna(), d[d.window_trading_days == 30]["y"].dropna(), atol=1e-12)
+
+
+def test_survivors_only_values():
+    d = _y("survivors_only")
+    y = d["y"].tolist()
+    assert y[0] == pytest.approx(0.08) and y[2] == pytest.approx(0.28) and y[4] == pytest.approx(0.18)
+    assert math.isnan(y[1]) and math.isnan(y[3])  # truncated dropped; no_price_after_entry has no return
+    assert d["cell"].tolist() == _rows_one_quarter()["cell"].tolist()
+
+
+def test_nosell_zero_values():
+    d = _y("nosell_zero")
+    cells = d["cell"].tolist()
+    assert cells[0] == "nosell_nobuy" and pd.isna(cells[1]) and pd.isna(cells[2])  # 1 and 2 sellers dropped
+    assert cells[3:] == ["sell_nobuy", "sell_buy"]  # selling cells as in the main result
+    np.testing.assert_array_equal(d["y"].to_numpy(), _rows_one_quarter()["excess_return"].to_numpy())
+
+
+def test_robustness_bootstrap_columns_and_cell_levels():
+    ev, rt = make_backtest(G=12, firms=150, effect=-0.03, seed=13)
+    rows = sig.prepare(ev, rt, CFG)
+    robust = sig.robustness_table(rows, ev, CFG, bootstrap_reps=300, seed=7)
+    # every row gets the bootstrap, block length by window as in the main table
+    assert robust.boot_p.notna().all() and (robust.boot_reps == 300).all()
+    assert robust.groupby("window_trading_days").boot_block_quarters.first().tolist() == [1, 2, 3]
+    assert (robust.boot_ci95_low <= robust.boot_ci95_high).all()
+    # same seed: the main variant equals the bootstrap columns of the main table, and reruns are equal
+    main = sig.comparison_table(rows, "excess_return", 30, [30, 90, 180], sig.CONTRASTS, 300, 7)
+    m = robust[robust.variant == "main"].reset_index(drop=True)
+    for c in ["boot_p", "boot_se", "boot_ci95_low", "boot_ci95_high"]:
+        np.testing.assert_array_equal(m[c].to_numpy(), main[c].to_numpy())
+    again = sig.robustness_table(rows, ev, CFG, bootstrap_reps=300, seed=7)
+    pd.testing.assert_frame_equal(robust, again)
+    other = sig.robustness_table(rows, ev, CFG, bootstrap_reps=300, seed=8)
+    assert not np.allclose(other.boot_se, robust.boot_se)
+    # the cell levels are reported for bench_universe_ew only, and equal the plain cell means of its y
+    levels = robust[robust.comparison.isin(list(sig.CELL_MEANS))]
+    assert set(levels.variant) == {"bench_universe_ew"} and len(levels) == 4 * 3
+    d = sig.variant_rows("bench_universe_ew", rows, ev, CFG)
+    for _, r in levels.iterrows():
+        cell = sig.CELLS["ABCD".index(r.comparison)]
+        y = d[(d.window_trading_days == r.window_trading_days) & (d.cell == cell)]["y"].dropna()
+        assert r.estimate == pytest.approx(y.mean(), rel=1e-12) and r.n_rows == len(y)
+    # the levels are on the variant's y, not on the SPY excess return
+    lv = levels.set_index(["window_trading_days", "comparison"])
+    a90 = rows[(rows.window_trading_days == 90) & (rows.cell == "sell_buy")].excess_return.mean()
+    assert lv.loc[(90, "A")].estimate != pytest.approx(a90)
+    # the differences of bench_universe_ew are the A - C etc. of the same y
+    b = robust[(robust.variant == "bench_universe_ew")].set_index(["window_trading_days", "comparison"])
+    for w in (30, 90, 180):
+        assert b.loc[(w, "A-C")].estimate == pytest.approx(b.loc[(w, "A")].estimate - b.loc[(w, "C")].estimate)
+
+
 def test_main_writes_the_three_files(tmp_path):
     ev, rt = make_backtest(G=6, firms=120, seed=11)
     ev.columns = [c.upper() for c in ev.columns]  # Snowflake exports are upper case
@@ -315,9 +411,14 @@ def test_main_writes_the_three_files(tmp_path):
     main = pd.read_csv(f"{out}_main.csv")
     assert set(main.comparison) == set(sig.CONTRASTS) | set(sig.CELL_MEANS)
     assert (main.config_version == 6).all() and main.boot_p.notna().any()
-    assert set(pd.read_csv(f"{out}_robustness.csv").variant) == set(sig.VARIANTS)
+    robust = pd.read_csv(f"{out}_robustness.csv")
+    assert set(robust.variant) == set(sig.VARIANTS)
+    assert robust.boot_p.notna().any() and (robust.boot_reps.dropna() == 200).all()
+    assert set(robust[robust.comparison == "A"].variant) == {"bench_universe_ew"}
     md = Path(f"{out}.md").read_text(encoding="utf-8")
     assert "| A-C | 180d |" in md and "口径" in md and "v6" in md
+    assert "; boot " in md and "各组水平" in md and "| A |" in md
+    assert "log 点差" in md and "不当效应大小" in md and "no_price_after_entry" in md
     # the CIK column stayed a string with its leading zeros
     assert sig.read_export(tmp_path / "be.csv").issuer_cik.str.len().eq(10).all()
 

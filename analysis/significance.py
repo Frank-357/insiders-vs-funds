@@ -11,15 +11,17 @@ config version. Read-only: the two SELECTs below are the only thing that touches
       --config-version 6 --out docs/results/backtest_significance
 
 Writes <out>_main.csv (every window x comparison: estimate, clustered SE, t, p, 95% CI, block
-bootstrap), <out>_robustness.csv (every robustness variant x window x comparison) and <out>.md (the
-slide tables and what each row means). Run it only on the frozen tables: --config-version must be
+bootstrap), <out>_robustness.csv (every robustness variant x window x comparison, with the same
+bootstrap columns; bench_universe_ew also has the four cell means) and <out>.md (the slide tables and
+what each row means). Run it only on the frozen tables: --config-version must be
 the version 11 was built with, and config/signals.yaml must be that same version, because the
 thresholds of the robustness variants (and the self-check of the stored cells) come from it.
 
 What is tested (spec section 6, docs/signal_spec.md): the mean excess return (stock - SPY, same
 days) of the four cells, and the comparisons A - C, A - B and (A - B) - (C - D), in every window of
 returns.windows_trading_days. Rows are those 12_backtest_report.sql uses: every in-universe event,
-truncated ones included, window_not_available left out; no_price_after_entry rows have no return.
+truncated ones included, window_not_available left out; no_price_after_entry rows have no return
+(except in the two delisting variants, which give them the delisting return, spec 5.2).
 
 Method (spec section 6 "样本不独立", section 8, section 9 item 9):
 * Main test: OLS of the return on four cell dummies (so the coefficients are the cell means), with
@@ -40,7 +42,12 @@ Method (spec section 6 "样本不独立", section 8, section 9 item 9):
 * Cells with fewer than reporting.min_cell_n returns: n only, no t (spec 8, D7).
 
 Robustness (each changes one thing; the main result stays the v-current rules, CLO-24 11/7 item 4):
-the variants are listed in VARIANTS below with where each one was decided.
+the variants are listed in VARIANTS below with where each one was decided. Every variant row gets the
+same CR1 + t(G - 1) test and the same block bootstrap (same block lengths and seed) as the main table.
+bench_universe_ew also reports the four cell means (LEVEL_VARIANTS): the point of a second benchmark
+is whether every cell lagging SPY is only a size effect, and in the differences the benchmark cancels.
+log_excess is a difference of log points: its mean is pulled down by the variance (about mean - var / 2),
+so it is read for direction and p only, not as an effect size.
 """
 from __future__ import annotations
 
@@ -64,26 +71,33 @@ CELL_MEANS = {"A": (1, 0, 0, 0), "B": (0, 1, 0, 0), "C": (0, 0, 1, 0), "D": (0, 
 TRADING_DAYS_PER_QUARTER = 63  # ~252 / 4; sets the block length of the bootstrap
 
 # id -> (what changes, where it was decided). The main row is the rules 11 was built with.
+# The descriptions go into the .md under docs/, so they are in Chinese (repo convention).
 VARIANTS = {
-    "main": ("Main result: rules of the config version, excess = stock - SPY, truncated included",
-             "spec 6, 8"),
-    "insiders_2": ("Insider selling = at least 2 people (main: insider_selling.min_distinct_people)",
-                   "CLO-73; CLO-24 11/7 item 4"),
-    "insiders_4": ("Insider selling = at least 4 people", "CLO-73; CLO-24 11/7 item 4"),
-    "pctile_70": ("Fund buying = growth above the 70th percentile (main: fund_buying.growth_percentile)",
-                  "CLO-73; CLO-24 11/7 item 4"),
-    "pctile_90": ("Fund buying = growth above the 90th percentile", "CLO-73; CLO-24 11/7 item 4"),
-    "nosell_zero": ("Insiders not selling = 0 sellers only; 1 to (threshold - 1) sellers dropped",
-                    "spec 3.1"),
-    "delist_30": ("Truncated events get a further -30% delisting return", "spec 5.2; CLO-73 survivorship"),
-    "delist_100": ("Truncated events get a -100% delisting return", "spec 5.2; CLO-73 survivorship"),
-    "survivors_only": ("Truncated events dropped (survivors only; biased on purpose, shows the direction)",
-                       "CLO-73 survivorship; data_model.md event_return"),
-    "winsor_1_99": ("Excess return winsorized at the 1st / 99th percentile of each window", "spec 8"),
-    "log_excess": ("Log excess return: log(1 + stock) - log(1 + SPY)", "spec 5.1"),
-    "bench_universe_ew": ("Benchmark = equal-weight mean of the quarter's universe, not SPY",
-                          "spec 6; signals.yaml benchmark.robustness"),
+    "main": ("主结果：按这个 config 版本的规则，超额收益 = 股票 − SPY，截断的事件照算", "spec 6、8"),
+    "insiders_2": ("高管在卖 = 至少 2 人（主结果用 `insider_selling.min_distinct_people`）",
+                   "CLO-73；CLO-24 11/7 第 4 条"),
+    "insiders_4": ("高管在卖 = 至少 4 人", "CLO-73；CLO-24 11/7 第 4 条"),
+    "pctile_70": ("基金在买 = 持有机构增长率高于 70 分位（主结果用 `fund_buying.growth_percentile`）",
+                  "CLO-73；CLO-24 11/7 第 4 条"),
+    "pctile_90": ("基金在买 = 持有机构增长率高于 90 分位", "CLO-73；CLO-24 11/7 第 4 条"),
+    "nosell_zero": ("高管没卖 = 只算 0 人卖的；1 到（门槛 − 1）人卖的去掉", "spec 3.1"),
+    "delist_30": ("截断的事件（`is_truncated`，包括 `truncated` 和 `no_price_after_entry`）再加 −30% 退市收益："
+                  "`truncated` 的股票收益再复利一步 (1 + R)(1 − 30%) − 1，SPY 照存的不变；"
+                  "`no_price_after_entry`（入场后就没价）的事件也算进来，超额收益记 −30%（股票 −30%，SPY 记 0）",
+                  "spec 5.2；CLO-73 survivorship"),
+    "delist_100": ("同 `delist_30`，退市收益换成 −100%（`no_price_after_entry` 的事件同样算进来，记 −100%）",
+                   "spec 5.2；CLO-73 survivorship"),
+    "survivors_only": ("去掉截断的事件，只留 `ok` 的（只看幸存者，故意有偏，用来看方向）",
+                       "CLO-73 survivorship；data_model.md event_return"),
+    "winsor_1_99": ("超额收益在每个窗口的 1% / 99% 分位处截尾（winsorize，四组和所有季度合在一起算分位）", "spec 8"),
+    "log_excess": ("log 超额收益：log(1 + 股票) − log(1 + SPY)。是 log 点差，只看方向和 p，不当效应大小（见上）",
+                   "spec 5.1"),
+    "bench_universe_ew": ("基准换成同一季度 universe 的等权平均收益（不是 SPY）；"
+                          "另外单独报 A、B、C、D 各组在这个基准下的水平（上面最后一张表）",
+                          "spec 6；signals.yaml benchmark.robustness"),
 }
+# Variants whose table also has the four cell means, not only the comparisons.
+LEVEL_VARIANTS = ("bench_universe_ew",)
 
 
 # ---------------------------------------------------------------- Student t (no scipy in the repo)
@@ -424,13 +438,19 @@ def variant_rows(name: str, rows: pd.DataFrame, events: pd.DataFrame, cfg: dict)
     return d
 
 
-def robustness_table(rows, events, cfg, variants=VARIANTS) -> pd.DataFrame:
+def robustness_table(rows, events, cfg, variants=VARIANTS, bootstrap_reps: int = 0, seed: int = 0) -> pd.DataFrame:
+    """Every variant x window x comparison, with the same tests (and bootstrap) as the main table.
+
+    The bootstrap uses the same seed in every variant, so for the same window the same quarters are
+    drawn: the main variant reproduces the bootstrap columns of the main table exactly.
+    """
     windows = cfg["returns"]["windows_trading_days"]
     min_n = cfg["reporting"]["min_cell_n"]
     parts = []
     for name in variants:
         d = variant_rows(name, rows, events, cfg)
-        t = comparison_table(d, "y", min_n, windows, CONTRASTS)
+        contrasts = {**CONTRASTS, **CELL_MEANS} if name in LEVEL_VARIANTS else CONTRASTS
+        t = comparison_table(d, "y", min_n, windows, contrasts, bootstrap_reps, seed)
         t.insert(0, "variant", name)
         t["n_A_rows"] = [int(((d["window_trading_days"] == w) & (d["cell"] == "sell_buy") & d["y"].notna()).sum())
                          for w in t["window_trading_days"]]
@@ -464,28 +484,52 @@ def to_markdown(main: pd.DataFrame, robust: pd.DataFrame, version: int, windows)
             t = "–" if not np.isfinite(r.t) else f"{r.t:.2f} ({int(r.df)})"
             lines.append(f"| {name} | {w}d | {_pct(r.estimate)} | {ci} | {t} | {_p(r.p)} | "
                          f"{_p(r.get('boot_p', np.nan))} | {int(r.n_rows):,} |")
+    def robust_cell(r) -> str:
+        if r.empty:
+            return "–"
+        r = r.iloc[0]
+        return f"{_pct(r.estimate)} (p {_p(r.p)}; boot {_p(r.get('boot_p', np.nan))})"
+
     for name in CONTRASTS:
-        lines += ["", f"### Robustness: {name} (estimate, p)", "",
+        lines += ["", f"### Robustness: {name} (estimate, p, block-bootstrap p)", "",
                   "| Variant | " + " | ".join(f"{w}d" for w in windows) + " | n in A (180d) |",
                   "|---|" + "--:|" * (len(windows) + 1)]
         for v in robust["variant"].unique():
-            cells = []
-            for w in windows:
-                r = robust[(robust.variant == v) & (robust.comparison == name) & (robust.window_trading_days == w)]
-                cells.append("–" if r.empty else f"{_pct(r.iloc[0].estimate)} (p {_p(r.iloc[0].p)})")
+            cells = [robust_cell(robust[(robust.variant == v) & (robust.comparison == name)
+                                        & (robust.window_trading_days == w)]) for w in windows]
             nA = robust[(robust.variant == v) & (robust.window_trading_days == max(windows))]["n_A_rows"]
-            lines.append(f"| `{v}` | " + " | ".join(cells) + f" | {int(nA.iloc[0]) if len(nA) else 0:,} |")
+            label = f"`{v}`" + ("（log 点差，只看方向和 p）" if v == "log_excess" else "")
+            lines.append(f"| {label} | " + " | ".join(cells) + f" | {int(nA.iloc[0]) if len(nA) else 0:,} |")
+    for v in LEVEL_VARIANTS:
+        if not robust["comparison"].isin(list(CELL_MEANS)).any() or v not in set(robust["variant"]):
+            continue
+        lines += ["", f"### Robustness: 各组水平，`{v}`（estimate, p, block-bootstrap p）", "",
+                  "| 组 | " + " | ".join(f"{w}d" for w in windows) + f" | n ({max(windows)}d) |",
+                  "|---|" + "--:|" * (len(windows) + 1)]
+        for name in CELL_MEANS:
+            sel = robust[(robust.variant == v) & (robust.comparison == name)]
+            cells = [robust_cell(sel[sel.window_trading_days == w]) for w in windows]
+            n = sel[sel.window_trading_days == max(windows)]["n_rows"]
+            lines.append(f"| {name} | " + " | ".join(cells) + f" | {int(n.iloc[0]) if len(n) else 0:,} |")
     lines += ["", "### 口径（每一行是什么）", "",
               "- 一行 = 一个窗口 × 一个比较。A = 高管在卖 + 基金在买，B = 只有高管卖，C = 只有基金买，D = 都没有（spec 6）。",
               ("- Estimate = 组内平均超额收益（股票 − SPY，同一入场日和出场日）的差；A、B、C、D 四行是各组平均本身和 0 比。"
                "每个公司季度权重相同。样本和 `12_backtest_report.sql` 第 3、4 节一样：universe 内全部事件，截断的照算，"
-               "`window_not_available` 不算，`no_price_after_entry` 没有收益。"),
+               "`window_not_available` 不算，`no_price_after_entry` 没有收益（退市敏感性 `delist_30` / `delist_100` 除外："
+               "按 spec 5.2，`is_truncated` 包括这类事件，记退市收益）。"),
               ("- 95% CI、t、p（主结果）：按信号季度聚类的标准误（cluster-robust，CR1），t 分布自由度 = 季度数 − 1。"
                "只有 31 个季度，聚类数偏少，所以用 t(G−1) 而不是正态。"),
               ("- Block-bootstrap p（补充）：按连续季度重抽（circular moving block），块长 = ceil(窗口 / 63 个交易日)，"
                "即 30 天 1 季、90 天 2 季、180 天 3 季。180 天的窗口和后两个季度的窗口重叠，按季度聚类管不到这一点，"
                "bootstrap 把相邻季度放在一起抽。和主结果并列如实报告。"),
               "- 某组少于 `reporting.min_cell_n` 个收益：只列 n，不报 t（spec 8）。",
+              ("- 稳健性表每格 = 估计（p = 主结果的 CR1 + t(G−1)；boot = block bootstrap p，块长、重抽次数、"
+               "种子都和主表一样，所以 `main` 那一行和主表一致）。bootstrap 的 SE 和 95% CI 在 `_robustness.csv`。"),
+              ("- `log_excess` 不当效应大小，只看方向和 p：log 超额收益的均值约等于简单均值减去方差的一半，"
+               "组内越分散，log 均值越低；C 组两头的尾巴都比 A 厚，所以 log 下 A − C 的差主要反映 C 更分散，"
+               "不是 A 多赚了这么多百分点。"),
+              ("- 各组水平那张表：`bench_universe_ew` 下 A、B、C、D 各组本身的平均超额收益（股票 − 同季度 universe "
+               "等权平均）。第二种基准是为了看\"各组都跑输 SPY\"是不是只是大小盘的差别，差值里基准抵消了，要看各组水平。"),
               "- 稳健性每一行只改一处，其他和主结果一样：",
               ]
     for v, (what, basis) in VARIANTS.items():
@@ -523,7 +567,7 @@ def main(argv=None) -> int:
 
     main_t = comparison_table(rows, "excess_return", min_n, windows, {**CONTRASTS, **CELL_MEANS},
                         args.bootstrap_reps, args.seed)
-    robust = robustness_table(rows, events, cfg)
+    robust = robustness_table(rows, events, cfg, bootstrap_reps=args.bootstrap_reps, seed=args.seed)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
