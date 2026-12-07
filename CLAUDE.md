@@ -92,6 +92,6 @@ Canvas 原话：repo、zip、slides、录像里都不能出现 key、密码、to
 | 每张表的 grain、主键、谁产出、谁在用 | `docs/data_model.md` |
 | 每个数据源的来源、大小、坑 | `docs/data_sources.md` |
 | 怎么连 GCP、Cloud SQL、Snowflake | `docs/setup.md` |
-| 课程要求原文和 rubric | `docs/reference/canvas_requirements.md` |
+| 课程要求和 rubric | Linear project 描述的"评分标准"一节（中文整理；Canvas 原文不放进 repo） |
 | 信号门槛 | `config/signals.yaml` |
 | 信号怎么算、收益怎么算、2×2 怎么比 | `docs/signal_spec.md` |

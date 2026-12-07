@@ -88,6 +88,6 @@ SYNC_SCHEDULE="0 * * * *" bash deploy/sync/deploy.sh
 
 ## 没有实测过的
 
-- 镜像没有 build 过（本机没开 Docker），job 没有部署过，key-pair 登录没有在 Cloud Run 上试过。
+- （12/6 起已实测）镜像由 Cloud Build 构建，job `cloudsql-sync` 已部署，手动触发跑过一次：23.4 秒，`status = ok`（`OPS.CLOUDSQL_SYNC_RUN`，[`docs/results/pipeline_runs.md`](../../docs/results/pipeline_runs.md) 第 2 节），所以服务用户的 key-pair 登录在 Cloud Run 上能用。没有开定时。本机仍没有用 Docker build 过镜像。
 - `CLOUDSQL_SYNC` 角色的权限是按代码里每一步推出来的，没有用这个角色真跑过。缺权限时的退路写在 `snowflake_service_user.sql` 文件头。
 - 1Gi 内存是估的：一页 5,000 份申报连同子表一次读进内存再上传，没量过峰值。

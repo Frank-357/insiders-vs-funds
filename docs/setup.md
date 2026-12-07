@@ -119,8 +119,8 @@ scripts/run_snowflake.sh --dry-run snowflake/15_data_tests.sql   # 只打印要�
 | 9 | 展示 | 管理员跑一次 `14_agent_access.sql` 给你 AGENT；然后 `make app`（先配 `.streamlit/secrets.toml`，见 `app/README.md`），或者在 repo 根目录开 `claude` 用 MCP（`mcp/README.md`） | AGENT（只读） |
 
 - 第 8 步的 07 **会写表**：每跑一次往 `OPS.RECON_CHECK` 追加一批 MATCH / DIFF，旧的批次留着对比。15 只写临时表，有坏行时以错误 -20006 结束，`make` 也会停下。
-- 全量回测 `snowflake/11_backtest.sql` 随 CLO-72（PR #56）进来，合并后加到第 6 步后面。
-- Cloud SQL → Snowflake 的同步到 12/5 为止只在本机跑过（CLO-47）；部署成 Cloud Run Job 以后，第 6 步的同步改成 `gcloud run jobs execute`，这里再改。
+- 全量回测：第 6、7 步都跑完以后，`scripts/run_snowflake.sh snowflake/11_backtest.sql`，再 `scripts/run_snowflake.sh snowflake/12_backtest_report.sql`（TRANSFORMER；CLO-72，PR #56 已合并，见 README "The pipeline, in order" 第 7 步）。
+- Cloud SQL → Snowflake 的同步 12/6 起也部署成了 Cloud Run Job `cloudsql-sync`（手动触发，没有开定时；CLO-47）。第 6 步的同步可以照上表在本机跑，也可以 `bash deploy/sync/deploy.sh` 部署后 `gcloud run jobs execute cloudsql-sync ...`（`deploy/sync/README.md`）。
 
 ## 5. Linear 和 GitHub
 

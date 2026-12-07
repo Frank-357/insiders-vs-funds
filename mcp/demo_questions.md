@@ -6,10 +6,10 @@ MCP 演示（Linear CLO-17）用的 5 个问题。每个问题写了：问题原
 
 - **两边各跑一次**：每题先直接跑下面的 SQL，再在本地用 `signal_tools.py` 的工具函数（`flagged_companies`、`company_timeline`、`run_readonly_sql`，跑法和 `server.py` 一样，用 `connection_runner` 包一个 Snowflake 连接）调一次，比较两边的数字。48 项比较全部一样。核对脚本只在本地跑，没有放进 repo。最后一次完整运行在 **2026-12-02 06:59:37–06:59:41 UTC**；每题写的是这次运行里那一题的时间。
 - **用的是 TRANSFORMER，不是 AGENT**。`server.py` 连上后会切到 AGENT 并关掉 secondary roles，这次本地调工具函数用的是 TRANSFORMER，原因有两个：
-  1. AGENT 还没授给任何用户。`SHOW GRANTS OF ROLE AGENT` 只有 1 行，授给的是 SYSADMIN 角色（07:00:46 UTC 查的）。`14_agent_access.sql` 还没跑。
+  1. AGENT 还没授给任何用户。`SHOW GRANTS OF ROLE AGENT` 只有 1 行，授给的是 SYSADMIN 角色（07:00:46 UTC 查的）。`14_agent_access.sql` 那时还没跑（这是 12/2 的情况；12/6 已授权，见 [`docs/results/agent_smoke.md`](../docs/results/agent_smoke.md) 第 2 节）。
   2. 这次核对只跑 SELECT / SHOW / DESCRIBE，没有执行 `USE ROLE`、`USE SECONDARY ROLES`。
   
-  5 题读的都是 MART 的表和 view。AGENT 对 `MART.SIGNAL_EVENT_V` 有 SELECT（`SHOW GRANTS ON VIEW`，07:00:46 UTC），MART 的表靠 future grants 也能读（CLO-85 review 里核对过）。所以用 AGENT 应该读到同样的行，但**没有在 AGENT 会话里实际跑过（未验证）**。第 5 题注意点里查脚注用的 `STAGING.FOOTNOTE`，AGENT 读不到，MCP 里的 Claude 也看不到。
+  5 题读的都是 MART 的表和 view。AGENT 对 `MART.SIGNAL_EVENT_V` 有 SELECT（`SHOW GRANTS ON VIEW`，07:00:46 UTC），MART 的表靠 future grants 也能读（CLO-85 review 里核对过）。所以用 AGENT 应该读到同样的行，但 12/2 这次**没有在 AGENT 会话里实际跑过**。12/6 CLO-128 用 AGENT（secondary roles 关掉）通过 MCP 重跑了 5 题，数字和这份一致（`docs/results/agent_smoke.md` 第 4 节）。第 5 题注意点里查脚注用的 `STAGING.FOOTNOTE`，AGENT 读不到，MCP 里的 Claude 也看不到。
 - **数据是哪一刻的**：2026-12-02 约 07:00 UTC 的共享 MART。`MART.SIGNAL_EVENT_V` 是 06:48 UTC 建的，现在读的是 `SIGNAL_COMPANY_QUARTER`（2025Q3，`signals.yaml` v3）。以后重跑 05 / 06，或者 view 换成读 `BACKTEST_EVENT`（v4，`13_signal_event_view.sql` 第 3 节），第 1–3 题的数字会变，录像前要重新核对。v4 的 `n_holders` 口径也不一样。
 
 ## 数据现状和题目里的时间范围

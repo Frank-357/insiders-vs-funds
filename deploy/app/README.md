@@ -82,5 +82,5 @@
 
 ## 没有实测过的
 
-- 镜像没有 build 过（本机没开 Docker），service 没有部署过，key-pair 登录没有在 Cloud Run 上试过。
+- （12/6 起已实测）镜像由 Cloud Build 构建，service `insiders-app` 已部署；app 在 Cloud Run 上以只能用 key pair 登录的服务用户 `SVC_STREAMLIT_APP`（只有 AGENT）连 Snowflake，三页线上冒烟没有报错，数字和本地一样（[`docs/results/agent_smoke.md`](../../docs/results/agent_smoke.md) 第 3 节）。本机仍没有用 Docker build 过镜像。
 - 项目如果属于某个 Google Cloud 组织，组织策略（Domain restricted sharing）可能不允许 allUsers；那时 `APP_PUBLIC=1` 那一步会报错，只能用 `APP_PUBLIC=0`，再给要看的人单独授权。

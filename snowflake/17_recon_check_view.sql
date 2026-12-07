@@ -16,8 +16,8 @@
 -- applies again. The view reads OPS.RECON_CHECK at query time, so new batches show up without
 -- re-running this file.
 --
--- Run order: the number is after 16 because 09, 10 and 13-15 are files on main and 11, 12 (PR #93)
--- and 16 (PR #78) are taken by open PRs; the view only needs 07.
+-- Run order: the number is after 16 because 09-16 were already taken when this file was added
+-- (11, 12 and 16 by PRs that were still open then; all on main now); the view only needs 07.
 
 USE ROLE TRANSFORMER;
 USE WAREHOUSE TEAM6_WH;

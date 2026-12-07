@@ -167,7 +167,7 @@ GROUP BY fund_cik, cusip
 
 ## 7. 已知限制
 
-- **还没在 Databricks 上真跑过**：CLO-52 的 Bronze 也还没跑（workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key）。这里验证过的是规则本身（pytest 覆盖每一条），没验证过的是 Spark 的读、两次 broadcast join 和 Delta 写。
+- **在 Databricks 上全量跑过一次（12/5），之后没有重跑**：Xinran 在她自己的 Free Edition workspace 里跑完 Bronze → Silver（Bronze 1,200 秒、Silver 210 秒；Bronze INFOTABLE 124,012,468 行，216 个（期, 表）对 manifest 0 DIFF，见 [`docs/results/pipeline_runs.md`](results/pipeline_runs.md) 第 5 步）。12/6 的正式版 Gold（RUN_ID `20261206T191043Z`）读的就是这份 Silver，只重跑了 03 + 04（第 6、7 步）。所以 Spark 的读、两次 broadcast join 和 Delta 写都真跑过了；规则本身由 pytest 覆盖每一条。另有一个间接核对：Gold 从这份 Silver 数出来的持有数，和 Snowflake 从 STAGING → MART（`FACT_FUND_HOLDING`）数出来的逐个（季度, CUSIP）都一样，585,197 / 585,197 MATCH（[`docs/results/reconciliation.md`](results/reconciliation.md) 第 5 节）。
 - **部分重建（填了 `periods`）省的是写，不是读。** 它点名的季度照样从整个 Bronze 重建——更正版规则必须看全一个季度，而且整季替换要求写进去的是全部行（见第 0 节）。所以它比整表重建快不了太多。
 - **`cache()` 在 serverless 上不一定有。** 按 Databricks 的 serverless limitations 文档，要环境版本 5 以上、而且开了 DataFrame caching 的 Public Preview；Free Edition 只有 serverless。notebook 走 `silver.cache_if_supported()`，没有就退回不缓存、打一行提示，不会因此跑挂。真跑过一次之后把结论记在 CLO-53 下。
 - `value_usd` 按申报日换了单位，但个别申报换算后仍差 1000 倍（CLO-118，见 `docs/data_sources.md` 第 2 节的已知问题），所以既不保证单位每份都对，也不保证金额合理。EDA 第 5 节那种"1 份债券、金额填了整笔面额"的异常值照样留着（`is_stock_holding = false`，因为它们是 PRN），spec 5.4 要求的"隐含价格和收盘价差 50% 以上人工看"是 CLO-63 拿到股价之后的事。

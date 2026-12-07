@@ -197,7 +197,7 @@ gold.<表>  →  volume 里写 Parquet             RAW.GOLD_13F_*   （COPY，ap
 
 ## 9. 已知限制
 
-- **还没在 Databricks 上真跑过**：上游的 Bronze（CLO-52）也没跑过，workspace 缺 `team6/gcs-sa-key`，在 CLO-52 下等 Frank 的 key。验证过的是规则本身（pytest 覆盖每一条），**没验证过的是**：Spark 的读写、两处 broadcast join、Delta 写、以及完成标准里的"运行时间记录"——那个按定义必须真跑一次才有数。
-- **id_map 只有建过的季度有**。CLO-49 目前建了少数几个季度，31 个回测季度要全量跑一遍 `fetch` + `build` 再上传，那是 CLO-49 的 follow-up，不在这条里。
-- **要先有 `signals.yaml` v4**。Gold 现在从 `config/signals.yaml` 读 `universe.multi_class.holders`、`fund_buying.min_holders` 和 `growth_percentile`，读不到 v4 的 `multi_class` 结构就直接报错，不会退回 v3 的数法。v4 的 yaml 在 PR #55，**那个合并之前这个 notebook 跑不了**，这是故意的：按 v3 的配置产出 v4 的表、再盖上 v4 的版本号，正是 PR #56 要挡的那种错。
-- **和 Snowflake 的 `n_holders` 应该逐行相等**。v4 下两边"合格"只依赖类别（D1）、`include_unknown_if_mapped` 和校验位（D9），这三条 Databricks 全判得了，另外两条 universe 条件只决定公司进不进 universe、不改持有数。v3 下两边各自挑主 CUSIP，所以只能比量级。CLO-67 / CLO-68 对账可以按相等来比——前提是 `06_signal_quarter.sql:88` 那个"两季共用本季 id_map"的简化先修掉，否则 `holders_prev` 会对不上（记在 PR #55）。
+- **12/6 从 main 跑过正式版**：Xinran 在她自己的 Free Edition workspace 里，用 main `0bd509a` 重跑 03 + 04，发布 RUN_ID `20261206T191043Z`（03 用了 936 秒，04 用了 62 秒，取自 CLO-54 的评论；上游 Bronze、Silver 是 12/5 跑的）。Spark 的读写、两处 broadcast join、Delta 写都真跑过了，运行时间记在 CLO-54 和 [`docs/results/pipeline_runs.md`](results/pipeline_runs.md) 第 6、7 步。12/5 还有一次临时版（`20261205T230645Z`，PR #88 合并前的 branch 和旧 id_map），只作为来历留在 Snowflake `RAW`。
+- **id_map 只有建过的季度有**。现在建了 32 季（2017Q4–2025Q3，CLO-120 的 id_map v2 重建，见 [`docs/id_map_coverage.md`](id_map_coverage.md)），覆盖 31 个回测季度和第一季的上一季。要加季度，先跑 `fetch` + `build` + `v2` 再上传。
+- **要先有 `signals.yaml` v4**。Gold 现在从 `config/signals.yaml` 读 `universe.multi_class.holders`、`fund_buying.min_holders` 和 `growth_percentile`，读不到 v4 的 `multi_class` 结构就直接报错，不会退回 v3 的数法。v4 的 yaml 随 PR #55 合进了 main（现在是 v6），**config 不是 v4 或以后的结构时这个 notebook 跑不了**，这是故意的：按 v3 的配置产出 v4 的表、再盖上 v4 的版本号，正是 PR #56 要挡的那种错。
+- **和 Snowflake 的 `n_holders` 应该逐行相等**。v4 下两边"合格"只依赖类别（D1）、`include_unknown_if_mapped` 和校验位（D9），这三条 Databricks 全判得了，另外两条 universe 条件只决定公司进不进 universe、不改持有数。v3 下两边各自挑主 CUSIP，所以只能比量级。CLO-67 / CLO-68 对账可以按相等来比——前提是 `06_signal_quarter.sql:88` 那个"两季共用本季 id_map"的简化先修掉，否则 `holders_prev` 会对不上（记在 PR #55）。12/6 冻结后拿正式版 Gold 和 `FACT_FUND_HOLDING`（shares > 0）逐个（季度, CUSIP）比过：585,197 / 585,197 MATCH（[`docs/results/reconciliation.md`](results/reconciliation.md) 第 5 节）。
