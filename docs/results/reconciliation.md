@@ -14,10 +14,10 @@
 | 正式 Gold | `STAGING.GOLD_13F_FUND_BUYING` 146,833 行 / 31 季（2018Q1–2025Q3），`GOLD_13F_HOLDERS_BY_CUSIP` 585,197 行 / 32 季（2017Q4–2025Q3），两张表 `_RUN_ID` 都只有 `20261206T191043Z`；`OPS.GOLD_PUBLISH_LOG` 这个 run 两行 MATCH（19:21:35 UTC） |
 | MART | `FACT_FUND_HOLDING` 47,941,094 行 / 32 季（2017Q4–2025Q3）；`FACT_DAILY_PRICE` 12,043,346 行，`snapshot_date` 只有 `2026-12-06` |
 | 回测 | `MART.BACKTEST_EVENT` 171,831 行 / 31 季，`config_version` 全是 6，`built_at_utc` 2026-12-06 21:06:22；`MART.EVENT_RETURN` 337,425 行 |
-| 之后没人动过 | `INFORMATION_SCHEMA.TABLES.LAST_ALTERED`：STAGING / MART 最后一次改动是 12/6 03:57–04:02 UTC（12/5 晚的第一阶段重跑）、19:21 UTC（Gold 发布）、21:06 UTC（11 回测），之后没有改动 |
+| 之后没人动过 | `INFORMATION_SCHEMA.TABLES.LAST_ALTERED`：STAGING / MART 最后一次改动是 12/6 03:57–04:02 UTC（第一阶段重跑，12/5 晚 CT）、19:21 UTC（Gold 发布）、21:06 UTC（11 回测），之后没有改动 |
 | 回测代码 | main 上的 `snowflake/11_backtest.sql`、`12_backtest_report.sql`、`analysis/backtest_check.py`、`config/signals.yaml` 和跑回测时用的 PR #56 `bc73482` 逐字相同 |
 
-这次**只跑**了 07、Form 4 三方对账、15、10 第 1 / 4 / 5 节（只读部分，不写 `GOLD_PUBLISH_LOG`）、`backtest_check.py` 和只读查询。没有跑 01–06、08、11、12，没有重建 MART / STAGING，没有删 RAW。
+这次**只跑**了 07、Form 4 三方对账、15、10 第 1 / 4 / 5 节（只读部分，不写 `GOLD_PUBLISH_LOG`）、`backtest_check.py` 和只读查询。没有跑 01–06、08、11、12，没有重建 MART / STAGING，没有删 RAW。写入只有两处：07 和三方对账照常往 `OPS.RECON_CHECK` 各追加一批，07 照常 `CREATE OR REPLACE` 两个 view `OPS.RECON_13F_SUMMARYPAGE`、`OPS.RECON_MART_TOTALS`。其余步骤只建了会话级的临时对象（15 的 `DATA_TESTS`、10 第 1 节的 `TEMPORARY VIEW RAW.GOLD_MANIFEST`、第 5.2 / 6 节当时用的 `TEMPORARY TABLE MART.T_RECON_GOLD_FFH` / `T_RECON_PX`），会话结束就没了；下面所说的"只读"都是这个意思。
 
 ## 1. 结果一览
 
@@ -25,7 +25,7 @@
 |---|---|--:|--:|--:|---|
 | 07 第 1–4、7、8 层 | `OPS.RECON_CHECK` `checked_at_utc = 2026-12-06 23:44:23.744` | 2,031 | 1,976 | 55（都是已知的） | 12/6 06:11:00.667 那批，2,031 项，每一项的两个数和结果都一样（逐项比，0 处不同） |
 | Form 4 三方对账（第 5、6 层） | `checked_at_utc = 2026-12-06 23:57:57` | 648 | 648 | 0 | 11/30 22:53:23，648 项，0 DIFF；两批逐项比，0 处不同 |
-| 15 数据测试 | 23:46:25–23:46:39 | 77 | 77 PASS | 0 | 12/5 晚 77 / 77 PASS |
+| 15 数据测试 | 23:46:25–23:46:39 | 77 | 77 PASS | 0 | 12/6 04:04 UTC（12/5 晚 CT，第一阶段）77 / 77 PASS |
 | 10 第 5 节 Gold manifest | 23:47:03–23:47:11（只读） | 2 | 2 | 0 | 12/6 19:21 两行 MATCH |
 | Gold holders ↔ `FACT_FUND_HOLDING`（shares > 0） | 23:47:16–23:47:23 | 585,197 个（季度, CUSIP） | 585,197 | 0 | 12/6 只比过 2025Q2、2025Q3（临时版 Gold） |
 | `backtest_check.py` | 23:47:43–23:47:51 | 171,831 行 | 171,831 | 0 行不一致 | 12/6 21:16 UTC（CLO-72），0 行不一致 |
@@ -123,7 +123,7 @@ GCP_PROJECT_ID=<project> CLOUDSQL_PORT=3307 python -m ingestion.recon.form4_thre
 | scd2（版本不重叠、当前版本唯一） | 12 | 0 |
 | **合计** | **77** | **0** |
 
-第 3 节的报告项（不算失败，和 12/5 一样）：`DIM_SECURITY` 里 1,263 个 `issuer_cik`（3,671 个版本）不在 `DIM_COMPANY`（没交过 Form 3/4/5 的发行人）；`SIGNAL_COMPANY_QUARTER` universe 外 1,118 行同理；`FACT_INSIDER_TXN` 201 行（110 份申报）的 `transaction_date` 不在 `DIM_DATE`（按申报原样保留的日期，例如 0025-07-25）。
+第 3 节的报告项（不算失败，和 12/6 04:04 UTC 那次一样）：`DIM_SECURITY` 里 1,263 个 `issuer_cik`（3,671 个版本）不在 `DIM_COMPANY`（没交过 Form 3/4/5 的发行人）；`SIGNAL_COMPANY_QUARTER` universe 外 1,118 行同理；`FACT_INSIDER_TXN` 201 行（110 份申报）的 `transaction_date` 不在 `DIM_DATE`（按申报原样保留的日期，例如 0025-07-25）。
 
 ## 5. Gold ↔ Snowflake：10 第 5 节，和持有数逐行对账
 
@@ -144,6 +144,37 @@ GCP_PROJECT_ID=<project> CLOUDSQL_PORT=3307 python -m ingestion.recon.form4_thre
 
 口径：Gold 一侧是 `STAGING.GOLD_13F_HOLDERS_BY_CUSIP.holders`；Snowflake 一侧是 `FACT_FUND_HOLDING` 按（季度, CUSIP）分组的 `COUNT_IF(shares > 0)`。两边按（季度, CUSIP）全外连接，32 季全部比。
 
+<details><summary>查询（角色 TRANSFORMER，先 <code>USE SECONDARY ROLES NONE;</code>，只读）</summary>
+
+23:47 那次是先把全外连接的结果存进会话级临时表 `MART.T_RECON_GOLD_FFH` 再分组数；下面是同样的逻辑写成一条 SELECT，12/7 02:57 UTC 重跑过一遍，输出和下表一样（`MATCH` 585,197 / 32 季 / 两边合计 47,643,595；`ffh_only` 21,251，`ffh_pos_zero` 21,251，`in_id_map` 2,869；没有 `DIFF`、`gold_only` 行）。
+
+```sql
+WITH f AS (  -- Snowflake 一侧：每个（季度, CUSIP）shares > 0 的机构数
+  SELECT quarter, cusip, COUNT_IF(shares > 0) AS ffh_holders_pos
+  FROM INSIDERS.MART.FACT_FUND_HOLDING GROUP BY 1, 2
+),
+g AS (       -- Databricks 一侧：正式 Gold 的 holders
+  SELECT quarter, cusip, holders FROM INSIDERS.STAGING.GOLD_13F_HOLDERS_BY_CUSIP
+),
+t AS (
+  SELECT COALESCE(g.quarter, f.quarter) AS quarter, COALESCE(g.cusip, f.cusip) AS cusip,
+         g.holders AS gold_holders, f.ffh_holders_pos,
+         CASE WHEN g.cusip IS NULL THEN 'ffh_only'
+              WHEN f.cusip IS NULL THEN 'gold_only'
+              WHEN g.holders = f.ffh_holders_pos THEN 'MATCH' ELSE 'DIFF' END AS result
+  FROM g FULL OUTER JOIN f ON f.quarter = g.quarter AND f.cusip = g.cusip
+),
+m AS (SELECT DISTINCT quarter, cusip FROM INSIDERS.STAGING.ID_MAP)
+SELECT t.result, COUNT(*) AS n_keys, COUNT(DISTINCT t.quarter) AS n_quarters,
+       SUM(t.gold_holders) AS gold_sum, SUM(t.ffh_holders_pos) AS ffh_pos_sum,
+       COUNT_IF(t.ffh_holders_pos = 0) AS ffh_pos_zero,
+       COUNT_IF(m.cusip IS NOT NULL) AS in_id_map
+FROM t LEFT JOIN m ON m.quarter = t.quarter AND m.cusip = t.cusip
+GROUP BY 1 ORDER BY 1;
+```
+
+</details>
+
 | 结果 | （季度, CUSIP）个数 | Gold holders 合计 | FFH shares>0 合计 |
 |---|--:|--:|--:|
 | 两边都有，相等（MATCH） | **585,197** | 47,643,595 | 47,643,595 |
@@ -159,19 +190,79 @@ GCP_PROJECT_ID=<project> CLOUDSQL_PORT=3307 python -m ingestion.recon.form4_thre
 
 问题：13F 的 `VALUE`（金额）单位对不对？SEC 从 2023-01-03 起把 `VALUE` 从千美元改成美元，05 按申报日换算（之前 ×1000）。隐含价 = `value_usd / shares`，应该约等于季末收盘价（未复权，13F 报的是当时的股数和市值）。
 
-抽样：6 只大盘股（AAPL `037833100`、MSFT `594918104`、AMZN `023135106`、JNJ `478160104`、JPM `46625H100`、XOM `30231G102`）× 8 个季度（2018Q2、2019Q4、2020Q4、2021Q4、2022Q3、2022Q4、2023Q4、2025Q3），这些股票每一行 shares > 0 的 `FACT_FUND_HOLDING`，共 166,528 行。收盘价取 `FACT_DAILY_PRICE.close_raw_usd`，季末那天或之前最近的交易日，ticker 用 `DIM_SECURITY` 在季末有效的 `price_ticker`。
+抽样：6 只大盘股（AAPL `037833100`、MSFT `594918104`、AMZN `023135106`、JNJ `478160104`、JPM `46625H100`、XOM `30231G102`）× 8 个季度（2018Q2、2019Q4、2020Q4、2021Q4、2022Q3、2022Q4、2023Q4、2025Q3），这些股票每一行 shares > 0 的 `FACT_FUND_HOLDING`，共 166,528 行。收盘价取 `FACT_DAILY_PRICE.close_raw_usd`，季末那天或之前 7 天内最近的交易日，ticker 用 `DIM_SECURITY` 在季末有效的 `price_ticker`。比值 = 隐含价 ÷ 收盘价。
 
 **每只股票每季的中位数比值在 0.997–1.005 之间**（48 组全部），例如 AMZN 2018Q2 隐含价中位数 $1,699.80 vs 收盘 $1,699.90（拆股前），2025Q3 $219.57 vs $218.96。单位换算在大多数申报上是对的。
 
-按申报日分开看（行数）：
+按申报日分开看（行数）。几列的区间都含两端：0.9–1.1 是 `ratio BETWEEN 0.9 AND 1.1`；≈ 0.001 是 `BETWEEN 0.0009 AND 0.0011`；≈ 1000 是 `BETWEEN 900 AND 1100`；"其他"是剩下的行。区间放宽，后两列的数会变（例如按 [0.0005, 0.002] 和 [500, 2000] 算，2023-01-03 以前 / 以后两行分别是 ≈ 0.001 13 / 7,878、≈ 1000 1,156 / 13），但行数和 0.9–1.1 那列不变。
 
-| 申报日 | 行数 | 比值在 0.9–1.1 | ≈ 0.001（明细按千美元填） | ≈ 1000（按美元填又被 ×1000） | 其他 |
+| 申报日 | 行数 | 比值在 0.9–1.1 | ≈ 0.001（0.0009–0.0011，明细按千美元填） | ≈ 1000（900–1100，按美元填又被 ×1000） | 其他 |
 |---|--:|--:|--:|--:|--:|
 | 2023-01-03 以前 | 91,663 | 89,147（97.26%） | 10 | 1,125 | 1,381 |
 | 2023-01-03 及以后 | 74,865 | 66,259（88.50%） | 7,776 | 12 | 818 |
 
 - 两个方向的单位问题都看得到，和 CLO-118 的结论一致：2023 年以后有一批申报明细还按千美元填（比值 ≈ 0.001，2022Q4 季报——2023 年 2 月交——最多，18–20% 的行）；2023 年以前有少量申报已经按美元填、05 又乘了 1000（比值 ≈ 1000，约 1.2% 的行）。Frank 12/4 定的是方案 B：不修，写成已知问题（README Known limitations、`docs/data_sources.md`）。
 - 信号和 2×2 只数持有机构，不用金额，所以不受影响（第 5.2 节的持有数逐行相等）。
+
+<details><summary>查询（角色 TRANSFORMER，先 <code>USE SECONDARY ROLES NONE;</code>，只读）</summary>
+
+23:47 那次是先把每行的比值存进会话级临时表 `MART.T_RECON_PX` 再分组；下面是同样的逻辑写成 SELECT，12/7 02:57 UTC 重跑过一遍，输出和上表一样（`FALSE` 91,663 / 89,147 / 10 / 1,125 / 1,381；`TRUE` 74,865 / 66,259 / 7,776 / 12 / 818）。
+
+```sql
+WITH s AS (  -- 6 只大盘股：AAPL、MSFT、AMZN、JNJ、JPM、XOM
+  SELECT column1 AS cusip FROM VALUES ('037833100'),('594918104'),('023135106'),('478160104'),('46625H100'),('30231G102')
+),
+q AS (       -- 8 个季度
+  SELECT column1 AS quarter FROM VALUES ('2018Q2'),('2019Q4'),('2020Q4'),('2021Q4'),('2022Q3'),('2022Q4'),('2023Q4'),('2025Q3')
+),
+h AS (       -- 这些股票每一行 shares > 0 的持仓
+  SELECT f.quarter, f.cusip, f.period_end_date, f.filing_date, f.shares, f.value_usd
+  FROM INSIDERS.MART.FACT_FUND_HOLDING f JOIN s ON s.cusip = f.cusip JOIN q ON q.quarter = f.quarter
+  WHERE f.shares > 0
+),
+sec AS (
+  SELECT d.cusip, d.price_ticker, d.valid_from, d.valid_to
+  FROM INSIDERS.MART.DIM_SECURITY d JOIN s ON s.cusip = d.cusip
+),
+px AS (      -- 季末那天或之前 7 天内最近的交易日；ticker 取季末有效的 DIM_SECURITY 版本
+  SELECT h.quarter, h.cusip, MAX(sec.price_ticker) AS ticker, MAX(p.date) AS px_date
+  FROM (SELECT DISTINCT quarter, cusip, period_end_date FROM h) h
+  JOIN sec ON sec.cusip = h.cusip AND h.period_end_date BETWEEN sec.valid_from AND sec.valid_to
+  JOIN INSIDERS.MART.FACT_DAILY_PRICE p
+    ON p.ticker = sec.price_ticker AND p.date <= h.period_end_date AND p.date > h.period_end_date - 7
+  GROUP BY 1, 2
+),
+r AS (       -- 每行的 隐含价 ÷ 收盘价
+  SELECT h.quarter, h.cusip, px.ticker, p.close_raw_usd,
+         h.value_usd / h.shares AS implied_px,
+         (h.value_usd / h.shares) / NULLIF(p.close_raw_usd, 0) AS ratio,
+         h.filing_date >= '2023-01-03' AS filed_after_unit_change
+  FROM h JOIN px ON px.quarter = h.quarter AND px.cusip = h.cusip
+  JOIN INSIDERS.MART.FACT_DAILY_PRICE p ON p.ticker = px.ticker AND p.date = px.px_date
+)
+SELECT filed_after_unit_change, COUNT(*) AS n_rows,
+       COUNT_IF(ratio BETWEEN 0.9 AND 1.1)        AS within_10pct,
+       COUNT_IF(ratio BETWEEN 0.0009 AND 0.0011)  AS ratio_0001,
+       COUNT_IF(ratio BETWEEN 900 AND 1100)       AS ratio_1000,
+       n_rows - within_10pct - ratio_0001 - ratio_1000 AS other
+FROM r GROUP BY 1 ORDER BY 1;
+```
+
+每只股票每季的中位数比值（48 组，0.99658–1.00538）和 AMZN 的两个例子：把上面最后一段 `SELECT filed_after_unit_change ...` 换成下面这段。
+
+```sql
+, grp AS (
+  SELECT quarter, ticker, ROUND(MEDIAN(implied_px), 2) AS median_implied, ROUND(ANY_VALUE(close_raw_usd), 2) AS close_raw,
+         MEDIAN(ratio) AS median_ratio
+  FROM r GROUP BY 1, 2
+)
+SELECT COUNT(*) AS n_groups, ROUND(MIN(median_ratio), 5) AS min_median_ratio, ROUND(MAX(median_ratio), 5) AS max_median_ratio,
+       MAX(IFF(ticker='AMZN' AND quarter='2018Q2', median_implied || ' vs ' || close_raw, NULL)) AS amzn_2018q2,
+       MAX(IFF(ticker='AMZN' AND quarter='2025Q3', median_implied || ' vs ' || close_raw, NULL)) AS amzn_2025q3
+FROM grp;
+```
+
+</details>
 
 ## 7. 回测核对（`analysis/backtest_check.py`）
 
@@ -193,7 +284,7 @@ python analysis/backtest_check.py --events backtest_event.csv --returns event_re
 | A sell_buy | 30 | 3,134 | −0.93% | −2.08% | 43.7% | 0.22% |
 | A sell_buy | 90 | 3,134 | −1.85% | −5.38% | 40.1% | 0.99% |
 | A sell_buy | 180 | 3,134 | −2.41% | −9.04% | 38.4% | 2.52% |
-| B sell_nobuy | 30 | 9,917 | −0.80% | −1.31% | 43.7% | 0.34% |
+| B sell_nobuy | 30 | 9,917 | −0.79% | −1.31% | 43.7% | 0.34% |
 | B sell_nobuy | 90 | 9,917 | −2.12% | −4.06% | 40.9% | 1.22% |
 | B sell_nobuy | 180 | 9,917 | −1.91% | −6.94% | 39.7% | 2.65% |
 | C nosell_buy | 30 | 19,298 | −0.72% | −2.40% | 42.7% | 0.69% |
@@ -222,12 +313,14 @@ python analysis/backtest_check.py --events backtest_event.csv --returns event_re
 | 07：第 8 层明细查询 | `FACT_INSIDER_TXN`、`FACT_FUND_HOLDING` 和 STAGING | 4.4 | 5.97 GB |
 | 15：建 `DATA_TESTS`（77 项测试） | MART 全部 | 10.2 | 8.36 GB |
 | Gold ↔ FFH 逐行对账 | `FACT_FUND_HOLDING`（47,941,094）+ Gold 585,197 | 3.6 | 1.14 GB |
-| 导出 `BACKTEST_EVENT` / `EVENT_RETURN` 到 CSV | 171,831 / 337,425 行 | 2.3 / 3.9 | — |
+| 导出 `BACKTEST_EVENT` / `EVENT_RETURN` 到 CSV（`SELECT *`） | 171,831 / 337,425 行 | 0.75 / 1.42 | — |
 
-建表时的耗时（12/5 晚第一阶段重跑、12/6 回测）在 [`pipeline_runs.md`](pipeline_runs.md) 第 3 节，最慢的一句是 02 里 `STAGING.FORM13F_INFOTABLE` 的 MERGE（1.24 亿行，225.9 秒）。
+表里的秒数都是 `QUERY_HISTORY` 的 `total_elapsed_time`（Snowflake 一侧）。CSV 导出算上把结果下载到本机、写文件，客户端自己计的墙钟时间是 2.3 / 3.9 秒。
+
+建表时的耗时（12/6 03:50–04:04 UTC 第一阶段重跑，即 12/5 晚 CT；12/6 21:05 起的回测）在 [`pipeline_runs.md`](pipeline_runs.md) 第 3 节，最慢的一句是 02 里 `STAGING.FORM13F_INFOTABLE` 的 MERGE（1.24 亿行，225.9 秒）。
 
 ## 9. 没做的、要注意的
 
-- **slides 第 16 页（性能）的数没有重测**：那是 CLO-64 在 12/2 的只读实验（`docs/results/perf_clustering.md`），这次没跑 `16_perf_clustering.sql`。12/5 全量重跑后 `FACT_INSIDER_TXN` 还是 3,801,266 行、186.1 MB，但 micro-partition 从 12 个变成 14 个（`EXPLAIN` 显示按 `issuer_cik` 查 AMZN 时 14 / 14 assigned）。第 16 页写的 "11 of 12" 是 12/2 的表。
+- **slides 第 16 页（性能）的数没有重测**：那是 CLO-64 在 12/2 的只读实验（`docs/results/perf_clustering.md`），这次没跑 `16_perf_clustering.sql`。第一阶段全量重跑（12/6 03:50–04:04 UTC）后 `FACT_INSIDER_TXN` 是 3,801,266 行、186.1 MB（186,104,832 bytes）；12/2 实验时是 3,800,464 行、180.8 MB（180,804,608 bytes，`perf_clustering.md` 第 2 节）。micro-partition 也从 12 个变成 14 个（`EXPLAIN` 显示按 `issuer_cik` 查 AMZN 时 14 / 14 assigned）。第 16 页写的 "11 of 12" 是 12/2 的表。
 - 只读重跑了 slides 第 14 页 ③ 的 MCP 查询（AMZN，`mcp/signal_tools.py` 的 `txn_summary_sql`）：7 行，S 3,014 行 / 482 份 / 112,593,123 股，M 514 / 307 / 2,347,423，G（D）164 / 119 / 15,971,526，和 `docs/queries.md` 第 5 节一样。
 - `MART.SIGNAL_COMPANY_QUARTER` 还是 11/26 的 check-in 结果（只有 2025Q3、config v3），这次没有重跑 06。全部历史的信号在 `BACKTEST_EVENT`（v6）。
