@@ -5,8 +5,6 @@ amendment chain, point-in-time joins for the app and the MCP server, and the STA
 reconciliation. For each: the business question, where the SQL is, the SQL techniques, a sample of
 its result, how the result was checked, and what it costs.
 
-(中文说明：这份文档面向老师和 slides，用英文写；结果都是只读查询跑出来的，下面的"Results as of"写明时间点。)
-
 **Results as of 2026-12-05, before the full-history re-run.** Every result below was produced by a
 read-only run on the Snowflake account (role TRANSFORMER, secondary roles off, warehouse TEAM6_WH,
 X-Small, Gen 2), 2026-12-05 between 12:15 and 12:30 PT, and every result table was run a second time, read-only,
